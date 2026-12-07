@@ -5,7 +5,8 @@ binaries and Kanto's own builds, then check it with check.py.
   assemble.py CONFIG.json OUT        (runtime.nix writes CONFIG.json)
 
 Libraries: the closure of config["roots"] and of the programs' NEEDED, looked up
-in Kanto's own builds first, then in Debian. Each one is copied under its
+in Kanto's own builds first, then in Debian's library folders and the private ones
+its libraries' RUNPATH names (libpulse's pulseaudio/). Each one is copied under its
 soname and stripped: into lib/ with RUNPATH $ORIGIN, or into lib/newer-wins/
 without RUNPATH when it is in config["newerWins"] (the daemon links the newer of
 ours and the system's copy into the session's LD_LIBRARY_PATH). check.EXTERNAL
@@ -57,6 +58,7 @@ class Assembly:
         self.external = check.EXTERNAL | set(config["external"])
         self.newer = set(config["newerWins"])
         self.placed = {}  # soname -> its file in OUT
+        self.private = []  # Debian folders a found library's RUNPATH names, from its root
         self.rows = {}  # path in OUT -> origin
         self.problems = []
 
@@ -90,10 +92,14 @@ class Assembly:
             if path.exists():
                 return pathlib.Path(os.path.realpath(path)), origin(own)
         triple = self.config["triple"]
-        for directory in (f"lib/{triple}", f"usr/lib/{triple}", "lib", "usr/lib"):
+        for directory in (f"lib/{triple}", f"usr/lib/{triple}", "lib", "usr/lib", *self.private):
             path = self.root / directory / soname
             if path.exists():
-                return self.debian_file(path)
+                source, provenance = self.debian_file(path)
+                for entry in (check.Elf(source).runpath or "").split(":"):
+                    if entry.startswith("/") and entry.lstrip("/") not in self.private:
+                        self.private.append(entry.lstrip("/"))
+                return source, provenance
         sys.exit(f"{soname}: in neither Kanto's own builds nor Debian's")
 
     def run(self, *command):

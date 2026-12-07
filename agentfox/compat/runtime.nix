@@ -126,6 +126,9 @@ let
           "libavutil.so.60"
           "libvulkan.so.1"
           "libasound.so.2"
+          # The live browser's sound, on the desktop's PulseAudio or PipeWire server.
+          "libpulse.so.0"
+          "libpulse-simple.so.0"
           "libgcc_s.so.1"
         ];
     # L-newer-wins.md. Only the ones the closure needs are shipped.
