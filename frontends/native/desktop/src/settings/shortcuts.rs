@@ -279,11 +279,10 @@ fn resolve_with(
         .resolve(
             PLATFORM,
             ShortcutContext::default(),
-            &physical,
-            m.control,
-            m.platform,
-            m.alt,
-            m.shift,
+            EffectiveBinding {
+                key: &physical,
+                ..chord
+            },
         )
         .is_some_and(uses_composer_keys)
     {

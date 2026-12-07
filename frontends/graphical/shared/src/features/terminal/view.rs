@@ -412,7 +412,7 @@ pub(crate) fn TerminalPane(
                         });
                         let application = crate::features::shortcuts::effective().resolve(crate::platform::input::shortcut_platform(),
                             kanto_frontend_shared::commands::shortcuts::ShortcutContext { editable: true, surface_open: crate::primitives::focus::modal_open(), run_active },
-                            &event.key().to_string(), ctrl, meta, alt, shift);
+                            kanto_frontend_shared::commands::shortcuts::EffectiveBinding { key: &event.key().to_string(), control: ctrl, meta, alt, shift });
                         // Ctrl+` and Ctrl+Shift+` belong to the workspace (a Terminal tab); the shell would get NUL.
                         let backquote = ctrl && !alt && event.code() == Code::Backquote;
                         if application.is_some() || meta || backquote || (ctrl && shift) || (ctrl && event.key().to_string().eq_ignore_ascii_case("v")) { return; }
