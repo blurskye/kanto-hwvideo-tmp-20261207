@@ -1,0 +1,36 @@
+From 0235d55d3274d84f5a9224a53c05e7c4690a2611 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:58:31 +0600
+Subject: [PATCH] Report zero click count for WebDriver pointer moves
+
+---
+ remote/shared/webdriver/Actions.sys.mjs          | 2 ++
+ testing/mochitest/tests/SimpleTest/EventUtils.js | 2 +-
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/remote/shared/webdriver/Actions.sys.mjs b/remote/shared/webdriver/Actions.sys.mjs
+index ebeb350..360fb74 100644
+--- a/remote/shared/webdriver/Actions.sys.mjs
++++ b/remote/shared/webdriver/Actions.sys.mjs
+@@ -2607,6 +2607,8 @@ class MousePointer extends Pointer {
+ 
+     const mouseEvent = new MouseEventData("mousemove");
+     mouseEvent.update(state, inputSource);
++    // Widget mouse moves carry no click count, even with a button held.
++    mouseEvent.clickCount = 0;
+ 
+     await dispatchEvent("synthesizeMouseAtPoint", context, {
+       x: targetX,
+diff --git a/testing/mochitest/tests/SimpleTest/EventUtils.js b/testing/mochitest/tests/SimpleTest/EventUtils.js
+index 77d0a8b..abda18f 100644
+--- a/testing/mochitest/tests/SimpleTest/EventUtils.js
++++ b/testing/mochitest/tests/SimpleTest/EventUtils.js
+@@ -810,7 +810,7 @@ function synthesizeMouseAtPoint(
+ 
+   if (utils) {
+     var button = computeButton(aEvent);
+-    var clickCount = aEvent.clickCount || 1;
++    var clickCount = aEvent.clickCount ?? 1;
+     var modifiers = _parseModifiers(aEvent, aWindow);
+ 
+     // aWindow might be cross-origin from us.

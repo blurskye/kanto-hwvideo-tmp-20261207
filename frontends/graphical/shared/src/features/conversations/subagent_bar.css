@@ -1,0 +1,26 @@
+/* Attached picker, independent of the editor's draft and focus. */
+.agent-switch { width:100%; min-width:0; align-self:stretch; margin:0 0 6px; color:var(--kanto-text-secondary); font-size:13px; }
+.agent-switch button { border:0; border-radius:8px; background:transparent; color:inherit; cursor:pointer; }
+.agent-switch button:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:-2px; }
+.agent-switch[data-expanded=true] { margin-bottom:-1px; border:1px solid var(--kanto-border); border-bottom:0; border-radius:12px 12px 0 0; background:var(--kanto-content); }
+.agent-switch-head { display:flex; align-items:center; gap:6px; padding:0 6px; }
+.agent-switch[data-expanded=true] .agent-switch-head { padding:0 4px; }
+.agent-switch .agent-switch-toggle { display:flex; flex:1; align-items:center; gap:8px; min-width:0; height:28px; padding:0 8px; text-align:start; }
+.agent-switch-phone .agent-switch-toggle { min-height:44px; }
+.agent-switch-label { white-space:nowrap; }
+.agent-switch-names { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-switch-names,.agent-switch-keys { color:var(--kanto-text-muted); }
+.agent-switch-keys { flex:none; margin-left:auto; }
+.agent-switch-keys.armed { color:var(--kanto-text-primary); }
+.agent-switch-keys kbd { border:1px solid var(--kanto-border); border-radius:4px; padding:1px 5px; font-size:11px; }
+.agent-switch-chevron { flex:none; width:7px; height:7px; border:solid currentColor; border-width:0 1.5px 1.5px 0; rotate:45deg; }
+.agent-switch[data-expanded=true] .agent-switch-chevron { rotate:225deg; }
+.agent-switch .agent-switch-ghost { border-radius:6px; padding:0 8px; width:44px; height:24px; }
+.agent-switch-phone .agent-switch-ghost { min-height:44px; }
+.agent-switch-phone .agent-switch-row { height:44px; }
+.agent-switch-list { padding:2px 4px 8px; border-top:1px solid var(--kanto-border); max-block-size:min(240px, 35dvh); overflow-y:auto; overscroll-behavior:contain; }
+.agent-parent .agent-switch-role { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+@media (hover:hover) and (pointer:fine) {
+    .agent-switch :is(.agent-switch-toggle,.agent-parent,.agent-switch-ghost):hover { background:var(--kanto-hover); }
+}
+.agent-switch-error { color:var(--kanto-danger); margin:4px 8px; }

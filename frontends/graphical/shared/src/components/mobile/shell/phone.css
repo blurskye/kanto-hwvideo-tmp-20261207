@@ -1,0 +1,37 @@
+/* Phone surfaces use the same calibrated palette as the mock's main/sidebar.
+   Keep these overrides on the phone shell, never on Settings or desktop. */
+.mobile-shell:has(.mobile-main-pane) {
+  --kanto-canvas: var(--kanto-desktop-canvas);
+  --kanto-sidebar: var(--kanto-desktop-sidebar);
+  --bg-main: var(--kanto-canvas);
+  --bg-sidebar: var(--kanto-sidebar);
+  background: var(--kanto-sidebar);
+}
+.mobile-shell:has(.mobile-main-pane) .mobile-drawer .mobile-search-bar { background: var(--kanto-panel); }
+.mobile-shell:has(.mobile-main-pane) .mobile-drawer.search-mode .mobile-search-bar { background: var(--kanto-raised); }
+.mobile-shell:has(.mobile-main-pane) .mobile-top-bar { background: var(--kanto-canvas); }
+/* The empty chat's question, and a 44 px tonal button to drop the project. */
+.mobile-greeting h1 { margin: 0; color: var(--kanto-text-primary); font-size: 25px; font-weight: 500; letter-spacing: -.025em; }
+.mobile-greeting h1 strong { color: var(--kanto-text-primary); font-weight: 650; }
+.mobile-greeting-skip { min-height: 44px; margin-top: 12px; padding: 0 16px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--kanto-text-primary) 6%, transparent); color: var(--kanto-text-secondary); font-size: 14px; }
+.mobile-greeting-skip:disabled { opacity: 1; color: var(--kanto-text-muted); }
+.mobile-greeting-skip:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 1px; }
+.mobile-shell:has(.mobile-main-pane) .phone-code-actions-sheet,
+.mobile-main-pane .transcript-file-evidence,
+.mobile-main-pane .mobile-chat-layer .tool-message:has(> .transcript-file-tool-header) { background: var(--kanto-panel); }
+.mobile-main-pane .kanto-terminal { background: var(--kanto-canvas); }
+/* The whole phone app uses the UI font (Inter), like desktop. Sizes stay the
+   phone's own; the mock draws them at 90 %, which the real px already are. */
+.kanto-app[data-phone=true] {
+  --ui-font: "Inter Variable", Inter, system-ui, sans-serif;
+  font-family: var(--ui-font);
+  font-feature-settings: "cv11", "ss01";
+  letter-spacing: -.005em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+/* A tap never leaves a ring; Tab shows a quiet one. */
+.kanto-app[data-phone=true][data-focus-rings=on] .mobile-drawer :is(button, a, input, [tabindex]):focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--kanto-text-primary) 45%, transparent);
+  outline-offset: -1.5px;
+}

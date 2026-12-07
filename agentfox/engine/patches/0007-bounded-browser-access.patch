@@ -1,0 +1,287 @@
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index 2d60ac19cc..03dc319089 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -22,6 +22,7 @@ remote.jar:
+   content/webdriver-bidi/modules/RootBiDiModule.sys.mjs (modules/RootBiDiModule.sys.mjs)
+ 
+   # AgentFox vendor root modules
++  content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs (modules/root/agentfox/browser.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs (modules/root/agentfox/resource.sys.mjs)
+ 
+   # WebDriver BiDi root modules
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index f913ebf352..f74b3d2f04 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -17,6 +17,8 @@ export const modules = {
+ 
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+ ChromeUtils.defineESModuleGetters(modules.root.agentfox, {
++  browser:
++    "chrome://remote/content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs",
+   resource:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs",
+ });
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+new file mode 100644
+index 0000000000..7a17eb4fa8
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+@@ -0,0 +1,256 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/RootBiDiModule.sys.mjs";
++
++const lazy = {};
++ChromeUtils.defineESModuleGetters(lazy, {
++  assert: "chrome://remote/content/shared/webdriver/Assert.sys.mjs",
++  error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
++  Downloads: "resource://gre/modules/Downloads.sys.mjs",
++  pprint: "chrome://remote/content/shared/Format.sys.mjs",
++});
++
++const MAX_CLIPBOARD_BYTES = 1024 * 1024;
++const MAX_PERMISSIONS = 256;
++
++class BrowserModule extends RootBiDiModule {
++  #downloads = new Map();
++
++  clipboardRead(options = {}) {
++    const { includeSensitive = false } = options;
++    lazy.assert.boolean(
++      includeSensitive,
++      lazy.pprint`Expected "includeSensitive" to be a boolean, got ${includeSensitive}`
++    );
++    const transferable = Cc[
++      "@mozilla.org/widget/transferable;1"
++    ].createInstance(Ci.nsITransferable);
++    transferable.init(null);
++    transferable.addDataFlavor("text/plain");
++    Services.clipboard.getData(
++      transferable,
++      Ci.nsIClipboard.kGlobalClipboard
++    );
++    let value = "";
++    try {
++      const data = {};
++      transferable.getTransferData("text/plain", data);
++      value = data.value.QueryInterface(Ci.nsISupportsString).data;
++    } catch {}
++    if (new TextEncoder().encode(value).byteLength > MAX_CLIPBOARD_BYTES) {
++      throw new lazy.error.InvalidArgumentError(
++        "Clipboard text exceeds the 1 MiB AgentFox bound"
++      );
++    }
++    return {
++      bytes: new TextEncoder().encode(value).byteLength,
++      redacted: !includeSensitive,
++      value: includeSensitive ? value : null,
++    };
++  }
++
++  clipboardWrite(options = {}) {
++    const { value } = options;
++    lazy.assert.string(
++      value,
++      lazy.pprint`Expected "value" to be a string, got ${value}`
++    );
++    const bytes = new TextEncoder().encode(value).byteLength;
++    if (bytes > MAX_CLIPBOARD_BYTES) {
++      throw new lazy.error.InvalidArgumentError(
++        "Clipboard text exceeds the 1 MiB AgentFox bound"
++      );
++    }
++    const helper = Cc[
++      "@mozilla.org/widget/clipboardhelper;1"
++    ].getService(Ci.nsIClipboardHelper);
++    helper.copyString(value);
++    return { bytes };
++  }
++
++  clipboardClear() {
++    Services.clipboard.emptyClipboard(Ci.nsIClipboard.kGlobalClipboard);
++    return { cleared: true };
++  }
++
++  permissions(options = {}) {
++    const principal = this.#principal(options.origin);
++    const values = Services.perms
++      .getAllForPrincipal(principal)
++      .slice(0, MAX_PERMISSIONS)
++      .map(permission => ({
++        capability: permission.capability,
++        expireTime: permission.expireTime,
++        expireType: permission.expireType,
++        modificationTime: permission.modificationTime,
++        type: permission.type,
++      }));
++    return {
++      origin: principal.origin,
++      permissions: values,
++      truncated:
++        Services.perms.getAllForPrincipal(principal).length > MAX_PERMISSIONS,
++    };
++  }
++
++  permissionsReset(options = {}) {
++    const principal = this.#principal(options.origin);
++    const permissions = Services.perms.getAllForPrincipal(principal);
++    for (const permission of permissions.slice(0, MAX_PERMISSIONS)) {
++      Services.perms.removeFromPrincipal(principal, permission.type);
++    }
++    if (permissions.length > MAX_PERMISSIONS) {
++      throw new lazy.error.InvalidArgumentError(
++        "Permission reset exceeds the 256-entry AgentFox bound"
++      );
++    }
++    return { origin: principal.origin, removed: permissions.length };
++  }
++
++  async downloads(options = {}) {
++    const { includeSensitive = false } = options;
++    lazy.assert.boolean(
++      includeSensitive,
++      lazy.pprint`Expected "includeSensitive" to be a boolean, got ${includeSensitive}`
++    );
++    const downloads = await (
++      await lazy.Downloads.getList(lazy.Downloads.ALL)
++    ).getAll();
++    const values = [];
++    for (const download of downloads.slice(-512)) {
++      let id = [...this.#downloads].find(([, value]) => value === download)?.[0];
++      if (!id) {
++        if (this.#downloads.size >= 512) {
++          this.#downloads.delete(this.#downloads.keys().next().value);
++        }
++        id = Services.uuid.generateUUID().toString();
++        this.#downloads.set(id, download);
++      }
++      values.push({
++        canceled: download.canceled,
++        contentType: download.contentType || null,
++        currentBytes: download.currentBytes,
++        endTime: download.endTime?.getTime() ?? null,
++        error: download.error
++          ? { message: download.error.message, result: download.error.result }
++          : null,
++        hasPartialData: download.hasPartialData,
++        id,
++        path: includeSensitive ? download.target.path : null,
++        private: download.source.isPrivate,
++        source: includeSensitive ? download.source.url : null,
++        startTime: download.startTime?.getTime() ?? null,
++        stopped: download.stopped,
++        succeeded: download.succeeded,
++        totalBytes: download.totalBytes,
++      });
++    }
++    return {
++      downloads: values,
++      dropped: Math.max(0, downloads.length - values.length),
++      sensitive: includeSensitive,
++    };
++  }
++
++  async downloadCancel(options = {}) {
++    const { download: id, removePartialData = true } = options;
++    lazy.assert.string(
++      id,
++      lazy.pprint`Expected "download" to be a string, got ${id}`
++    );
++    lazy.assert.boolean(
++      removePartialData,
++      lazy.pprint`Expected "removePartialData" to be a boolean, got ${removePartialData}`
++    );
++    const download = this.#downloads.get(id);
++    if (!download) {
++      throw new lazy.error.NoSuchHandleError(`Download ${id} was not found`);
++    }
++    await download.cancel();
++    if (removePartialData) {
++      await download.removePartialData();
++    }
++    return {
++      canceled: download.canceled,
++      currentBytes: download.currentBytes,
++      download: id,
++      stopped: download.stopped,
++    };
++  }
++
++  async clearData(options = {}) {
++    const { types } = options;
++    const principal = this.#principal(options.origin);
++    lazy.assert.isNonEmptyArray(
++      types,
++      lazy.pprint`Expected "types" to be a non-empty array, got ${types}`
++    );
++    if (types.length > 16) {
++      throw new lazy.error.InvalidArgumentError(
++        "At most 16 clear-data types may be requested"
++      );
++    }
++    const flags = {
++      auth: Ci.nsIClearDataService.CLEAR_AUTH_CACHE |
++        Ci.nsIClearDataService.CLEAR_AUTH_TOKENS,
++      cache: Ci.nsIClearDataService.CLEAR_ALL_CACHES,
++      cookies: Ci.nsIClearDataService.CLEAR_COOKIES,
++      downloads: Ci.nsIClearDataService.CLEAR_DOWNLOADS,
++      history: Ci.nsIClearDataService.CLEAR_HISTORY,
++      permissions: Ci.nsIClearDataService.CLEAR_PERMISSIONS,
++      storage: Ci.nsIClearDataService.CLEAR_DOM_STORAGES,
++    };
++    let mask = 0;
++    for (const type of types) {
++      lazy.assert.string(
++        type,
++        lazy.pprint`Expected clear-data type to be a string, got ${type}`
++      );
++      if (!(type in flags)) {
++        throw new lazy.error.InvalidArgumentError(
++          `Unknown clear-data type ${type}; expected ${Object.keys(flags)}`
++        );
++      }
++      mask |= flags[type];
++    }
++    const failedFlags = await new Promise(resolve => {
++      Services.clearData.deleteDataFromPrincipal(
++        principal,
++        true,
++        mask,
++        { onDataDeleted: resolve }
++      );
++    });
++    if (failedFlags) {
++      throw new lazy.error.UnknownError(
++        `Firefox failed to clear data flags ${failedFlags}`
++      );
++    }
++    return { flags: mask, origin: principal.origin, types };
++  }
++
++  #principal(origin) {
++    lazy.assert.string(
++      origin,
++      lazy.pprint`Expected "origin" to be a string, got ${origin}`
++    );
++    let url;
++    try {
++      url = new URL(origin);
++    } catch {
++      throw new lazy.error.InvalidArgumentError(`Invalid origin ${origin}`);
++    }
++    if (!["http:", "https:"].includes(url.protocol) || url.origin !== origin) {
++      throw new lazy.error.InvalidArgumentError(
++        `Expected an HTTP(S) origin without a path, got ${origin}`
++      );
++    }
++    return Services.scriptSecurityManager.createContentPrincipalFromOrigin(
++      origin
++    );
++  }
++}
++
++export const browser = BrowserModule;

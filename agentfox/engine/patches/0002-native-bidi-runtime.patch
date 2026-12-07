@@ -1,0 +1,559 @@
+diff --git a/dom/base/ChromeUtils.cpp b/dom/base/ChromeUtils.cpp
+index 8b6f34988a..ed5dadca8a 100644
+--- a/dom/base/ChromeUtils.cpp
++++ b/dom/base/ChromeUtils.cpp
+@@ -12,12 +12,15 @@
+ #include "js/CallAndConstruct.h"  // JS::Call
+ #include "js/CharacterEncoding.h"
+ #include "js/ColumnNumber.h"  // JS::TaggedColumnNumberOneOrigin, JS::ColumnNumberOneOrigin
++#include "js/CompilationAndEvaluation.h"
+ #include "js/Date.h"  // JS::IsISOStyleDate
+ #include "js/JSON.h"
+ #include "js/Object.h"              // JS::GetClass
+ #include "js/PropertyAndElement.h"  // JS_DefineProperty, JS_DefinePropertyById, JS_Enumerate, JS_GetProperty, JS_GetPropertyById, JS_SetProperty, JS_SetPropertyById, JS::IdVector
+ #include "js/PropertyDescriptor.h"  // JS::PropertyDescriptor, JS_GetOwnPropertyDescriptorById
++#include "js/Promise.h"
+ #include "js/SavedFrameAPI.h"
++#include "js/SourceText.h"
+ #include "js/Value.h"  // JS::Value, JS::StringValue
+ #include "jsfriendapi.h"
+ #include "mozJSModuleLoader.h"
+@@ -41,6 +44,7 @@
+ #include "mozilla/SpinEventLoopUntil.h"
+ #include "mozilla/TimeStamp.h"
+ #include "mozilla/WheelHandlingHelper.h"
++#include "mozilla/dom/AutoEntryScript.h"
+ #include "mozilla/dom/ContentParent.h"
+ #include "mozilla/dom/IdleDeadline.h"
+ #include "mozilla/dom/InProcessParent.h"
+@@ -2690,6 +2694,236 @@ void ChromeUtils::GetAllPossibleUtilityActorNames(GlobalObject& aGlobal,
+   }
+ }
+ 
++/* static */
++void ChromeUtils::AgentFoxEvalInGlobal(
++    GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
++    const nsAString& aSource, const nsAString& aFilename,
++    JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv) {
++  JSContext* callerCx = aGlobal.Context();
++  JS::RootedObject target(
++      callerCx, js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
++  if (!target || !xpc::NativeGlobal(target)) {
++    aRv.Throw(NS_ERROR_INVALID_ARG);
++    return;
++  }
++
++  NS_ConvertUTF16toUTF8 filename(aFilename);
++  const nsPromiseFlatString& source = PromiseFlatString(aSource);
++  JS::RootedValue result(callerCx);
++  JS::RootedValue exception(callerCx, JS::UndefinedValue());
++  bool ok = false;
++  {
++    AutoEntryScript aes(target, "AgentFox BiDi evaluation");
++    JSContext* cx = aes.cx();
++    JS::CompileOptions options(cx);
++    options.setFileAndLine(filename.get(), 1);
++
++    JS::SourceText<char16_t> sourceText;
++    JS::RootedValue localResult(cx);
++    ok = sourceText.init(cx, source.get(), source.Length(),
++                         JS::SourceOwnership::Borrowed) &&
++         JS::Evaluate(cx, options, sourceText, &localResult);
++    result.set(localResult);
++    if (aes.HasException() && !aes.StealException(&exception)) {
++      aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
++      return;
++    }
++  }
++
++  if (!ok) {
++    if (exception.isUndefined() || !JS_WrapValue(callerCx, &exception)) {
++      aRv.Throw(NS_ERROR_FAILURE);
++      return;
++    }
++    aRv.MightThrowJSException();
++    aRv.ThrowJSException(callerCx, exception);
++    return;
++  }
++  if (!JS_WrapValue(callerCx, &result)) {
++    aRv.NoteJSContextException(callerCx);
++    return;
++  }
++  aRetval.set(result);
++}
++
++/* static */
++void ChromeUtils::AgentFoxCallFunction(
++    GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
++    JS::Handle<JSObject*> aCallable, JS::Handle<JS::Value> aThisValue,
++    const Sequence<JS::Value>& aArguments,
++    JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv) {
++  JSContext* callerCx = aGlobal.Context();
++  JS::RootedObject target(
++      callerCx, js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
++  JS::RootedObject callable(
++      callerCx, js::CheckedUnwrapDynamic(aCallable, callerCx));
++  if (!target || !callable || !xpc::NativeGlobal(target)) {
++    aRv.Throw(NS_ERROR_INVALID_ARG);
++    return;
++  }
++
++  JS::RootedValue result(callerCx);
++  JS::RootedValue exception(callerCx, JS::UndefinedValue());
++  bool ok = false;
++  {
++    AutoEntryScript aes(target, "AgentFox BiDi function call");
++    JSContext* cx = aes.cx();
++    JS::RootedValue function(cx, JS::ObjectValue(*callable));
++    JS::RootedValue thisValue(cx, aThisValue);
++    if (!JS_WrapValue(cx, &thisValue)) {
++      aRv.NoteJSContextException(cx);
++      return;
++    }
++
++    JS::RootedVector<JS::Value> arguments(cx);
++    if (!arguments.reserve(aArguments.Length())) {
++      aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
++      return;
++    }
++    for (const JS::Value& argument : aArguments) {
++      JS::RootedValue value(cx, argument);
++      if (!JS_WrapValue(cx, &value)) {
++        aRv.NoteJSContextException(cx);
++        return;
++      }
++      arguments.infallibleAppend(value);
++    }
++
++    JS::RootedValue localResult(cx);
++    ok = JS::Call(cx, thisValue, function, arguments, &localResult);
++    result.set(localResult);
++    if (aes.HasException() && !aes.StealException(&exception)) {
++      aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
++      return;
++    }
++  }
++
++  if (!ok) {
++    if (exception.isUndefined() || !JS_WrapValue(callerCx, &exception)) {
++      aRv.Throw(NS_ERROR_FAILURE);
++      return;
++    }
++    aRv.MightThrowJSException();
++    aRv.ThrowJSException(callerCx, exception);
++    return;
++  }
++  if (!JS_WrapValue(callerCx, &result)) {
++    aRv.NoteJSContextException(callerCx);
++    return;
++  }
++  aRetval.set(result);
++}
++
++enum class AgentFoxPromiseTask : int32_t { Resolve, Reject };
++
++static bool AgentFoxPromiseReaction(JSContext* aCx, unsigned aArgc,
++                                    JS::Value* aVp) {
++  JS::CallArgs args = JS::CallArgsFromVp(aArgc, aVp);
++  JS::Value holder = js::GetFunctionNativeReserved(&args.callee(), 0);
++  JS::Value taskValue = js::GetFunctionNativeReserved(&args.callee(), 1);
++  if (!holder.isObject() || !taskValue.isInt32()) {
++    return false;
++  }
++
++  JS::RootedObject promise(
++      aCx, js::UncheckedUnwrap(&holder.toObject(), false));
++  if (!promise || !JS::IsPromiseObject(promise)) {
++    return false;
++  }
++
++  JS::RootedValue value(aCx, args.get(0));
++  bool ok;
++  {
++    JSAutoRealm ar(aCx, promise);
++    if (!JS_WrapValue(aCx, &value)) {
++      return false;
++    }
++    const auto task =
++        static_cast<AgentFoxPromiseTask>(taskValue.toInt32());
++    ok = task == AgentFoxPromiseTask::Resolve
++             ? JS::ResolvePromise(aCx, promise, value)
++             : JS::RejectPromise(aCx, promise, value);
++  }
++  args.rval().setUndefined();
++  return ok;
++}
++
++/* static */
++void ChromeUtils::AgentFoxAwaitPromise(
++    GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
++    JS::Handle<JSObject*> aPromise, JS::MutableHandle<JSObject*> aRetval,
++    ErrorResult& aRv) {
++  JSContext* callerCx = aGlobal.Context();
++  JS::RootedObject target(
++      callerCx, js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
++  JS::RootedObject targetPromise(callerCx,
++                                 js::UncheckedUnwrap(aPromise, false));
++  if (!target || !targetPromise || !xpc::NativeGlobal(target) ||
++      !JS::IsPromiseObject(targetPromise)) {
++    aRv.Throw(NS_ERROR_INVALID_ARG);
++    return;
++  }
++
++  JS::RootedObject callerPromise(callerCx,
++                                 JS::NewPromiseObject(callerCx, nullptr));
++  if (!callerPromise) {
++    aRv.NoteJSContextException(callerCx);
++    return;
++  }
++
++  {
++    AutoEntryScript aes(target, "AgentFox BiDi Promise bridge");
++    JSContext* cx = aes.cx();
++    JS::RootedValue holder(cx, JS::ObjectValue(*callerPromise));
++    if (!JS_WrapValue(cx, &holder)) {
++      JS_ClearPendingException(cx);
++      aRv.Throw(NS_ERROR_FAILURE);
++      return;
++    }
++
++    JSFunction* resolveFunction =
++        js::NewFunctionWithReserved(cx, AgentFoxPromiseReaction, 1, 0, nullptr);
++    JSFunction* rejectFunction =
++        js::NewFunctionWithReserved(cx, AgentFoxPromiseReaction, 1, 0, nullptr);
++    if (!resolveFunction || !rejectFunction) {
++      JS_ClearPendingException(cx);
++      aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
++      return;
++    }
++
++    JS::RootedObject resolve(cx, JS_GetFunctionObject(resolveFunction));
++    JS::RootedObject reject(cx, JS_GetFunctionObject(rejectFunction));
++    js::SetFunctionNativeReserved(resolve, 0, holder);
++    js::SetFunctionNativeReserved(
++        resolve, 1,
++        JS::Int32Value(static_cast<int32_t>(AgentFoxPromiseTask::Resolve)));
++    js::SetFunctionNativeReserved(reject, 0, holder);
++    js::SetFunctionNativeReserved(
++        reject, 1,
++        JS::Int32Value(static_cast<int32_t>(AgentFoxPromiseTask::Reject)));
++
++    if (!JS::AddPromiseReactions(cx, targetPromise, resolve, reject)) {
++      JS_ClearPendingException(cx);
++      aRv.Throw(NS_ERROR_FAILURE);
++      return;
++    }
++  }
++
++  aRetval.set(callerPromise);
++}
++
++/* static */
++bool ChromeUtils::AgentFoxIsPromise(GlobalObject& aGlobal,
++                                    JS::Handle<JS::Value> aValue) {
++  if (!aValue.isObject()) {
++    return false;
++  }
++  JSContext* cx = aGlobal.Context();
++  JS::RootedObject object(
++      cx, js::CheckedUnwrapDynamic(&aValue.toObject(), cx));
++  return object && JS::IsPromiseObject(object);
++}
++
+ /* static */
+ bool ChromeUtils::ShouldResistFingerprinting(
+     GlobalObject& aGlobal, JSRFPTarget aTarget,
+diff --git a/dom/base/ChromeUtils.h b/dom/base/ChromeUtils.h
+index a558a4e837..5267dce514 100644
+--- a/dom/base/ChromeUtils.h
++++ b/dom/base/ChromeUtils.h
+@@ -343,6 +343,25 @@ class ChromeUtils {
+   static void GetAllPossibleUtilityActorNames(GlobalObject& aGlobal,
+                                               nsTArray<nsCString>& aNames);
+ 
++  static void AgentFoxEvalInGlobal(
++      GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
++      const nsAString& aSource, const nsAString& aFilename,
++      JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv);
++
++  static void AgentFoxCallFunction(
++      GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
++      JS::Handle<JSObject*> aCallable, JS::Handle<JS::Value> aThisValue,
++      const Sequence<JS::Value>& aArguments,
++      JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv);
++
++  static bool AgentFoxIsPromise(GlobalObject& aGlobal,
++                                JS::Handle<JS::Value> aValue);
++
++  static void AgentFoxAwaitPromise(
++      GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
++      JS::Handle<JSObject*> aPromise, JS::MutableHandle<JSObject*> aRetval,
++      ErrorResult& aRv);
++
+   static bool ShouldResistFingerprinting(
+       GlobalObject& aGlobal, JSRFPTarget aTarget,
+       nsIRFPTargetSetIDL* aOverriddenFingerprintingSettings,
+diff --git a/dom/chrome-webidl/ChromeUtils.webidl b/dom/chrome-webidl/ChromeUtils.webidl
+index 022c0b9bcb..8cd2cfe3a3 100644
+--- a/dom/chrome-webidl/ChromeUtils.webidl
++++ b/dom/chrome-webidl/ChromeUtils.webidl
+@@ -914,6 +914,22 @@ partial namespace ChromeUtils {
+   [ChromeOnly]
+   sequence<UTF8String> getAllPossibleUtilityActorNames();
+ 
++  /** Native BiDi execution that never makes the target a debuggee. */
++  [Throws]
++  any agentFoxEvalInGlobal(object targetGlobal, DOMString source,
++                           optional DOMString filename = "AgentFox BiDi");
++
++  /** Call a target-realm function through JSAPI with native arguments. */
++  [Throws]
++  any agentFoxCallFunction(object targetGlobal, object callable, any thisValue,
++                           sequence<any> arguments);
++
++  boolean agentFoxIsPromise(any value);
++
++  /** Bridge a target-realm Promise into the privileged caller realm. */
++  [Throws]
++  object agentFoxAwaitPromise(object targetGlobal, object promise);
++
+   boolean shouldResistFingerprinting(JSRFPTarget target,
+                                      nsIRFPTargetSetIDL? overriddenFingerprintingSettings,
+                                      optional boolean isPBM);
+diff --git a/remote/shared/Realm.sys.mjs b/remote/shared/Realm.sys.mjs
+index 775291a10d..40e2f30eaa 100644
+--- a/remote/shared/Realm.sys.mjs
++++ b/remote/shared/Realm.sys.mjs
+@@ -4,17 +4,9 @@
+ 
+ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
+-  addDebuggerToGlobal: "resource://gre/modules/jsdebugger.sys.mjs",
+-
+   generateUUID: "chrome://remote/content/shared/UUID.sys.mjs",
+ });
+ 
+-ChromeUtils.defineLazyGetter(lazy, "dbg", () => {
+-  // eslint-disable-next-line mozilla/reject-globalThis-modification
+-  lazy.addDebuggerToGlobal(globalThis);
+-  return new Debugger();
+-});
+-
+ /**
+  * @typedef {string} RealmType
+  */
+@@ -145,9 +137,7 @@ export class Realm {
+  * Wrapper for Window realms including sandbox objects.
+  */
+ export class WindowRealm extends Realm {
+-  #realmAutomationFeaturesEnabled;
+   #globalObject;
+-  #globalObjectReference;
+   #isSandbox;
+   #sandboxName;
+   #userActivationEnabled;
+@@ -172,21 +162,10 @@ export class WindowRealm extends Realm {
+     this.#sandboxName = sandboxName;
+     this.#window = window;
+     this.#globalObject = this.#isSandbox ? this.#createSandbox() : this.#window;
+-    this.#globalObjectReference = lazy.dbg.makeGlobalObjectReference(
+-      this.#globalObject
+-    );
+-    this.#realmAutomationFeaturesEnabled = false;
+     this.#userActivationEnabled = false;
+   }
+ 
+   destroy() {
+-    if (this.#realmAutomationFeaturesEnabled) {
+-      lazy.dbg.disableAsyncStack(this.#globalObject);
+-      lazy.dbg.disableUnlimitedStacksCapturing(this.#globalObject);
+-      this.#realmAutomationFeaturesEnabled = false;
+-    }
+-
+-    this.#globalObjectReference = null;
+     this.#globalObject = null;
+     this.#window = null;
+ 
+@@ -201,10 +180,6 @@ export class WindowRealm extends Realm {
+     return this.#globalObject;
+   }
+ 
+-  get globalObjectReference() {
+-    return this.#globalObjectReference;
+-  }
+-
+   get isSandbox() {
+     return this.#isSandbox;
+   }
+@@ -232,10 +207,6 @@ export class WindowRealm extends Realm {
+     this.#userActivationEnabled = enable;
+   }
+ 
+-  #createDebuggerObject(obj) {
+-    return this.#globalObjectReference.makeDebuggeeValue(obj);
+-  }
+-
+   #createSandbox() {
+     const win = this.#window;
+     const opts = {
+@@ -248,14 +219,6 @@ export class WindowRealm extends Realm {
+     return new Cu.Sandbox(win, opts);
+   }
+ 
+-  #enableRealmAutomationFeatures() {
+-    if (!this.#realmAutomationFeaturesEnabled) {
+-      lazy.dbg.enableAsyncStack(this.#globalObject);
+-      lazy.dbg.enableUnlimitedStacksCapturing(this.#globalObject);
+-      this.#realmAutomationFeaturesEnabled = true;
+-    }
+-  }
+-
+   /**
+    * Clone the provided object into the scope of this Realm (either a window
+    * global, or a sandbox).
+@@ -284,11 +247,17 @@ export class WindowRealm extends Realm {
+    *       RemoteValue if the evaluation status was "normal".
+    */
+   executeInGlobal(expression) {
+-    this.#enableRealmAutomationFeatures();
+-    return this.#globalObjectReference.executeInGlobal(expression, {
+-      bypassCSP: true,
+-      url: this.#window.document.baseURI,
+-    });
++    try {
++      return {
++        return: ChromeUtils.agentFoxEvalInGlobal(
++          this.#globalObject,
++          expression,
++          this.#window.document.baseURI
++        ),
++      };
++    } catch (error) {
++      return { throw: error, stack: this.getExceptionStack(error) };
++    }
+   }
+ 
+   /**
+@@ -313,25 +282,31 @@ export class WindowRealm extends Realm {
+     functionArguments,
+     thisParameter
+   ) {
+-    this.#enableRealmAutomationFeatures();
+-    const expression = `(${functionDeclaration}).apply(__bidi_this, __bidi_args)`;
+-
+-    const args = this.cloneIntoRealm([]);
+-    for (const arg of functionArguments) {
+-      args.push(arg);
++    try {
++      const callable = ChromeUtils.agentFoxEvalInGlobal(
++        this.#globalObject,
++        `(${functionDeclaration})`,
++        this.#window.document.baseURI
++      );
++      return {
++        return: ChromeUtils.agentFoxCallFunction(
++          this.#globalObject,
++          callable,
++          thisParameter,
++          functionArguments
++        ),
++      };
++    } catch (error) {
++      return { throw: error, stack: this.getExceptionStack(error) };
+     }
++  }
+ 
+-    return this.#globalObjectReference.executeInGlobalWithBindings(
+-      expression,
+-      {
+-        __bidi_args: this.#createDebuggerObject(args),
+-        __bidi_this: this.#createDebuggerObject(thisParameter),
+-      },
+-      {
+-        bypassCSP: true,
+-        url: this.#window.document.baseURI,
+-      }
+-    );
++  getExceptionStack(error) {
++    return {
++      column: Math.max(1, Number(error?.columnNumber) || 1),
++      line: Math.max(1, Number(error?.lineNumber) || 1),
++      source: error?.fileName || this.#window.document.baseURI,
++    };
+   }
+ 
+   /**
+diff --git a/remote/webdriver-bidi/modules/windowglobal/script.sys.mjs b/remote/webdriver-bidi/modules/windowglobal/script.sys.mjs
+index 3b744ee8c4..898c85ee8e 100644
+--- a/remote/webdriver-bidi/modules/windowglobal/script.sys.mjs
++++ b/remote/webdriver-bidi/modules/windowglobal/script.sys.mjs
+@@ -94,31 +94,18 @@ class ScriptModule extends WindowGlobalBiDiModule {
+ 
+     if ("return" in rv) {
+       evaluationStatus = EvaluationStatus.Normal;
+-      if (
+-        awaitPromise &&
+-        // Only non-primitive return values are wrapped in Debugger.Object.
+-        rv.return instanceof Debugger.Object &&
+-        rv.return.isPromise
+-      ) {
++      if (awaitPromise && ChromeUtils.agentFoxIsPromise(rv.return)) {
+         try {
+-          // Force wrapping the promise resolution result in a Debugger.Object
+-          // wrapper for consistency with the synchronous codepath.
+-          const asyncResult = await rv.return.unsafeDereference();
+-          result = realm.globalObjectReference.makeDebuggeeValue(asyncResult);
++          result = await ChromeUtils.agentFoxAwaitPromise(
++            realm.globalObject,
++            rv.return
++          );
+         } catch (asyncException) {
+           evaluationStatus = EvaluationStatus.Throw;
+-          exception =
+-            realm.globalObjectReference.makeDebuggeeValue(asyncException);
+-
+-          // If the returned promise was rejected by calling its reject callback
+-          // the stack will be available on promiseResolutionSite.
+-          // Otherwise, (eg. rejected Promise chained with a then() call) we
+-          // fallback on the promiseAllocationSite.
+-          stack =
+-            rv.return.promiseResolutionSite || rv.return.promiseAllocationSite;
++          exception = asyncException;
++          stack = realm.getExceptionStack(asyncException);
+         }
+       } else {
+-        // rv.return is a Debugger.Object or a primitive.
+         result = rv.return;
+       }
+     } else if ("throw" in rv) {
+@@ -208,23 +195,14 @@ class ScriptModule extends WindowGlobalBiDiModule {
+     };
+   }
+ 
+-  #toRawObject(maybeDebuggerObject) {
+-    if (maybeDebuggerObject instanceof Debugger.Object) {
+-      // Retrieve the referent for the provided Debugger.object.
+-      // See https://firefox-source-docs.mozilla.org/devtools-user/debugger-api/debugger.object/index.html
+-      const rawObject = maybeDebuggerObject.unsafeDereference();
+-
+-      // TODO: Getters for Maps and Sets iterators return "Opaque" objects and
+-      // are not iterable. RemoteValue.sys.mjs' serializer should handle calling
+-      // waiveXrays on Maps/Sets/... and then unwaiveXrays on entries but since
+-      // we serialize with maxDepth=1, calling waiveXrays once on the root
+-      // object allows to return correctly serialized values.
+-      return Cu.waiveXrays(rawObject);
++  #toRawObject(value) {
++    if (
++      (typeof value === "object" && value !== null) ||
++      typeof value === "function"
++    ) {
++      return Cu.waiveXrays(value);
+     }
+-
+-    // If maybeDebuggerObject was not a Debugger.Object, it is a primitive value
+-    // which can be used as is.
+-    return maybeDebuggerObject;
++    return value;
+   }
+ 
+   /**

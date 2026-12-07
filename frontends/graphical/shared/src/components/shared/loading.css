@@ -1,0 +1,10 @@
+/* The one working indicator, as the mock's spinner.css: a 12px ring (--mark) with a 1/8 stroke, a muted track
+   and an accent head turning every .9s. Reduced motion stills it as a dotted accent ring. Rows, transcripts and
+   loading placeholders all use it. */
+.kanto-app .k-spinner { display:inline-block; flex:none; box-sizing:border-box; width:var(--mark); height:var(--mark); border:calc(var(--mark) / 8) solid var(--mark-track); border-top-color:var(--accent, var(--kanto-accent)); border-radius:50%; animation:k-spin .9s linear infinite; }
+@keyframes k-spin { to { transform:rotate(360deg); } }
+.kanto-app .k-spinner[data-still] { border-style:dotted; border-color:var(--accent, var(--kanto-accent)); }
+/* Content on its way: the ring centred in the space its words used to fill. */
+.kanto-app .k-loading { display:flex; flex:1 1 auto; align-items:center; justify-content:center; box-sizing:border-box; width:100%; min-height:44px; padding:12px; }
+/* Where a value or one line's text goes: the ring alone, on the text's line. */
+.kanto-app .k-loading-inline { display:inline-flex; align-items:center; vertical-align:middle; }

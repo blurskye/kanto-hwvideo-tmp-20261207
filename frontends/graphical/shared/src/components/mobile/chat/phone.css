@@ -1,0 +1,37 @@
+/* File tools are one card on the phone, not a header above a second card. */
+.mobile-chat-layer .phone-file-edit { position: relative; }
+.mobile-chat-layer .phone-file-edit .transcript-file-evidence > header { min-height: 55px; padding: 6px 56px 6px 10px; flex-wrap: nowrap; gap: 8px; }
+.mobile-chat-layer .phone-file-edit .file-diff-summary-full { display: block; font-size: 12px; }
+.mobile-chat-layer .phone-file-edit :is(.file-diff-summary-compact, .file-diff-duration, header button) { display: none; }
+.mobile-chat-layer .phone-file-edit .phone-file-actions-trigger { top: 6px; }
+.mobile-chat-layer .tool-message:has(> .transcript-file-tool-header) { position: relative; margin-block: 4px; padding: 0; border: 1px solid var(--kanto-border); border-radius: 12px; background: var(--kanto-content); overflow: hidden; }
+.mobile-chat-layer .transcript-file-tool-header { min-height: 55px; padding: 6px 56px 6px 10px; gap: 4px; flex-wrap: nowrap; }
+.mobile-chat-layer .transcript-file-tool-header:has([aria-expanded=true]) { border-bottom: 1px solid var(--kanto-border); }
+.mobile-chat-layer .transcript-file-tool-header .tool-disclosure { min-width: 0; min-height: 40px; padding: 6px 0; flex-wrap: nowrap; align-items: center; font-size: 12px; gap: 8px; }
+.mobile-chat-layer .transcript-file-tool-header .tool-disclosure > span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mobile-chat-layer .transcript-file-tool-header .tool-disclosure > span:nth-child(3) { font-size: 11px; }
+.mobile-chat-layer .transcript-file-tool-header .tool-disclosure > span:nth-child(4) { display: none; }
+.mobile-chat-layer .transcript-file-tool-header .tool-disclosure > svg { width: 12px; height: 12px; }
+.mobile-chat-layer .transcript-file-tool-header .file-tool-copy { display: none; }
+.mobile-chat-layer .phone-file-actions { display: block; }
+.mobile-chat-layer .phone-file-actions-trigger { position: absolute; top: 6px; right: 10px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--kanto-text-primary); }
+.mobile-chat-layer .phone-code-actions-layer { position: fixed; inset: 0; z-index: 3300; display: flex; align-items: end; }
+.mobile-chat-layer .phone-code-actions-backdrop { position: absolute; inset: 0; border: 0; background: rgb(0 0 0 / .6); }
+.mobile-chat-layer .phone-code-actions-sheet { position: relative; width: 100%; padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px)); border: 1px solid var(--kanto-border); border-bottom: 0; border-radius: 18px 18px 0 0; background: var(--kanto-content); }
+.mobile-chat-layer .phone-code-actions-heading { display: flex; align-items: center; justify-content: space-between; padding: 0 4px; margin-bottom: 16px; }
+.mobile-chat-layer .phone-code-actions-heading h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.mobile-chat-layer .phone-code-actions-sheet button:not(.phone-code-actions-backdrop) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--kanto-text-primary); text-align: left; font-size: 14px; }
+.mobile-chat-layer .phone-code-actions-heading button { width: 44px !important; justify-content: center; }
+.mobile-chat-layer .phone-code-copy svg { width: 14px; height: 14px; }
+.mobile-chat-layer .phone-code-actions-sheet button:hover { background: var(--kanto-hover); }
+.mobile-chat-layer .tool-message:has(> .transcript-file-tool-header) .transcript-file-evidence { margin: 0; border: 0; border-radius: 0; }
+.mobile-chat-layer .tool-message:has(> .transcript-file-tool-header) .transcript-file-evidence { display: flex; flex-direction: column; }
+.mobile-chat-layer .transcript-file-evidence .file-evidence-actions { display: none; }
+.mobile-chat-layer .transcript-file-evidence .desktop-context-elision { display: none; }
+.mobile-chat-layer .transcript-file-evidence .phone-context-elision { display: block; width: 100%; min-height: 44px; border: 0; background: transparent; color: var(--kanto-text-muted); font-size: 11px; }
+.mobile-chat-layer .transcript-file-evidence .file-evidence-actions button { min-height: 32px; font-size: 11px; }
+.mobile-chat-layer .tool-message:has(> .transcript-file-tool-header) .tool-raw-output { padding: 8px 10px; border-top: 1px solid var(--kanto-border); }
+.mobile-chat-layer .tool-message:has(> .transcript-file-tool-header) .tool-raw-output pre { margin: 0; }
+.mobile-chat-layer .transcript-file-evidence :is(.tool-code, .transcript-source-code) { overflow-x: auto; }
+.mobile-chat-layer .transcript-file-evidence code { white-space: pre; overflow-wrap: normal; }
+.mobile-chat-layer .transcript-file-evidence :is(.transcript-source-line, .diff-side-cell, .transcript-diff-row) { min-width: max-content; }

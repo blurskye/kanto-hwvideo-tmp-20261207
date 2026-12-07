@@ -1,0 +1,315 @@
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index 289a7df..1858f0f 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -27,6 +27,7 @@ remote.jar:
+   content/webdriver-bidi/modules/root/agentfox/debug.sys.mjs (modules/root/agentfox/debug.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs (modules/root/agentfox/dom.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs (modules/root/agentfox/resource.sys.mjs)
++  content/webdriver-bidi/modules/root/agentfox/view.sys.mjs (modules/root/agentfox/view.sys.mjs)
+ 
+   # WebDriver BiDi root modules
+   content/webdriver-bidi/modules/root/_configuration.sys.mjs (modules/root/_configuration.sys.mjs)
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index c611cee..72f64f3 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -27,6 +27,7 @@ ChromeUtils.defineESModuleGetters(modules.root.agentfox, {
+   dom:"chrome://remote/content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs",
+   resource:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs",
++  view: "chrome://remote/content/webdriver-bidi/modules/root/agentfox/view.sys.mjs",
+ });
+ 
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs
+new file mode 100644
+index 0000000..936dee6
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs
+@@ -0,0 +1,285 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/RootBiDiModule.sys.mjs";
++
++const lazy = {};
++
++ChromeUtils.defineESModuleGetters(lazy, {
++  AppConstants: "resource://gre/modules/AppConstants.sys.mjs",
++  assert: "chrome://remote/content/shared/webdriver/Assert.sys.mjs",
++  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
++  error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
++  NavigableManager: "chrome://remote/content/shared/NavigableManager.sys.mjs",
++  pprint: "chrome://remote/content/shared/Format.sys.mjs",
++  setTimeout: "resource://gre/modules/Timer.sys.mjs",
++  TabManager: "chrome://remote/content/shared/TabManager.sys.mjs",
++});
++
++// What an embedding host shows beside a live picture of the window: which tabs
++// exist, which one is selected, and whether each is loading, audible or muted.
++const TAB_EVENTS = ["TabAttrModified", "TabClose", "TabOpen", "TabSelect"];
++const CHANGE_DELAY_MS = 16;
++const MAX_TABS = 64;
++const MAX_ICON_LENGTH = 48 * 1024;
++const MAX_TEXT_LENGTH = 2048;
++const MAX_WHEEL_PIXELS = 10000;
++const NATIVE_INPUT_TIMEOUT_MS = 2000;
++// One wheel notch scrolls three lines of about nineteen CSS pixels.
++const NOTCH_PIXELS = 57;
++const PAN_PHASES = new Map([
++  ["begin", 0],
++  ["update", 1],
++  ["end", 2],
++]);
++
++class ViewModule extends RootBiDiModule {
++  #changeTimer = null;
++  #watched = new Set();
++
++  destroy() {
++    for (const container of this.#watched) {
++      for (const type of TAB_EVENTS) {
++        try {
++          container.removeEventListener(type, this);
++        } catch {}
++      }
++    }
++    this.#watched.clear();
++    if (this.#changeTimer !== null) {
++      lazy.clearTimeout(this.#changeTimer);
++      this.#changeTimer = null;
++    }
++  }
++
++  handleEvent() {
++    if (this.#changeTimer !== null) {
++      return;
++    }
++    // A navigation changes several tab attributes in one turn.
++    this.#changeTimer = lazy.setTimeout(() => {
++      this.#changeTimer = null;
++      try {
++        this.emitEvent("agentfox:view.changed", {});
++      } catch {}
++    }, CHANGE_DELAY_MS);
++  }
++
++  /**
++   * Start reporting tab changes as agentfox:view.changed. The event carries
++   * no data; read the new state with agentfox:view.state.
++   */
++  watch() {
++    for (const win of Services.wm.getEnumerator("navigator:browser")) {
++      const container = win.gBrowser?.tabContainer;
++      if (!container || this.#watched.has(container)) {
++        continue;
++      }
++      for (const type of TAB_EVENTS) {
++        container.addEventListener(type, this);
++      }
++      this.#watched.add(container);
++    }
++    return { windows: this.#watched.size };
++  }
++
++  /**
++   * Every browser tab in tab-strip order, at most MAX_TABS.
++   */
++  state() {
++    const front = Services.wm.getMostRecentWindow("navigator:browser");
++    const all = lazy.TabManager.allTabs;
++    const tabs = [];
++    for (const tab of all) {
++      if (tabs.length >= MAX_TABS) {
++        break;
++      }
++      const browser = lazy.TabManager.getBrowserForTab(tab);
++      const context = lazy.NavigableManager.getIdForBrowser(browser);
++      if (!context) {
++        continue;
++      }
++      tabs.push(this.#tabState(tab, browser, context, front));
++    }
++    return { tabs, truncated: all.length > tabs.length };
++  }
++
++  /**
++   * Mute or unmute one tab, as its tab-strip speaker button does.
++   */
++  mute(options = {}) {
++    const { context: contextId, muted } = options;
++    const { tab } = this.#getTab(contextId);
++    lazy.assert.boolean(
++      muted,
++      lazy.pprint`Expected "muted" to be a boolean, got ${muted}`
++    );
++    if (tab.hasAttribute("muted") !== muted) {
++      tab.toggleMuteAudio();
++    }
++    return { context: contextId, muted: tab.hasAttribute("muted") };
++  }
++
++  /**
++   * Forward one wheel sample from a person watching the window. "notch" is a
++   * mouse wheel: Gecko animates it as it does a real one. "begin", "update"
++   * and "end" are one touchpad pan: the page follows the samples exactly.
++   * Positions and deltas are CSS pixels in the tab's viewport.
++   */
++  async wheel(options = {}) {
++    const {
++      context: contextId,
++      deltaX = 0,
++      deltaY = 0,
++      phase = "notch",
++      x,
++      y,
++    } = options;
++    const { browser, context } = this.#getTab(contextId);
++    for (const [name, value] of Object.entries({ x, y, deltaX, deltaY })) {
++      if (!Number.isFinite(value) || Math.abs(value) > MAX_WHEEL_PIXELS) {
++        throw new lazy.error.InvalidArgumentError(
++          `Expected "${name}" to be a number within ${MAX_WHEEL_PIXELS} pixels`
++        );
++      }
++    }
++    if (phase !== "notch" && !PAN_PHASES.has(phase)) {
++      throw new lazy.error.InvalidArgumentError(
++        'Expected "phase" to be "notch", "begin", "update" or "end"'
++      );
++    }
++    if (lazy.AppConstants.platform !== "linux") {
++      throw new lazy.error.UnsupportedOperationError(
++        "Native wheel forwarding is only available on Linux"
++      );
++    }
++
++    const win = browser.documentGlobal;
++    const utils = win.windowUtils;
++    const dpr = win.devicePixelRatio;
++    const rect = browser.getBoundingClientRect();
++    const screenX = Math.round((win.mozInnerScreenX + rect.left + x) * dpr);
++    const screenY = Math.round((win.mozInnerScreenY + rect.top + y) * dpr);
++
++    if (phase === "notch") {
++      if (deltaX || deltaY) {
++        await this.#delivered(done =>
++          utils.sendNativeMouseScrollEvent(
++            screenX,
++            screenY,
++            0,
++            -deltaX / NOTCH_PIXELS,
++            -deltaY / NOTCH_PIXELS,
++            0,
++            0,
++            0,
++            null,
++            done
++          )
++        );
++      }
++      return {};
++    }
++
++    // GTK consumes native smooth-scroll units with the stock pref multiplier
++    // and widget scale. Headless instead consumes device-pixel displacements.
++    const headless = Services.env.get("MOZ_HEADLESS") === "1";
++    const multiplier = Services.prefs.getFloatPref(
++      "apz.gtk.pangesture.pixel_delta_mode_multiplier",
++      40
++    );
++    const cssScale = dpr * (context.fullZoom || 1);
++    const scale = headless ? cssScale : -cssScale / (dpr * multiplier);
++    await this.#delivered(done =>
++      utils.sendNativeTouchpadPan(
++        PAN_PHASES.get(phase),
++        screenX,
++        screenY,
++        deltaX * scale,
++        deltaY * scale,
++        0,
++        done
++      )
++    );
++    return {};
++  }
++
++  #delivered(dispatch) {
++    return new Promise((resolve, reject) => {
++      const timer = lazy.setTimeout(
++        () =>
++          reject(
++            new lazy.error.UnknownError("The wheel sample was not delivered")
++          ),
++        NATIVE_INPUT_TIMEOUT_MS
++      );
++      dispatch(() => {
++        lazy.clearTimeout(timer);
++        resolve();
++      });
++    });
++  }
++
++  #getTab(contextId) {
++    lazy.assert.string(
++      contextId,
++      lazy.pprint`Expected "context" to be a string, got ${contextId}`
++    );
++    const context = this._getNavigable(contextId);
++    if (!context || context.parent) {
++      throw new lazy.error.InvalidArgumentError(
++        `Browsing context ${contextId} is not a top-level context`
++      );
++    }
++    const tab = lazy.TabManager.getTabForBrowsingContext(context);
++    const browser = lazy.TabManager.getBrowserForTab(tab);
++    if (!tab || !browser) {
++      throw new lazy.error.NoSuchFrameError(
++        `Browsing context ${contextId} has no tab`
++      );
++    }
++    return { browser, context, tab };
++  }
++
++  #tabState(tab, browser, context, front) {
++    const read = (getter, fallback) => {
++      try {
++        return getter() ?? fallback;
++      } catch {
++        return fallback;
++      }
++    };
++    const icon = read(() => browser.mIconURL, null);
++    return {
++      audible: tab.hasAttribute("soundplaying"),
++      busy: tab.hasAttribute("busy"),
++      canGoBack: read(() => browser.canGoBack, null),
++      canGoForward: read(() => browser.canGoForward, null),
++      context,
++      // Only an icon Gecko already holds as data; nothing is fetched here.
++      icon:
++        typeof icon === "string" &&
++        icon.startsWith("data:image/") &&
++        icon.length <= MAX_ICON_LENGTH
++          ? icon
++          : null,
++      muted: tab.hasAttribute("muted"),
++      selected: front?.gBrowser?.selectedTab === tab,
++      title: String(read(() => browser.contentTitle, "")).slice(
++        0,
++        MAX_TEXT_LENGTH
++      ),
++      url: String(read(() => browser.currentURI.spec, "")).slice(
++        0,
++        MAX_TEXT_LENGTH
++      ),
++    };
++  }
++
++  static get supportedEvents() {
++    return ["agentfox:view.changed"];
++  }
++}
++
++export const view = ViewModule;

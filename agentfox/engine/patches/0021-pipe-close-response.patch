@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 23:10:00 +0600
+Subject: [PATCH] Answer pipe browser.close before any window closes
+
+---
+ .../webdriver-bidi/modules/root/browser.sys.mjs    | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/remote/webdriver-bidi/modules/root/browser.sys.mjs b/remote/webdriver-bidi/modules/root/browser.sys.mjs
+index f16bbdb..6256c77 100644
+--- a/remote/webdriver-bidi/modules/root/browser.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/browser.sys.mjs
+@@ -24,6 +24,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
+   ProxyTypes: "chrome://remote/content/shared/webdriver/Capabilities.sys.mjs",
+   RootMessageHandler:
+     "chrome://remote/content/shared/messagehandler/RootMessageHandler.sys.mjs",
++  RemoteAgent: "chrome://remote/content/components/RemoteAgent.sys.mjs",
+   TabManager: "chrome://remote/content/shared/TabManager.sys.mjs",
+   UserContextManager:
+     "chrome://remote/content/shared/UserContextManager.sys.mjs",
+@@ -178,7 +179,18 @@ class BrowserModule extends RootBiDiModule {
+     }
+ 
+     // Close all open top-level browsing contexts by not prompting for beforeunload.
++    // Over the pipe the stock closeWindowWithLastTab preference is kept, so
++    // closing a window's last tab closes the window and can start quitting
++    // before this response is written. Keep one tab per window; the forced
++    // quit that follows the response closes it without prompting.
++    const keepOnePerWindow = lazy.RemoteAgent.pipeActive;
++    const windows = new Set();
+     for (const tab of lazy.TabManager.allTabs) {
++      const win = lazy.TabManager.getWindowForTab(tab);
++      if (keepOnePerWindow && !windows.has(win)) {
++        windows.add(win);
++        continue;
++      }
+       lazy.TabManager.removeTab(tab, { skipPermitUnload: true });
+     }
+   }

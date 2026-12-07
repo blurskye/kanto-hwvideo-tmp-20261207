@@ -1,0 +1,957 @@
+From c970f7d837097625d1e81d5f9c1ad682c380d3be Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:00:56 +0600
+Subject: [PATCH] Portable picture socket and platform H.264 encoders
+
+---
+ gfx/webrender_bindings/AgentFoxSocket.cpp     | 317 ++++++++++++++++++
+ gfx/webrender_bindings/AgentFoxSocket.h       |  74 ++++
+ .../AgentFoxVideoStream.cpp                   | 278 ++++++++-------
+ gfx/webrender_bindings/AgentFoxVideoStream.h  |   3 +-
+ gfx/webrender_bindings/moz.build              |   7 +-
+ 5 files changed, 553 insertions(+), 126 deletions(-)
+ create mode 100644 gfx/webrender_bindings/AgentFoxSocket.cpp
+ create mode 100644 gfx/webrender_bindings/AgentFoxSocket.h
+
+diff --git a/gfx/webrender_bindings/AgentFoxSocket.cpp b/gfx/webrender_bindings/AgentFoxSocket.cpp
+new file mode 100644
+index 0000000000..32f9e2048c
+--- /dev/null
++++ b/gfx/webrender_bindings/AgentFoxSocket.cpp
+@@ -0,0 +1,317 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "AgentFoxSocket.h"
++
++#include <string.h>
++
++#include "nsString.h"
++
++#ifdef XP_WIN
++#  include <afunix.h>
++#  include <windows.h>
++#else
++#  include <errno.h>
++#  include <fcntl.h>
++#  include <poll.h>
++#  include <sys/socket.h>
++#  include <sys/un.h>
++#  include <time.h>
++#  include <unistd.h>
++#endif
++
++namespace mozilla {
++namespace wr {
++
++#ifdef XP_WIN
++
++uint64_t AgentFoxMonotonicMicros() {
++  static const uint64_t sFrequency = [] {
++    LARGE_INTEGER frequency;
++    QueryPerformanceFrequency(&frequency);
++    return uint64_t(frequency.QuadPart);
++  }();
++  LARGE_INTEGER now;
++  QueryPerformanceCounter(&now);
++  uint64_t ticks = uint64_t(now.QuadPart);
++  // Whole seconds first, so a long uptime does not overflow.
++  return ticks / sFrequency * 1000000 + ticks % sFrequency * 1000000 / sFrequency;
++}
++
++bool AgentFoxSocket::PathFits(const nsACString& aPath) {
++  return aPath.Length() < sizeof(sockaddr_un{}.sun_path);
++}
++
++AgentFoxSocket::~AgentFoxSocket() {
++  Close();
++  if (mWakeEvent) {
++    CloseHandle(mWakeEvent);
++  }
++}
++
++bool AgentFoxSocket::Init() {
++  // Counted per call; this socket lives as long as the process, so it never
++  // calls WSACleanup.
++  WSADATA data;
++  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
++    return false;
++  }
++  mWakeEvent = CreateEventW(nullptr, /* manual reset */ FALSE, FALSE, nullptr);
++  return mWakeEvent != nullptr;
++}
++
++bool AgentFoxSocket::Connect(const nsACString& aPath) {
++  Close();
++  if (!PathFits(aPath)) {
++    return false;
++  }
++  // Not inherited by the processes this browser starts.
++  SOCKET socket = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0,
++                             WSA_FLAG_NO_HANDLE_INHERIT);
++  if (socket == INVALID_SOCKET) {
++    return false;
++  }
++  sockaddr_un address{};
++  address.sun_family = AF_UNIX;
++  memcpy(address.sun_path, aPath.BeginReading(), aPath.Length());
++  WSAEVENT event = WSA_INVALID_EVENT;
++  if (connect(socket, reinterpret_cast<sockaddr*>(&address),
++              sizeof(address)) != 0 ||
++      (event = WSACreateEvent()) == WSA_INVALID_EVENT ||
++      // Also makes the socket non-blocking.
++      WSAEventSelect(socket, event, FD_READ | FD_WRITE | FD_CLOSE) != 0) {
++    if (event != WSA_INVALID_EVENT) {
++      WSACloseEvent(event);
++    }
++    closesocket(socket);
++    return false;
++  }
++  mSocket = socket;
++  mSocketEvent = event;
++  mWritable = true;
++  return true;
++}
++
++int AgentFoxSocket::Wait(bool aWantWrite, int aTimeoutMs) {
++  // Bytes waiting to go to a connection that can take them: only look.
++  DWORD timeout = aWantWrite && mWritable ? 0
++                  : aTimeoutMs < 0        ? WSA_INFINITE
++                                          : DWORD(aTimeoutMs);
++  WSAEVENT events[2] = {mSocketEvent, mWakeEvent};
++  if (WSAWaitForMultipleEvents(2, events, FALSE, timeout, FALSE) ==
++      WSA_WAIT_FAILED) {
++    return -1;
++  }
++  WSANETWORKEVENTS network;
++  if (WSAEnumNetworkEvents(mSocket, mSocketEvent, &network) != 0) {
++    return kLost;
++  }
++  int seen = 0;
++  if (network.lNetworkEvents & FD_READ) {
++    seen |= kReadable;
++  }
++  if (network.lNetworkEvents & FD_WRITE) {
++    mWritable = true;
++  }
++  if (network.lNetworkEvents & FD_CLOSE) {
++    seen |= kLost;
++  }
++  return seen;
++}
++
++ptrdiff_t AgentFoxSocket::Read(uint8_t* aBuffer, size_t aLength) {
++  int count = recv(mSocket, reinterpret_cast<char*>(aBuffer), int(aLength), 0);
++  if (count > 0) {
++    return count;
++  }
++  return count < 0 && WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
++}
++
++ptrdiff_t AgentFoxSocket::Write(const uint8_t* aBuffer, size_t aLength) {
++  int count =
++      send(mSocket, reinterpret_cast<const char*>(aBuffer), int(aLength), 0);
++  if (count >= 0) {
++    return count;
++  }
++  if (WSAGetLastError() == WSAEWOULDBLOCK) {
++    // Winsock signals FD_WRITE when it can take bytes again.
++    mWritable = false;
++    return 0;
++  }
++  return -1;
++}
++
++void AgentFoxSocket::Close() {
++  if (mSocket != INVALID_SOCKET) {
++    closesocket(mSocket);
++    mSocket = INVALID_SOCKET;
++  }
++  if (mSocketEvent != WSA_INVALID_EVENT) {
++    WSACloseEvent(mSocketEvent);
++    mSocketEvent = WSA_INVALID_EVENT;
++  }
++  mWritable = false;
++}
++
++void AgentFoxSocket::Wake() {
++  if (mWakeEvent) {
++    SetEvent(mWakeEvent);
++  }
++}
++
++#else  // XP_WIN
++
++uint64_t AgentFoxMonotonicMicros() {
++  struct timespec now;
++  clock_gettime(CLOCK_MONOTONIC, &now);
++  return uint64_t(now.tv_sec) * 1000000 + uint64_t(now.tv_nsec) / 1000;
++}
++
++bool AgentFoxSocket::PathFits(const nsACString& aPath) {
++  // 108 bytes on Linux, 104 on macOS, with the closing zero.
++  return aPath.Length() < sizeof(sockaddr_un{}.sun_path);
++}
++
++AgentFoxSocket::~AgentFoxSocket() {
++  Close();
++  for (int fd : mWake) {
++    if (fd >= 0) {
++      close(fd);
++    }
++  }
++}
++
++namespace {
++
++// Not inherited by the processes this browser starts, and never blocking.
++bool Private(int aFd, bool aNonBlocking) {
++  return fcntl(aFd, F_SETFD, FD_CLOEXEC) == 0 &&
++         (!aNonBlocking ||
++          fcntl(aFd, F_SETFL, fcntl(aFd, F_GETFL) | O_NONBLOCK) == 0);
++}
++
++}  // namespace
++
++bool AgentFoxSocket::Init() {
++#  ifdef XP_DARWIN
++  // macOS has no pipe2.
++  if (pipe(mWake) != 0) {
++    mWake[0] = mWake[1] = -1;
++    return false;
++  }
++  if (!Private(mWake[0], true) || !Private(mWake[1], true)) {
++    close(mWake[0]);
++    close(mWake[1]);
++    mWake[0] = mWake[1] = -1;
++    return false;
++  }
++  return true;
++#  else
++  if (pipe2(mWake, O_CLOEXEC | O_NONBLOCK) != 0) {
++    mWake[0] = mWake[1] = -1;
++    return false;
++  }
++  return true;
++#  endif
++}
++
++bool AgentFoxSocket::Connect(const nsACString& aPath) {
++  Close();
++  if (!PathFits(aPath)) {
++    return false;
++  }
++#  ifdef SOCK_CLOEXEC
++  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++#  else
++  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (fd >= 0 && !Private(fd, false)) {
++    close(fd);
++    return false;
++  }
++#  endif
++  if (fd < 0) {
++    return false;
++  }
++#  ifdef SO_NOSIGPIPE
++  // A host that went away is a lost connection, not a signal.
++  int on = 1;
++  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
++#  endif
++  sockaddr_un address{};
++  address.sun_family = AF_UNIX;
++  memcpy(address.sun_path, aPath.BeginReading(), aPath.Length());
++  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) !=
++      0) {
++    close(fd);
++    return false;
++  }
++  int flags = fcntl(fd, F_GETFL);
++  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
++  mSocket = fd;
++  return true;
++}
++
++int AgentFoxSocket::Wait(bool aWantWrite, int aTimeoutMs) {
++  struct pollfd fds[2] = {
++      {mSocket, short(POLLIN | (aWantWrite ? POLLOUT : 0)), 0},
++      {mWake[0], POLLIN, 0}};
++  if (poll(fds, 2, aTimeoutMs) < 0) {
++    return errno == EINTR ? 0 : -1;
++  }
++  if (fds[1].revents & POLLIN) {
++    uint8_t drain[64];
++    while (read(mWake[0], drain, sizeof(drain)) > 0) {
++    }
++  }
++  int seen = 0;
++  if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
++    seen |= kLost;
++  }
++  if (fds[0].revents & POLLIN) {
++    seen |= kReadable;
++  }
++  return seen;
++}
++
++ptrdiff_t AgentFoxSocket::Read(uint8_t* aBuffer, size_t aLength) {
++  ssize_t count = read(mSocket, aBuffer, aLength);
++  if (count > 0) {
++    return count;
++  }
++  return count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK ||
++                       errno == EINTR)
++             ? 0
++             : -1;
++}
++
++ptrdiff_t AgentFoxSocket::Write(const uint8_t* aBuffer, size_t aLength) {
++#  ifdef MSG_NOSIGNAL
++  ssize_t count = send(mSocket, aBuffer, aLength, MSG_NOSIGNAL);
++#  else
++  ssize_t count = send(mSocket, aBuffer, aLength, 0);
++#  endif
++  if (count >= 0) {
++    return count;
++  }
++  return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
++}
++
++void AgentFoxSocket::Close() {
++  if (mSocket >= 0) {
++    close(mSocket);
++    mSocket = -1;
++  }
++}
++
++void AgentFoxSocket::Wake() {
++  if (mWake[1] >= 0) {
++    uint8_t byte = 1;
++    (void)!write(mWake[1], &byte, 1);
++  }
++}
++
++#endif  // XP_WIN
++
++}  // namespace wr
++}  // namespace mozilla
+diff --git a/gfx/webrender_bindings/AgentFoxSocket.h b/gfx/webrender_bindings/AgentFoxSocket.h
+new file mode 100644
+index 0000000000..f47548a7ac
+--- /dev/null
++++ b/gfx/webrender_bindings/AgentFoxSocket.h
+@@ -0,0 +1,74 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef MOZILLA_GFX_AGENTFOXSOCKET_H
++#define MOZILLA_GFX_AGENTFOXSOCKET_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "nsStringFwd.h"
++
++#ifdef XP_WIN
++// Before windows.h, which would bring in the old winsock.
++#  include <winsock2.h>
++#endif
++
++namespace mozilla {
++namespace wr {
++
++// Microseconds on the clock the host stamps its own times with:
++// CLOCK_MONOTONIC on Linux and macOS, QueryPerformanceCounter on Windows.
++uint64_t AgentFoxMonotonicMicros();
++
++// One stream connection to the host's local socket, and a way for any thread
++// to wake the thread that waits on it. A local (AF_UNIX) socket everywhere;
++// Windows has them from Windows 10 version 1803.
++class AgentFoxSocket final {
++ public:
++  // What Wait saw.
++  static constexpr int kReadable = 1;
++  static constexpr int kLost = 2;
++
++  // Whether a path fits a local socket address on this system.
++  static bool PathFits(const nsACString& aPath);
++
++  AgentFoxSocket() = default;
++  ~AgentFoxSocket();
++  AgentFoxSocket(const AgentFoxSocket&) = delete;
++  AgentFoxSocket& operator=(const AgentFoxSocket&) = delete;
++
++  // Makes the wake handle; false when the system gave none.
++  bool Init();
++  // False when the host is not listening yet.
++  bool Connect(const nsACString& aPath);
++  // Waits until the connection has bytes or is gone, Wake is called, the
++  // connection can take bytes again (aWantWrite), or aTimeoutMs pass (-1 for
++  // no limit). Returns what it saw, or -1 when waiting itself failed.
++  int Wait(bool aWantWrite, int aTimeoutMs);
++  // Bytes moved, 0 when that would block, -1 when the connection is gone.
++  ptrdiff_t Read(uint8_t* aBuffer, size_t aLength);
++  ptrdiff_t Write(const uint8_t* aBuffer, size_t aLength);
++  void Close();
++
++  // Any thread.
++  void Wake();
++
++ private:
++#ifdef XP_WIN
++  SOCKET mSocket = INVALID_SOCKET;
++  WSAEVENT mSocketEvent = WSA_INVALID_EVENT;
++  HANDLE mWakeEvent = nullptr;
++  // Winsock says once when a connection can take bytes again, so remember.
++  bool mWritable = false;
++#else
++  int mSocket = -1;
++  int mWake[2] = {-1, -1};
++#endif
++};
++
++}  // namespace wr
++}  // namespace mozilla
++
++#endif  // MOZILLA_GFX_AGENTFOXSOCKET_H
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 14631840d1..099cb613ff 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -5,14 +5,10 @@
+ #include "AgentFoxVideoStream.h"
+ 
+ #include <algorithm>
+-#include <errno.h>
+-#include <fcntl.h>
+-#include <poll.h>
++#include <iterator>
+ #include <string.h>
+-#include <sys/socket.h>
+-#include <sys/un.h>
+-#include <time.h>
+-#include <unistd.h>
++
++#include "AgentFoxSocket.h"
+ 
+ #include "EncoderConfig.h"
+ #include "ImageContainer.h"
+@@ -30,9 +26,12 @@
+ #include "mozilla/Compression.h"
+ #include "mozilla/gfx/2D.h"
+ #include "mozilla/webrender/RenderCompositor.h"
++#include "prinrval.h"
+ #include "prthread.h"
+-#if defined(XP_MACOSX) || defined(XP_WIN)
+-#  include "PEMFactory.h"
++#if defined(XP_WIN) && defined(MOZ_WMF)
++#  include "WMFEncoderModule.h"
++#elif defined(XP_MACOSX) && defined(MOZ_APPLEMEDIA)
++#  include "AppleEncoderModule.h"
+ #elif defined(MOZ_FFMPEG)
+ #  include "FFmpegRuntimeLinker.h"
+ #endif
+@@ -55,8 +54,9 @@ constexpr uint8_t kScale = 'Z';     // u8 percent, 10 to 100
+ constexpr uint8_t kHello = 'H';   // u8 version, u8 flags, encoder name
+ constexpr uint8_t kConfig = 'C';  // u16 width, u16 height, avcC record
+ constexpr uint8_t kFrame = 'F';   // u8 key, u16 w, u16 h, u64 captured, u64
+-                                  // encoded (CLOCK_MONOTONIC us), u16 length
+-                                  // of the scroll block, the block, AVCC NALs
++                                  // encoded (AgentFoxMonotonicMicros), u16
++                                  // length of the scroll block, the block,
++                                  // AVCC NALs
+ constexpr uint8_t kError = 'E';   // short reason
+ constexpr uint8_t kVerdict = 'V';  // what a wheel at the pointer does
+ constexpr uint8_t kVersion = 3;
+@@ -105,16 +105,39 @@ constexpr uint32_t kDefaultBitrate = 12000000;
+ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+ constexpr size_t kMaxEncoderName = 64;
+ 
++// The encoders to try, best first. One that will not start gives way to the
++// next step; a hardware one that fails while encoding gives way to software.
++struct EncoderStep {
++  HardwarePreference mPreference;
++  Usage mUsage;
++};
++#if defined(XP_WIN)
++// Media Foundation: a hardware encoder, then its best one, then software.
++// Real-time mode turns on CODECAPI_AVLowLatencyMode (MFTEncoder::SetModes).
++constexpr EncoderStep kEncoderSteps[] = {
++    {HardwarePreference::RequireHardware, Usage::Realtime},
++    {HardwarePreference::None, Usage::Realtime},
++    {HardwarePreference::RequireSoftware, Usage::Realtime}};
++#elif defined(XP_MACOSX)
++// VideoToolbox: real-time mode is low-latency rate control, which only the
++// hardware encoder does (BuildEncoderSpec in AppleVTEncoder.cpp), so the
++// later steps record and are drained after each picture.
++constexpr EncoderStep kEncoderSteps[] = {
++    {HardwarePreference::RequireHardware, Usage::Realtime},
++    {HardwarePreference::None, Usage::Record},
++    {HardwarePreference::RequireSoftware, Usage::Record}};
++#else
++// FFmpeg: VA-API, then libx264.
++constexpr EncoderStep kEncoderSteps[] = {
++    {HardwarePreference::RequireHardware, Usage::Realtime},
++    {HardwarePreference::RequireSoftware, Usage::Realtime}};
++#endif
++constexpr size_t kSoftwareStep = std::size(kEncoderSteps) - 1;
++
+ // The vsync of the frame being rendered, for the layer frame's scroll data.
+ // Render thread.
+ Atomic<uint64_t, Relaxed> sLayerVsync(0);
+ 
+-uint64_t MonotonicMicros() {
+-  struct timespec now;
+-  clock_gettime(CLOCK_MONOTONIC, &now);
+-  return uint64_t(now.tv_sec) * 1000000 + uint64_t(now.tv_nsec) / 1000;
+-}
+-
+ void PutU16(nsTArray<uint8_t>& aOut, uint32_t aValue) {
+   aOut.AppendElement(uint8_t(aValue));
+   aOut.AppendElement(uint8_t(aValue >> 8));
+@@ -273,7 +296,6 @@ class Stream final {
+ 
+   static void IoMain(void* aArg);
+   void Io();
+-  int Connect();
+   bool Apply(const uint8_t* aCommand, size_t aLength);
+   Maybe<wr::WindowId> TargetLocked() MOZ_REQUIRES(mMutex);
+   void Queue(nsTArray<uint8_t>&& aMessage, bool aDroppable);
+@@ -286,9 +308,12 @@ class Stream final {
+   void EncodeNext();
+   already_AddRefed<MediaDataEncoder> CreateEncoder(EncoderConfig& aConfig);
+   void Encode(Picture aPicture, bool aKeyframe);
++#if defined(XP_WIN) || defined(XP_MACOSX)
++  void Drain(gfx::IntSize aSize, const Picture& aPicture);
++#endif
+   void Encoded(MediaDataEncoder::EncodedData&& aData, gfx::IntSize aSize,
+                const Picture& aPicture);
+-  void Failed(const MediaResult& aError);
++  void Failed(const MediaResult& aError, bool aStarting);
+   void StopEncoder();
+ 
+   struct Window {
+@@ -297,7 +322,8 @@ class Stream final {
+   };
+ 
+   nsCString mPath;
+-  int mWake[2] = {-1, -1};
++  // Connected and used on the connection thread; woken from any thread.
++  AgentFoxSocket mSocket;
+   RefPtr<TaskQueue> mQueue;
+ 
+   Mutex mMutex{"AgentFoxVideoStream"};
+@@ -332,16 +358,13 @@ class Stream final {
+   uint64_t mLayerFrame = 0;
+ 
+   // Encoder task queue only.
+-#if defined(XP_MACOSX) || defined(XP_WIN)
+-  RefPtr<PEMFactory> mFactory;
+-#else
+   RefPtr<PlatformEncoderModule> mModule;
+-#endif
+   RefPtr<MediaDataEncoder> mEncoder;
+-  // Whether mEncoder is a hardware one: asked for until Init says.
++  // Whether mEncoder runs on the video hardware, as its Init said.
+   bool mHardware = false;
+-  // Hardware failed once in this browser, so software from then on.
+-  bool mSoftwareOnly = false;
++  // The kEncoderSteps entry new encoders start from. It only moves on, so
++  // what failed once in this browser is not tried again.
++  size_t mStep = 0;
+   gfx::IntSize mEncoderSize;
+   uint64_t mEncoderGeneration = 0;
+   bool mBusy = false;
+@@ -361,9 +384,9 @@ Stream* Stream::Get() {
+     sStreamChecked = true;
+     // Set only by a host that embeds this browser and reads its picture.
+     const char* path = getenv("AGENTFOX_VIDEO_SOCKET");
+-    if (path && *path && strlen(path) < sizeof(sockaddr_un{}.sun_path)) {
++    if (path && *path && AgentFoxSocket::PathFits(nsDependentCString(path))) {
+       RefPtr<Stream> stream = new Stream(path);
+-      if (stream->mWake[0] >= 0 &&
++      if (stream->mSocket.Init() &&
+           PR_CreateThread(PR_USER_THREAD, IoMain, stream.get(),
+                           PR_PRIORITY_NORMAL, PR_GLOBAL_THREAD,
+                           PR_UNJOINABLE_THREAD, 0)) {
+@@ -387,9 +410,6 @@ Stream* Stream::Get() {
+ }
+ 
+ Stream::Stream(const char* aPath) : mPath(aPath) {
+-  if (pipe2(mWake, O_CLOEXEC | O_NONBLOCK) != 0) {
+-    mWake[0] = mWake[1] = -1;
+-  }
+   mQueue = TaskQueue::Create(
+       GetMediaThreadPool(MediaThreadType::PLATFORM_ENCODER), "AgentFoxVideo");
+   mLayerQueue = TaskQueue::Create(
+@@ -401,44 +421,21 @@ void Stream::IoMain(void* aArg) {
+   static_cast<Stream*>(aArg)->Io();
+ }
+ 
+-int Stream::Connect() {
+-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+-  if (fd < 0) {
+-    return -1;
+-  }
+-  sockaddr_un address{};
+-  address.sun_family = AF_UNIX;
+-  memcpy(address.sun_path, mPath.get(), mPath.Length());
+-  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) !=
+-      0) {
+-    close(fd);
+-    return -1;
+-  }
+-  int flags = fcntl(fd, F_GETFL);
+-  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+-  return fd;
+-}
+-
+-void Stream::Wake() {
+-  if (mWake[1] >= 0) {
+-    uint8_t byte = 1;
+-    (void)!write(mWake[1], &byte, 1);
+-  }
+-}
++void Stream::Wake() { mSocket.Wake(); }
+ 
+ void Stream::Io() {
+-  int fd = -1;
++  bool connected = false;
+   nsTArray<uint8_t> input;
+   nsTArray<uint8_t> current;
+   size_t written = 0;
+   for (;;) {
+-    if (fd < 0) {
+-      fd = Connect();
+-      if (fd < 0) {
++    if (!connected) {
++      if (!mSocket.Connect(mPath)) {
+         // The host creates the socket before it starts the browser.
+-        usleep(250000);
++        PR_Sleep(PR_MillisecondsToInterval(250));
+         continue;
+       }
++      connected = true;
+       MutexAutoLock lock(mMutex);
+       mConnected = true;
+       VLOG("AgentFoxVideo: connected");
+@@ -463,7 +460,7 @@ void Stream::Io() {
+       MutexAutoLock lock(mMutex);
+       wantWrite = wantWrite || !mOutgoing.IsEmpty();
+       if (mFlushWindow) {
+-        uint64_t now = MonotonicMicros();
++        uint64_t now = AgentFoxMonotonicMicros();
+         if (now >= mFlushAt) {
+           flush = mFlushWindow.take();
+         } else {
+@@ -477,25 +474,15 @@ void Stream::Io() {
+       }
+       continue;
+     }
+-    struct pollfd fds[2] = {
+-        {fd, short(POLLIN | (wantWrite ? POLLOUT : 0)), 0},
+-        {mWake[0], POLLIN, 0}};
+-    if (poll(fds, 2, timeout) < 0) {
+-      if (errno == EINTR) {
+-        continue;
+-      }
++    int seen = mSocket.Wait(wantWrite, timeout);
++    if (seen < 0) {
+       break;
+     }
+-    if (fds[1].revents & POLLIN) {
+-      uint8_t drain[64];
+-      while (read(mWake[0], drain, sizeof(drain)) > 0) {
+-      }
+-    }
+-    bool lost = fds[0].revents & (POLLERR | POLLHUP | POLLNVAL);
+-    if (!lost && (fds[0].revents & POLLIN)) {
++    bool lost = seen & AgentFoxSocket::kLost;
++    if (!lost && (seen & AgentFoxSocket::kReadable)) {
+       uint8_t buffer[256];
+-      ssize_t count = read(fd, buffer, sizeof(buffer));
+-      if (count <= 0 && !(count < 0 && errno == EAGAIN)) {
++      ptrdiff_t count = mSocket.Read(buffer, sizeof(buffer));
++      if (count < 0) {
+         lost = true;
+       } else if (count > 0) {
+         input.AppendElements(buffer, size_t(count));
+@@ -546,19 +533,17 @@ void Stream::Io() {
+         mOutgoing.RemoveElementAt(0);
+         mOutgoingBytes -= current.Length();
+       }
+-      ssize_t count =
+-          write(fd, current.Elements() + written, current.Length() - written);
+-      if (count < 0) {
+-        if (errno != EAGAIN && errno != EINTR) {
+-          lost = true;
+-        }
++      ptrdiff_t count = mSocket.Write(current.Elements() + written,
++                                      current.Length() - written);
++      if (count <= 0) {
++        lost = count < 0;
+         break;
+       }
+       written += size_t(count);
+     }
+     if (lost) {
+-      close(fd);
+-      fd = -1;
++      mSocket.Close();
++      connected = false;
+       input.Clear();
+       current.Clear();
+       written = 0;
+@@ -723,7 +708,7 @@ void Stream::Grabbed(wr::WindowId aWindowId) {
+   {
+     MutexAutoLock lock(mMutex);
+     mFlushWindow = Some(aWindowId);
+-    mFlushAt = MonotonicMicros() + kFlushDelayMicros;
++    mFlushAt = AgentFoxMonotonicMicros() + kFlushDelayMicros;
+   }
+   Wake();
+ }
+@@ -922,7 +907,7 @@ void Stream::LayerFrame(wr::WindowId aWindowId, const AgentFoxLayer* aLayers,
+ 
+   nsTArray<uint8_t> message = Message(kLayerFrame);
+   PutU64(message, mLayerFrame++);
+-  PutU64(message, MonotonicMicros());
++  PutU64(message, AgentFoxMonotonicMicros());
+   for (int32_t value : {crop.x, crop.y, crop.width, crop.height}) {
+     PutU32(message, uint32_t(value));
+   }
+@@ -1039,9 +1024,12 @@ void Stream::EncodeNext() {
+   gfx::IntSize size = next->mSurface->GetSize();
+   if (mEncoder && size == mEncoderSize &&
+       next->mGeneration == mEncoderGeneration) {
+-    // An I picture from libx264 without open GOP, or from h264_vaapi, is an
+-    // IDR, and the encoder repeats its parameter sets on it, so a keyframe
+-    // needs no new encoder.
++    // A keyframe needs no new encoder: an I picture from libx264 without open
++    // GOP, or from h264_vaapi, is an IDR and repeats its parameter sets;
++    // Media Foundation forces an IDR for a key picture
++    // (CODECAPI_AVEncVideoForceKeyFrame in MFTEncoder::Encode) and VideoToolbox
++    // does too (kVTEncodeFrameOptionKey_ForceKeyFrame in
++    // AppleVTEncoder::ProcessEncode); both add the avcC record to it.
+     Encode(std::move(*next), restart);
+     return;
+   }
+@@ -1058,12 +1046,6 @@ void Stream::EncodeNext() {
+   config.mKeyframeInterval = 100000;
+   config.mLowDelay = true;
+   mEncoder = CreateEncoder(config);
+-  if (!mEncoder && !mSoftwareOnly) {
+-    MOZ_LOG(sVideoLog, LogLevel::Warning,
+-            ("AgentFoxVideo: no hardware encoder; using software"));
+-    mSoftwareOnly = true;
+-    mEncoder = CreateEncoder(config);
+-  }
+   if (!mEncoder) {
+     mGaveUp = true;
+     nsTArray<uint8_t> message = Message(kError);
+@@ -1094,36 +1076,51 @@ void Stream::EncodeNext() {
+       },
+       [self](const MediaResult& aError) {
+         self->mBusy = false;
+-        self->Failed(aError);
++        self->Failed(aError, true);
+         self->EncodeNext();
+       });
+ }
+ 
+-// A hardware encoder unless hardware failed before, else a software one; null
+-// when there is none of that kind.
++// The encoder of the first step from mStep that this system has; null when
++// none of them is there. The platform's module is made here, in this process,
++// rather than through PEMFactory, which may hand encoding to another process.
+ already_AddRefed<MediaDataEncoder> Stream::CreateEncoder(
+     EncoderConfig& aConfig) {
+-  aConfig.mHardwarePreference = mSoftwareOnly
+-                                    ? HardwarePreference::RequireSoftware
+-                                    : HardwarePreference::RequireHardware;
+-  // Until Init says otherwise, so a hardware Init failure falls back.
+-  mHardware = !mSoftwareOnly;
+-#if defined(XP_MACOSX) || defined(XP_WIN)
+-  if (!mFactory) {
+-    mFactory = new PEMFactory();
+-  }
+-  return mFactory->CreateEncoder(aConfig, mQueue);
+-#else
+-#  ifdef MOZ_FFMPEG
+-  if (!mModule && FFmpegRuntimeLinker::Init()) {
+-    mModule = FFmpegRuntimeLinker::CreateEncoder();
++  if (!mModule) {
++#if defined(XP_WIN) && defined(MOZ_WMF)
++    mModule = new WMFEncoderModule();
++#elif defined(XP_MACOSX) && defined(MOZ_APPLEMEDIA)
++    mModule = new AppleEncoderModule();
++#elif defined(MOZ_FFMPEG)
++    if (FFmpegRuntimeLinker::Init()) {
++      mModule = FFmpegRuntimeLinker::CreateEncoder();
++    }
++#endif
+   }
+-#  endif
+   if (!mModule) {
+     return nullptr;
+   }
+-  return mModule->CreateVideoEncoder(aConfig, mQueue);
++  mHardware = false;
++  for (; mStep < std::size(kEncoderSteps); mStep++) {
++    aConfig.mHardwarePreference = kEncoderSteps[mStep].mPreference;
++    aConfig.mUsage = kEncoderSteps[mStep].mUsage;
++#if defined(XP_WIN) || defined(XP_MACOSX)
++    // These modules make an encoder for any config and fail later, so ask
++    // first; Media Foundation looks for a hardware one here.
++    if (mModule->Supports(aConfig).isEmpty()) {
++      MOZ_LOG(sVideoLog, LogLevel::Warning,
++              ("AgentFoxVideo: no encoder for step %zu", mStep));
++      continue;
++    }
+ #endif
++    if (RefPtr<MediaDataEncoder> encoder =
++            mModule->CreateVideoEncoder(aConfig, mQueue)) {
++      return encoder.forget();
++    }
++    MOZ_LOG(sVideoLog, LogLevel::Warning,
++            ("AgentFoxVideo: no encoder for step %zu", mStep));
++  }
++  return nullptr;
+ }
+ 
+ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+@@ -1150,19 +1147,49 @@ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+       mQueue, __func__,
+       [self, size, stamp](MediaDataEncoder::EncodedData aData) {
+         self->mBusy = false;
++#if defined(XP_WIN) || defined(XP_MACOSX)
++        if (aData.IsEmpty()) {
++          // Media Foundation stops waiting after 20 ms and VideoToolbox
++          // answers at once outside real-time mode, so this picture is
++          // still in the encoder. Fetch it now, not with the next picture
++          // (a still page may not have one).
++          self->Drain(size, stamp);
++          return;
++        }
++#endif
+         self->Encoded(std::move(aData), size, stamp);
+         self->EncodeNext();
+       },
+       [self](const MediaResult& aError) {
+         self->mBusy = false;
+-        self->Failed(aError);
++        self->Failed(aError, false);
+         self->EncodeNext();
+       });
+ }
+ 
++#if defined(XP_WIN) || defined(XP_MACOSX)
++void Stream::Drain(gfx::IntSize aSize, const Picture& aPicture) {
++  MOZ_ASSERT(mQueue->IsCurrentThreadIn());
++  mBusy = true;
++  RefPtr<Stream> self = this;
++  mEncoder->Drain()->Then(
++      mQueue, __func__,
++      [self, aSize, aPicture](MediaDataEncoder::EncodedData aData) {
++        self->mBusy = false;
++        self->Encoded(std::move(aData), aSize, aPicture);
++        self->EncodeNext();
++      },
++      [self](const MediaResult& aError) {
++        self->mBusy = false;
++        self->Failed(aError, false);
++        self->EncodeNext();
++      });
++}
++#endif
++
+ void Stream::Encoded(MediaDataEncoder::EncodedData&& aData, gfx::IntSize aSize,
+                      const Picture& aPicture) {
+-  uint64_t encoded = MonotonicMicros();
++  uint64_t encoded = AgentFoxMonotonicMicros();
+   for (const RefPtr<MediaRawData>& data : aData) {
+     if (data->mKeyframe && data->mExtraData &&
+         (!mSentConfig || *mSentConfig != *data->mExtraData)) {
+@@ -1189,15 +1216,18 @@ void Stream::Encoded(MediaDataEncoder::EncodedData&& aData, gfx::IntSize aSize,
+   }
+ }
+ 
+-void Stream::Failed(const MediaResult& aError) {
++void Stream::Failed(const MediaResult& aError, bool aStarting) {
+   VLOG("AgentFoxVideo: encoder failed: %s", aError.Description().get());
+   StopEncoder();
+   nsAutoCString reason("encode");
+-  bool fallback = mHardware;
++  // An encoder that would not start gives way to the next step; hardware that
++  // fails while encoding gives way to software.
++  size_t next = aStarting ? mStep + 1 : mHardware ? kSoftwareStep : mStep;
++  bool fallback = next > mStep && next < std::size(kEncoderSteps);
+   if (fallback) {
+-    // Hardware that failed once is not tried again in this browser. Software
++    // What failed once is not tried again in this browser. The next encoder
+     // starts on a fresh picture, so a still page is not left without one.
+-    mSoftwareOnly = true;
++    mStep = next;
+     mHardware = false;
+     reason.AssignLiteral("hardware: ");
+     reason.Append(aError.Description());
+@@ -1205,7 +1235,7 @@ void Stream::Failed(const MediaResult& aError) {
+       reason.Truncate(200);
+     }
+     MOZ_LOG(sVideoLog, LogLevel::Warning,
+-            ("AgentFoxVideo: %s; using software", reason.get()));
++            ("AgentFoxVideo: %s; trying step %zu", reason.get(), mStep));
+   } else if (++mFailures >= 3) {
+     mGaveUp = true;  // Do not retry a broken encoder on every frame.
+   }
+@@ -1267,7 +1297,7 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+       &shot.height);
+ 
+   mPending.AppendElement(Pending{
+-      handle, shot, MonotonicMicros(), generation, mFrame,
++      handle, shot, AgentFoxMonotonicMicros(), generation, mFrame,
+       layers::agentfox::StampFor(wr::AsUint64(aRenderer->GetWindowId()),
+                                  mVsync),
+       source});
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
+index e04d550a6a..a0e280fc6c 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.h
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
+@@ -31,7 +31,8 @@ class RendererOGL;
+  * WebRender composites and before the frame is presented. Pictures are mapped
+  * on a later frame, or shortly after the last one when the window stops
+  * changing, and handed to the process-wide stream, which encodes them with
+- * Firefox's FFmpeg encoder and writes H.264 to the host. Nothing runs in a
++ * the system's H.264 encoder (FFmpeg on Linux, Media Foundation on Windows,
++ * VideoToolbox on macOS) and writes H.264 to the host. Nothing runs in a
+  * content process and no page-visible state changes. Render thread only.
+  */
+ class VideoStreamGrabber final {
+diff --git a/gfx/webrender_bindings/moz.build b/gfx/webrender_bindings/moz.build
+index cb32bfafba..21e5a4989d 100644
+--- a/gfx/webrender_bindings/moz.build
++++ b/gfx/webrender_bindings/moz.build
+@@ -52,8 +52,10 @@ UNIFIED_SOURCES += [
+     "WebRenderTypes.cpp",
+ ]
+ 
+-# Built on its own: it uses media headers the unified WebRender sources do not.
++# Built on their own: they use media and socket headers the unified WebRender
++# sources do not.
+ SOURCES += [
++    "AgentFoxSocket.cpp",
+     "AgentFoxVideoStream.cpp",
+ ]
+ 
+@@ -136,6 +138,9 @@ FINAL_LIBRARY = "xul"
+ LOCAL_INCLUDES += [
+     "/gfx/cairo/cairo/src",
+ ]
++if CONFIG["OS_ARCH"] == "WINNT":
++    # AgentFoxSocket.
++    OS_LIBS += ["ws2_32"]
+ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk":
+     CXXFLAGS += CONFIG["MOZ_GTK3_CFLAGS"]
+ 

@@ -1,0 +1,144 @@
+/* Component-owned geometry; appearance remains the semantic token owner.
+   One reveal value drives the panel and its separator, as in the design mock:
+   340ms on the mock's curve, off under reduced motion. */
+@property --workspace-reveal { syntax: '<number>'; inherits: false; initial-value: 0; }
+.kanto-chat-workbench {
+  display: grid;
+  --workspace-reveal: 0;
+  grid-template-columns: minmax(0, 1fr) calc(1px * var(--workspace-reveal)) minmax(0, calc(var(--workspace-pane-width) * var(--workspace-reveal)));
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* The closed pane waits beside the conversation. Clip, unlike hidden, cannot be
+     scrolled by focus or scrollIntoView, which made the page scroll sideways. */
+  overflow: clip;
+  position: relative;
+  transition: --workspace-reveal 340ms cubic-bezier(.22, 1, .36, 1);
+}
+.kanto-chat-workbench[data-open=true] { --workspace-reveal: 1; }
+.kanto-workbench-conversation {
+  container: chat / inline-size;
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.kanto-workbench-conversation > * { min-width: 0; }
+.kanto-workbench-panes {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  width: var(--workspace-pane-width);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0s 340ms;
+  background: var(--kanto-canvas);
+}
+.kanto-chat-workbench[data-open=true] :is(.kanto-workbench-panes, .kanto-workbench-separator) {
+  visibility: visible;
+  transition: visibility 0s;
+}
+.kanto-workbench-pane { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.kanto-workbench-pane[hidden], .kanto-workbench-section[hidden], .kanto-workspace-terminal-slot[hidden], .kanto-subagents [hidden] { display: none; }
+.kanto-workspace-terminal-slot { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.kanto-workspace-terminal-slot[data-placement=full] { flex: 1 1 0; }
+.kanto-workspace-terminal-slot[data-placement=bottom] { order: 1; flex: 0 0 40%; border-top: 1px solid var(--line); }
+.kanto-workspace-terminal-slot > .kanto-workspace-notice { margin: 0; padding: 16px; }
+/* A switched tab fades in, as the mock's panel does. */
+.kanto-workbench-pane[data-switched=true] > :is(.kanto-workbench-section, .kanto-workspace-terminal-slot[data-placement=full]):not([hidden]) { animation: kanto-workbench-switch 120ms ease-out; }
+@keyframes kanto-workbench-switch { from { opacity: 0; } to { opacity: 1; } }
+.kanto-chat-workbench[data-reduced=true] .kanto-workbench-pane > * { animation: none; }
+/* Compact Web/Desktop changes only chrome. The native composer bank and Frame
+   remain in the same DOM positions; the phone keeps its own gesture shell. */
+.desktop-sidebar-motion[data-compact=true] { position: absolute; inset: 0 auto 0 0; z-index: 70; width: min(320px, calc(100vw - 44px)); }
+.desktop-sidebar-motion[data-compact=true][data-collapsed=true] { width: 0; }
+.desktop-sidebar-motion[data-compact=true] > aside { max-width: calc(100vw - 44px); }
+.kanto-compact-navigation-backdrop { position: absolute; inset: 0; z-index: 60; border: 0; background: transparent; }
+.kanto-workspace-operation-root { position: relative; z-index: 90; }
+.kanto-workbench-header { display: flex; align-items: center; min-width: 0; min-height: 52px; padding: 0 10px; border-bottom: 1px solid var(--kanto-border); flex-shrink: 0; }
+.kanto-workbench-strip { display: flex; flex: 1; align-items: center; min-width: 0; }
+.kanto-workbench-tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.kanto-workbench-tabs::-webkit-scrollbar { display: none; }
+.kanto-workbench-tab { display: flex; flex-shrink: 0; border-bottom: 2px solid transparent; }
+.kanto-workbench-tab[data-selected=true] { border-bottom-color: var(--kanto-text-primary); }
+.kanto-workbench-tab > button { min-height: 49px; padding: 0 4px 0 10px; border: 0; background: transparent; color: var(--kanto-text-muted); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.kanto-workbench-tab[data-selected=true] > button { color: var(--kanto-text-primary); }
+.kanto-workbench-tab > .kanto-workbench-tab-close { width: 24px; padding: 0; font-size: 15px; }
+.kanto-workbench-tab > button:disabled { opacity: .5; cursor: default; }
+.kanto-workbench-new-tab { display: grid; width: 32px; height: 32px; place-items: center; flex-shrink: 0; margin-left: 4px; border: 0; border-radius: 8px; background: transparent; color: var(--kanto-text-secondary); font-size: 18px; cursor: pointer; }
+.kanto-workbench-new-tab:disabled { opacity: .45; cursor: default; }
+.kanto-workbench-tab > button:not(:disabled):hover, .kanto-workbench-new-tab:not(:disabled):hover, .kanto-workspace-toggle:hover, .kanto-workbench-back:hover, .kanto-workspace-text-button:hover { background: var(--kanto-hover); }
+.kanto-workspace-toggle { display: grid; width: 32px; height: 32px; place-items: center; flex-shrink: 0; border: 0; border-radius: 8px; background: transparent; color: var(--kanto-text-secondary); cursor: pointer; }
+.kanto-workspace-toggle:disabled { opacity: .45; cursor: default; }
+.kanto-workspace-toggle[aria-expanded=true] { background: var(--kanto-selected); color: var(--kanto-text-primary); }
+.kanto-workspace-toggle:focus-visible, .kanto-workbench-tab > button:focus-visible, .kanto-workbench-new-tab:focus-visible, .kanto-workbench-back:focus-visible, .kanto-workspace-text-button:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: -2px; }
+.kanto-workbench-section { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.kanto-workbench-separator { grid-column: 2; grid-row: 1; position: relative; z-index: 2; min-width: 0; background: var(--kanto-border); cursor: col-resize; touch-action: none; visibility: hidden; transition: visibility 0s 340ms; }
+.kanto-workbench-separator::after { content: ''; position: absolute; inset: 0 -5px; }
+.kanto-workbench-separator:hover, .kanto-workbench-separator:focus-visible { background: var(--kanto-text-secondary); }
+.kanto-workbench-separator:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 2px; }
+.kanto-workbench-resize-capture { position: fixed; inset: 0; z-index: 150; cursor: col-resize; touch-action: none; }
+.kanto-chat-workbench[data-resizing=true] { user-select: none; cursor: col-resize; transition: none; }
+.kanto-chat-workbench[data-narrow=true] { grid-template-columns: 100% 0px 100%; }
+/* Narrow: the chat and the panel slide as one page. Each carries its own
+   reveal (it doesn't inherit), beside the visibility switch that hides
+   whichever side has slid off. */
+.kanto-chat-workbench[data-narrow=true] > :is(.kanto-workbench-conversation, .kanto-workbench-panes) {
+  --workspace-reveal: 0;
+  transform: translateX(calc(-100% * var(--workspace-reveal)));
+}
+.kanto-chat-workbench[data-narrow=true][data-open=true] > :is(.kanto-workbench-conversation, .kanto-workbench-panes) { --workspace-reveal: 1; }
+.kanto-chat-workbench[data-narrow=true] > .kanto-workbench-conversation { visibility: visible; transition: visibility 0s, --workspace-reveal 340ms cubic-bezier(.22, 1, .36, 1); }
+.kanto-chat-workbench[data-narrow=true] > .kanto-workbench-panes { width: 100%; transition: visibility 0s 340ms, --workspace-reveal 340ms cubic-bezier(.22, 1, .36, 1); }
+.kanto-chat-workbench[data-narrow=true][data-open=true] > .kanto-workbench-conversation { visibility: hidden; transition: visibility 0s 340ms, --workspace-reveal 340ms cubic-bezier(.22, 1, .36, 1); }
+.kanto-chat-workbench[data-narrow=true][data-open=true] > .kanto-workbench-panes { transition: visibility 0s, --workspace-reveal 340ms cubic-bezier(.22, 1, .36, 1); }
+.kanto-chat-workbench[data-narrow=true] .kanto-workbench-separator { visibility: hidden; }
+.kanto-chat-workbench[data-narrow=true] .kanto-workbench-header { flex-wrap: wrap; padding: 0 8px; }
+.kanto-chat-workbench[data-narrow=true] .kanto-workbench-strip { flex-basis: 100%; }
+.kanto-workbench-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--kanto-text-primary); font-size: 12px; cursor: pointer; }
+.kanto-chat-workbench[data-narrow=true] .kanto-workbench-back { flex-basis: 100%; }
+.kanto-chat-workbench[data-narrow=true] .kanto-workbench-tab > button { min-height: 42px; padding: 0 4px 0 8px; }
+.kanto-chat-workbench[data-reduced=true], .kanto-chat-workbench[data-reduced=true] > :is(.kanto-workbench-conversation, .kanto-workbench-panes, .kanto-workbench-separator) { transition: none; }
+.kanto-subagents { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 12px 16px; scrollbar-width: none; color: var(--kanto-text-primary); }
+/* The Subagents list: the picker's rows (agent_rows.css). */
+.kanto-subagent-list { display: flex; flex-direction: column; font-size: 13px; color: var(--kanto-text-secondary); }
+/* Working, then Previous with how many. */
+.kanto-subagent-list > h3.agent-rows-label { display: flex; align-items: baseline; margin: 0; font-weight: 400; }
+.kanto-subagent-list > h3.agent-rows-label:first-child { padding-top: 8px; }
+.kanto-subagent-list .agent-rows-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.kanto-subagent-list.phone > h3.agent-rows-label { padding: 16px 8px 6px; font-size: 13px; font-weight: 600; }
+.kanto-subagent-list.phone .agent-rows-count { margin-left: 8px; font-weight: 400; }
+.kanto-workspace-text-button { min-height: 32px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--kanto-text-secondary); font-size: 12px; cursor: pointer; }
+.kanto-subagent-status { flex-shrink: 0; color: var(--kanto-text-secondary); font-size: 12px; }
+.kanto-workspace-meta { margin: 8px 0; font-size: 12px; line-height: 1.5; color: var(--kanto-text-muted); overflow-wrap: anywhere; }
+.kanto-subagent-heading { display: flex; align-items: baseline; gap: 12px; margin-top: 16px; }
+.kanto-subagent-heading h2 { flex: 1; margin: 0; font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
+.kanto-subagent-assignment { margin: 16px 0; white-space: pre-wrap; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.kanto-workspace-notice { margin: 16px 0; font-size: 13px; line-height: 1.6; color: var(--kanto-text-muted); }
+.kanto-workspace-error { color: var(--kanto-danger); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.kanto-subagent-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kanto-subagent-log-heading { margin: 20px 0 10px; font-size: 13px; font-weight: 500; }
+.kanto-subagent-events { margin: 0; padding: 0 0 0 18px; font-size: 12px; color: var(--kanto-text-secondary); }
+.kanto-subagent-events li { padding: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .kanto-workspace-toggle, .kanto-workspace-text-button, .kanto-workbench-tab > button, .kanto-workbench-new-tab { min-width: 44px; min-height: 44px; }
+  .kanto-workbench-separator::after { inset: 0 -21.5px; }
+}
+.kanto-chat-workbench[data-phone=true] :is(button,input):focus-visible { outline-color: var(--kanto-text-primary); }
+.kanto-chat-workbench[data-phone=true] .kanto-workbench-header { padding-top: env(safe-area-inset-top, 0px); }
+.kanto-chat-workbench[data-phone=true] .kanto-workspace-toggle { width: 44px; height: 44px; }
+/* The retained split inserts one owner between Main and its chat surfaces.
+   Preserve the existing direct-child mobile footer/composer contracts here. */
+.kanto-chat-workbench[data-phone=true] > .kanto-workbench-conversation:has(> .developer-metrics) > .mobile-composer-wrap { padding-bottom: 8px; }
+.kanto-chat-workbench[data-phone=true] > .kanto-workbench-conversation > .developer-metrics { padding-top: 0; padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+.kanto-chat-workbench[data-phone=true] > .kanto-workbench-conversation > :is(.mobile-pane-heading, .mobile-chat-layer, .mobile-composer-wrap) { will-change: opacity; background-color: transparent; opacity: 1; }
+.kanto-chat-workbench[data-phone=true] > .kanto-workbench-conversation > .mobile-pane-heading > .mobile-top-bar { background-color: transparent; }

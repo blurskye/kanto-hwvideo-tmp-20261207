@@ -1,0 +1,785 @@
+diff --git a/remote/components/RemoteAgent.sys.mjs b/remote/components/RemoteAgent.sys.mjs
+index 2d006b2079..c7c3338a05 100644
+--- a/remote/components/RemoteAgent.sys.mjs
++++ b/remote/components/RemoteAgent.sys.mjs
+@@ -5,6 +5,7 @@
+ const lazy = {};
+ 
+ ChromeUtils.defineESModuleGetters(lazy, {
++  AgentFoxBiDiPipe: "chrome://remote/content/pipe/AgentFoxBiDiPipe.sys.mjs",
+   Deferred: "chrome://remote/content/shared/Sync.sys.mjs",
+   HttpServer: "chrome://remote/content/server/httpd.sys.mjs",
+   Log: "chrome://remote/content/shared/Log.sys.mjs",
+@@ -34,6 +35,8 @@ class RemoteAgentParentProcess {
+   #allowSystemAccess;
+   #browserStartupFinished;
+   #enabled;
++  #pipe;
++  #pipeEnabled;
+   #host;
+   #port;
+   #server;
+@@ -46,6 +49,8 @@ class RemoteAgentParentProcess {
+     this.#allowSystemAccess = Services.env.exists(ENV_ALLOW_SYSTEM_ACCESS);
+     this.#browserStartupFinished = lazy.Deferred();
+     this.#enabled = false;
++    this.#pipe = null;
++    this.#pipeEnabled = false;
+ 
+     // Configuration for httpd.js
+     this.#host = DEFAULT_HOST;
+@@ -127,7 +132,8 @@ class RemoteAgentParentProcess {
+   }
+ 
+   get running() {
+-    return !!this.#server && !this.#server.isStopped();
++    return this.#pipe !== null ||
++      (!!this.#server && !this.#server.isStopped());
+   }
+ 
+   get scheme() {
+@@ -382,19 +388,23 @@ class RemoteAgentParentProcess {
+       return;
+     }
+ 
+-    // Stop each protocol before stopping the HTTP server.
++    // Stop each protocol before stopping its transport.
+     await this.#webDriverBiDi?.stop();
++    this.#pipe?.close();
++    this.#pipe = null;
+ 
+-    try {
+-      await this.#server.stop();
+-      this.#server = null;
++    if (this.#server) {
++      try {
++        await this.#server.stop();
++        this.#server = null;
+ 
+-      this.updateWebdriverActiveFlag(false);
++        this.updateWebdriverActiveFlag(false);
+ 
+-      Services.obs.notifyObservers(null, "remote-listening");
+-    } catch (e) {
+-      // this function must never fail
+-      lazy.logger.error("Unable to stop listener", e);
++        Services.obs.notifyObservers(null, "remote-listening");
++      } catch (e) {
++        // this function must never fail
++        lazy.logger.error("Unable to stop listener", e);
++      }
+     }
+   }
+ 
+@@ -408,6 +418,7 @@ class RemoteAgentParentProcess {
+     } catch (e) {
+       cmdLine.handleFlag("remote-debugging-port", false);
+     }
++    cmdLine.handleFlag("webdriver-bidi-pipe", false);
+ 
+     cmdLine.handleFlag("remote-allow-system-access", false);
+     cmdLine.handleFlagWithParam("remote-allow-hosts", false);
+@@ -431,12 +442,21 @@ class RemoteAgentParentProcess {
+         this.#allowOrigins = this.#handleAllowOriginsFlag(subject);
+         this.allowSystemAccess = this.#handleAllowSystemAccessFlag(subject);
+ 
+-        this.#enabled = this.#handleRemoteDebuggingPortFlag(subject);
++        const socketEnabled = this.#handleRemoteDebuggingPortFlag(subject);
++        this.#pipeEnabled = subject.handleFlag("webdriver-bidi-pipe", false);
++        if (socketEnabled && this.#pipeEnabled) {
++          throw new Error(
++            "--webdriver-bidi-pipe and --remote-debugging-port are mutually exclusive"
++          );
++        }
++        this.#enabled = socketEnabled || this.#pipeEnabled;
+ 
+         if (this.#enabled) {
+-          // Add annotation to crash report to indicate whether the
+-          // Remote Agent was active.
+-          Services.appinfo.annotateCrashReport("RemoteAgent", true);
++          if (socketEnabled) {
++            // Add annotation to crash reports only for the standard socket
++            // Remote Agent. Pipe automation has no network listener.
++            Services.appinfo.annotateCrashReport("RemoteAgent", true);
++          }
+ 
+           Services.obs.addObserver(this, "final-ui-startup");
+           Services.obs.addObserver(this, "before-cancel-download-prompt");
+@@ -459,7 +479,15 @@ class RemoteAgentParentProcess {
+         Services.obs.removeObserver(this, topic);
+ 
+         try {
+-          await this.#listen(this.#port);
++          if (this.#pipeEnabled) {
++            await this.#webDriverBiDi.start({ pipe: true });
++            this.#pipe = new lazy.AgentFoxBiDiPipe(
++              this.#webDriverBiDi,
++              () => Services.startup.quit(Ci.nsIAppStartup.eForceQuit)
++            );
++          } else {
++            await this.#listen(this.#port);
++          }
+         } catch (e) {
+           throw Error(`Unable to start remote agent: ${e}`);
+         }
+@@ -520,7 +548,8 @@ class RemoteAgentParentProcess {
+ 
+   // XPCOM
+ 
+-  helpInfo = `  --remote-debugging-port [<port>] Start the Firefox Remote Agent,
++  helpInfo = `  --webdriver-bidi-pipe Start WebDriver BiDi on inherited file descriptors 3 and 4.
++  --remote-debugging-port [<port>] Start the Firefox Remote Agent,
+                      which is a low-level remote debugging interface used for WebDriver
+                      BiDi. Defaults to port 9222.
+   --remote-allow-hosts <hosts> Values of the Host header to allow for incoming requests.
+diff --git a/remote/jar.mn b/remote/jar.mn
+index a30fd74cbe..2852997bc0 100644
+--- a/remote/jar.mn
++++ b/remote/jar.mn
+@@ -11,6 +11,7 @@ remote.jar:
+   content/server/httpd.sys.mjs (../netwerk/test/httpserver/httpd.sys.mjs)
+   content/server/WebSocketHandshake.sys.mjs (server/WebSocketHandshake.sys.mjs)
+   content/server/WebSocketTransport.sys.mjs (server/WebSocketTransport.sys.mjs)
++  content/pipe/AgentFoxBiDiPipe.sys.mjs (pipe/AgentFoxBiDiPipe.sys.mjs)
+ 
+   # shared modules (all protocols)
+   content/shared/Addon.sys.mjs (shared/Addon.sys.mjs)
+diff --git a/remote/moz.build b/remote/moz.build
+index f3a2ce6021..42fba31fa1 100644
+--- a/remote/moz.build
++++ b/remote/moz.build
+@@ -5,6 +5,7 @@
+ DIRS += [
+     "components",
+     "marionette",
++    "pipe",
+     "shared",
+     "webdriver-bidi",
+ ]
+diff --git a/remote/pipe/AgentFoxBiDiPipe.sys.mjs b/remote/pipe/AgentFoxBiDiPipe.sys.mjs
+new file mode 100644
+index 0000000000..d5b9a5e1b2
+--- /dev/null
++++ b/remote/pipe/AgentFoxBiDiPipe.sys.mjs
+@@ -0,0 +1,107 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { WebDriverBiDiConnection } from "chrome://remote/content/webdriver-bidi/WebDriverBiDiConnection.sys.mjs";
++
++class PipeSocket {
++  #closed = false;
++  #listeners = new Map();
++  #onDisconnect;
++  #pipe;
++
++  constructor(pipe, onDisconnect) {
++    this.#pipe = pipe;
++    this.#onDisconnect = onDisconnect;
++  }
++
++  addEventListener(type, listener) {
++    let listeners = this.#listeners.get(type);
++    if (!listeners) {
++      listeners = new Set();
++      this.#listeners.set(type, listeners);
++    }
++    listeners.add(listener);
++  }
++
++  removeEventListener(type, listener) {
++    this.#listeners.get(type)?.delete(listener);
++  }
++
++  send(data) {
++    if (!this.#closed) {
++      this.#pipe.sendMessage(data);
++    }
++  }
++
++  close() {
++    if (this.#closed) {
++      return;
++    }
++    this.#closed = true;
++    this.#pipe.stop();
++    this.#emit("close");
++  }
++
++  receive(data) {
++    if (!this.#closed) {
++      this.#emit("message", { data });
++    }
++  }
++
++  disconnected() {
++    if (this.#closed) {
++      return;
++    }
++    this.#closed = true;
++    this.#emit("close");
++    this.#pipe.stop();
++    this.#onDisconnect();
++  }
++
++  #emit(type, detail = {}) {
++    const event = { type, ...detail };
++    for (const listener of this.#listeners.get(type) ?? []) {
++      if (typeof listener === "function") {
++        listener(event);
++      } else {
++        listener.handleEvent(event);
++      }
++    }
++  }
++}
++
++export class AgentFoxBiDiPipe {
++  #connection;
++  #pipe;
++  #socket;
++
++  constructor(webDriverBiDi, onDisconnect) {
++    this.#pipe = Cc["@mozilla.org/remote/agentfox-pipe;1"].getService(
++      Ci.nsIAgentFoxPipe
++    );
++    this.#socket = new PipeSocket(this.#pipe, onDisconnect);
++    this.#connection = new WebDriverBiDiConnection(this.#socket, {
++      close() {},
++    });
++    webDriverBiDi.addSessionlessConnection(this.#connection);
++
++    const socket = this.#socket;
++    this.#pipe.init({
++      QueryInterface: ChromeUtils.generateQI(["nsIAgentFoxPipeClient"]),
++      receiveMessage(message) {
++        socket.receive(message);
++      },
++      disconnected() {
++        socket.disconnected();
++      },
++    });
++  }
++
++  close() {
++    this.#connection?.close();
++    this.#connection = null;
++    this.#socket = null;
++    this.#pipe = null;
++  }
++}
+diff --git a/remote/pipe/AgentFoxPipe.cpp b/remote/pipe/AgentFoxPipe.cpp
+new file mode 100644
+index 0000000000..189e21e4c6
+--- /dev/null
++++ b/remote/pipe/AgentFoxPipe.cpp
+@@ -0,0 +1,306 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "AgentFoxPipe.h"
++
++#include <algorithm>
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++#ifdef XP_WIN
++#  include <io.h>
++#  include <windows.h>
++#else
++#  include <fcntl.h>
++#  include <sys/socket.h>
++#  include <unistd.h>
++#endif
++
++#include "mozilla/StaticPtr.h"
++#include "mozilla/Try.h"
++#include "nsThreadUtils.h"
++
++namespace mozilla::remote {
++namespace {
++
++StaticRefPtr<AgentFoxPipe> gAgentFoxPipe;
++constexpr size_t kReadChunk = 64 * 1024;
++constexpr size_t kWriteChunk = 64 * 1024;
++constexpr size_t kMaxMessage = 64 * 1024 * 1024;
++
++constexpr int kReadFD = 3;
++constexpr int kWriteFD = 4;
++
++#ifdef XP_WIN
++HANDLE gReadHandle = INVALID_HANDLE_VALUE;
++HANDLE gWriteHandle = INVALID_HANDLE_VALUE;
++// Whether the handles are the C runtime's descriptors kReadFD and kWriteFD.
++bool gCrtDescriptors = false;
++
++void IgnoreInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*,
++                            unsigned int, uintptr_t) {}
++
++// The runtime ends the process when asked about a descriptor that is not open.
++HANDLE CrtDescriptorHandle(int aFD) {
++  const _invalid_parameter_handler previous =
++      _set_thread_local_invalid_parameter_handler(IgnoreInvalidParameter);
++  const intptr_t handle = _get_osfhandle(aFD);
++  _set_thread_local_invalid_parameter_handler(previous);
++  if (handle == -1 || handle == -2) {
++    return INVALID_HANDLE_VALUE;
++  }
++  return reinterpret_cast<HANDLE>(handle);
++}
++#endif
++
++size_t ReadBytes(void* aBuffer, size_t aSize) {
++#ifdef XP_WIN
++  DWORD bytesRead = 0;
++  if (!ReadFile(gReadHandle, aBuffer, static_cast<DWORD>(aSize), &bytesRead,
++                nullptr)) {
++    return 0;
++  }
++  return bytesRead;
++#else
++  while (true) {
++    const ssize_t result = read(kReadFD, aBuffer, aSize);
++    if (result < 0 && errno == EINTR) {
++      continue;
++    }
++    return result > 0 ? static_cast<size_t>(result) : 0;
++  }
++#endif
++}
++
++bool WriteBytes(const char* aBytes, size_t aSize) {
++  size_t written = 0;
++  while (written < aSize) {
++    const size_t chunk = std::min(kWriteChunk, aSize - written);
++#ifdef XP_WIN
++    DWORD chunkWritten = 0;
++    if (!WriteFile(gWriteHandle, aBytes + written,
++                   static_cast<DWORD>(chunk), &chunkWritten, nullptr) ||
++        chunkWritten == 0) {
++      return false;
++    }
++#else
++    ssize_t chunkWritten;
++    do {
++      chunkWritten = write(kWriteFD, aBytes + written, chunk);
++    } while (chunkWritten < 0 && errno == EINTR);
++    if (chunkWritten <= 0) {
++      return false;
++    }
++#endif
++    written += static_cast<size_t>(chunkWritten);
++  }
++  return true;
++}
++
++}  // namespace
++
++NS_IMPL_ISUPPORTS(AgentFoxPipe, nsIAgentFoxPipe)
++
++already_AddRefed<nsIAgentFoxPipe> AgentFoxPipe::GetSingleton() {
++  if (!gAgentFoxPipe) {
++    gAgentFoxPipe = new AgentFoxPipe();
++  }
++  return do_AddRef(gAgentFoxPipe);
++}
++
++AgentFoxPipe::~AgentFoxPipe() { CloseDescriptors(); }
++
++NS_IMETHODIMP AgentFoxPipe::Init(nsIAgentFoxPipeClient* aClient) {
++  MOZ_ASSERT(NS_IsMainThread());
++  if (!aClient || mClient || mReaderThread || mWriterThread) {
++    return NS_ERROR_INVALID_ARG;
++  }
++
++#ifdef XP_WIN
++  char readValue[32] = {};
++  char writeValue[32] = {};
++  if (GetEnvironmentVariableA("AGENTFOX_PIPE_READ", readValue,
++                              sizeof(readValue)) &&
++      GetEnvironmentVariableA("AGENTFOX_PIPE_WRITE", writeValue,
++                              sizeof(writeValue))) {
++    gReadHandle = reinterpret_cast<HANDLE>(
++        static_cast<uintptr_t>(_strtoui64(readValue, nullptr, 10)));
++    gWriteHandle = reinterpret_cast<HANDLE>(
++        static_cast<uintptr_t>(_strtoui64(writeValue, nullptr, 10)));
++    gCrtDescriptors = false;
++  } else {
++    // A parent that passes C runtime descriptors 3 and 4, as Node does.
++    gReadHandle = CrtDescriptorHandle(kReadFD);
++    gWriteHandle = CrtDescriptorHandle(kWriteFD);
++    if (gReadHandle == INVALID_HANDLE_VALUE ||
++        gWriteHandle == INVALID_HANDLE_VALUE) {
++      gReadHandle = INVALID_HANDLE_VALUE;
++      gWriteHandle = INVALID_HANDLE_VALUE;
++      return NS_ERROR_NOT_AVAILABLE;
++    }
++    gCrtDescriptors = true;
++  }
++  // Firefox content and utility processes must not inherit the control plane.
++  (void)SetHandleInformation(gReadHandle, HANDLE_FLAG_INHERIT, 0);
++  (void)SetHandleInformation(gWriteHandle, HANDLE_FLAG_INHERIT, 0);
++#else
++  if (fcntl(kReadFD, F_GETFD) == -1 || fcntl(kWriteFD, F_GETFD) == -1) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  // Firefox content and utility processes must not inherit the control plane.
++  (void)fcntl(kReadFD, F_SETFD, fcntl(kReadFD, F_GETFD) | FD_CLOEXEC);
++  (void)fcntl(kWriteFD, F_SETFD, fcntl(kWriteFD, F_GETFD) | FD_CLOEXEC);
++#endif
++
++  mDescriptorsOpen = true;
++  mStopped = false;
++  mClient = aClient;
++  MOZ_TRY(NS_NewNamedThread("AgentFoxPipeIn", getter_AddRefs(mReaderThread)));
++  nsresult rv =
++      NS_NewNamedThread("AgentFoxPipeOut", getter_AddRefs(mWriterThread));
++  if (NS_FAILED(rv)) {
++    mReaderThread->Shutdown();
++    mReaderThread = nullptr;
++    mClient = nullptr;
++    mStopped = true;
++    CloseDescriptors();
++    return rv;
++  }
++  MOZ_ALWAYS_SUCCEEDS(mReaderThread->Dispatch(
++      NewRunnableMethod("AgentFoxPipe::ReaderLoop", this,
++                        &AgentFoxPipe::ReaderLoop),
++      nsIEventTarget::DISPATCH_NORMAL));
++  return NS_OK;
++}
++
++NS_IMETHODIMP AgentFoxPipe::Stop() {
++  MOZ_ASSERT(NS_IsMainThread());
++  if (mStopped.exchange(true)) {
++    return NS_OK;
++  }
++
++  mClient = nullptr;
++  CloseDescriptors();
++
++  if (mReaderThread) {
++    mReaderThread->Shutdown();
++    mReaderThread = nullptr;
++  }
++  if (mWriterThread) {
++    mWriterThread->Shutdown();
++    mWriterThread = nullptr;
++  }
++  return NS_OK;
++}
++
++void AgentFoxPipe::CloseDescriptors() {
++  if (!mDescriptorsOpen) {
++    return;
++  }
++  mDescriptorsOpen = false;
++#ifdef XP_WIN
++  if (gReadHandle != INVALID_HANDLE_VALUE) {
++    CancelIoEx(gReadHandle, nullptr);
++    if (gCrtDescriptors) {
++      (void)_close(kReadFD);
++    } else {
++      CloseHandle(gReadHandle);
++    }
++    gReadHandle = INVALID_HANDLE_VALUE;
++  }
++  if (gWriteHandle != INVALID_HANDLE_VALUE) {
++    CancelIoEx(gWriteHandle, nullptr);
++    if (gCrtDescriptors) {
++      (void)_close(kWriteFD);
++    } else {
++      CloseHandle(gWriteHandle);
++    }
++    gWriteHandle = INVALID_HANDLE_VALUE;
++  }
++#else
++  (void)shutdown(kReadFD, SHUT_RDWR);
++  (void)shutdown(kWriteFD, SHUT_RDWR);
++  (void)close(kReadFD);
++  (void)close(kWriteFD);
++#endif
++}
++
++void AgentFoxPipe::ReaderLoop() {
++  std::vector<char> chunk(kReadChunk);
++  std::vector<char> pending;
++
++  while (!mStopped) {
++    const size_t count = ReadBytes(chunk.data(), chunk.size());
++    if (count == 0) {
++      break;
++    }
++    if (pending.size() + count > kMaxMessage) {
++      break;
++    }
++
++    pending.insert(pending.end(), chunk.begin(), chunk.begin() + count);
++    size_t consumed = 0;
++    for (size_t index = 0; index < pending.size(); ++index) {
++      if (pending[index] != '\0') {
++        continue;
++      }
++      if (index > consumed) {
++        nsCString message(pending.data() + consumed, index - consumed);
++        NS_DispatchToMainThread(NewRunnableMethod<nsCString>(
++            "AgentFoxPipe::ReceiveMessage", this,
++            &AgentFoxPipe::ReceiveMessage, std::move(message)));
++      }
++      consumed = index + 1;
++    }
++    if (consumed > 0) {
++      pending.erase(pending.begin(), pending.begin() + consumed);
++    }
++  }
++
++  NS_DispatchToMainThread(NewRunnableMethod(
++      "AgentFoxPipe::NotifyDisconnected", this,
++      &AgentFoxPipe::NotifyDisconnected));
++}
++
++void AgentFoxPipe::ReceiveMessage(nsCString aMessage) {
++  MOZ_ASSERT(NS_IsMainThread());
++  if (mClient && !mStopped) {
++    mClient->ReceiveMessage(NS_ConvertUTF8toUTF16(aMessage));
++  }
++}
++
++void AgentFoxPipe::NotifyDisconnected() {
++  MOZ_ASSERT(NS_IsMainThread());
++  if (mClient && !mStopped) {
++    mClient->Disconnected();
++  }
++}
++
++NS_IMETHODIMP AgentFoxPipe::SendMessage(const nsAString& aMessage) {
++  MOZ_ASSERT(NS_IsMainThread());
++  if (!mClient || mStopped || !mWriterThread) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++
++  NS_ConvertUTF16toUTF8 message(aMessage);
++  if (message.Length() > kMaxMessage) {
++    return NS_ERROR_FILE_TOO_BIG;
++  }
++  MOZ_ALWAYS_SUCCEEDS(mWriterThread->Dispatch(
++      NS_NewRunnableFunction("AgentFoxPipe::SendMessage",
++                             [message = std::move(message)]() {
++                               const nsCString& flat =
++                                   PromiseFlatCString(message);
++                               if (!WriteBytes(flat.Data(), flat.Length())) {
++                                 return;
++                               }
++                               (void)WriteBytes("\0", 1);
++                             }),
++      nsIEventTarget::DISPATCH_NORMAL));
++  return NS_OK;
++}
++
++}  // namespace mozilla::remote
+diff --git a/remote/pipe/AgentFoxPipe.h b/remote/pipe/AgentFoxPipe.h
+new file mode 100644
+index 0000000000..98fb193652
+--- /dev/null
++++ b/remote/pipe/AgentFoxPipe.h
+@@ -0,0 +1,41 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_remote_AgentFoxPipe_h
++#define mozilla_remote_AgentFoxPipe_h
++
++#include "mozilla/Atomics.h"
++#include "nsCOMPtr.h"
++#include "nsIAgentFoxPipe.h"
++#include "nsIThread.h"
++#include "nsStringFwd.h"
++
++namespace mozilla::remote {
++
++class AgentFoxPipe final : public nsIAgentFoxPipe {
++ public:
++  NS_DECL_THREADSAFE_ISUPPORTS
++  NS_DECL_NSIAGENTFOXPIPE
++
++  static already_AddRefed<nsIAgentFoxPipe> GetSingleton();
++
++ private:
++  AgentFoxPipe() = default;
++  ~AgentFoxPipe();
++
++  void ReaderLoop();
++  void ReceiveMessage(nsCString aMessage);
++  void NotifyDisconnected();
++  void CloseDescriptors();
++
++  nsCOMPtr<nsIAgentFoxPipeClient> mClient;
++  nsCOMPtr<nsIThread> mReaderThread;
++  nsCOMPtr<nsIThread> mWriterThread;
++  Atomic<bool> mStopped{false};
++  bool mDescriptorsOpen = false;
++};
++
++}  // namespace mozilla::remote
++
++#endif  // mozilla_remote_AgentFoxPipe_h
+diff --git a/remote/pipe/components.conf b/remote/pipe/components.conf
+new file mode 100644
+index 0000000000..6eb0eb155c
+--- /dev/null
++++ b/remote/pipe/components.conf
+@@ -0,0 +1,13 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++Classes = [
++    {
++        "cid": "{8702be19-85a7-43a0-b49a-c7e9e993712e}",
++        "contract_ids": ["@mozilla.org/remote/agentfox-pipe;1"],
++        "type": "nsIAgentFoxPipe",
++        "headers": ["mozilla/remote/AgentFoxPipe.h"],
++        "constructor": "mozilla::remote::AgentFoxPipe::GetSingleton",
++    },
++]
+diff --git a/remote/pipe/moz.build b/remote/pipe/moz.build
+new file mode 100644
+index 0000000000..1ebb8bcee4
+--- /dev/null
++++ b/remote/pipe/moz.build
+@@ -0,0 +1,21 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++XPIDL_MODULE = "agentfox_remote_pipe"
++
++XPIDL_SOURCES += [
++    "nsIAgentFoxPipe.idl",
++]
++
++EXPORTS.mozilla.remote += [
++    "AgentFoxPipe.h",
++]
++
++UNIFIED_SOURCES += [
++    "AgentFoxPipe.cpp",
++]
++
++FINAL_LIBRARY = "xul"
++
++XPCOM_MANIFESTS += ["components.conf"]
+diff --git a/remote/pipe/nsIAgentFoxPipe.idl b/remote/pipe/nsIAgentFoxPipe.idl
+new file mode 100644
+index 0000000000..4c99c579d8
+--- /dev/null
++++ b/remote/pipe/nsIAgentFoxPipe.idl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsISupports.idl"
++
++[scriptable, uuid(ae47b266-3fe7-4b80-8f3d-99ac7bc887dd)]
++interface nsIAgentFoxPipeClient : nsISupports
++{
++  void receiveMessage(in AString message);
++  void disconnected();
++};
++
++[scriptable, uuid(3aaccd92-e5d9-4d29-b616-169968a5d70c)]
++interface nsIAgentFoxPipe : nsISupports
++{
++  void init(in nsIAgentFoxPipeClient client);
++  void sendMessage(in AString message);
++  void stop();
++};
+diff --git a/remote/webdriver-bidi/WebDriverBiDi.sys.mjs b/remote/webdriver-bidi/WebDriverBiDi.sys.mjs
+index 0f2767e7a1..e564524f9c 100644
+--- a/remote/webdriver-bidi/WebDriverBiDi.sys.mjs
++++ b/remote/webdriver-bidi/WebDriverBiDi.sys.mjs
+@@ -37,6 +37,7 @@ const RECOMMENDED_PREFS = new Map([
+ export class WebDriverBiDi {
+   #agent;
+   #bidiServerPath;
++  #pipeMode;
+   #running;
+   #session;
+   #sessionlessConnections;
+@@ -53,6 +54,7 @@ export class WebDriverBiDi {
+     this.#running = false;
+ 
+     this.#bidiServerPath;
++    this.#pipeMode = false;
+     this.#session = null;
+     this.#sessionlessConnections = new Set();
+   }
+@@ -213,15 +215,21 @@ export class WebDriverBiDi {
+   /**
+    * Starts the WebDriver BiDi support.
+    */
+-  async start() {
++  async start({ pipe = false } = {}) {
+     if (this.#running) {
+       return;
+     }
+ 
++    this.#pipeMode = pipe;
+     this.#running = true;
+ 
+     lazy.RecommendedPreferences.applyPreferences(RECOMMENDED_PREFS);
+ 
++    if (this.#pipeMode) {
++      Cu.printStderr("WebDriver BiDi listening on the AgentFox pipe\n");
++      return;
++    }
++
+     // Install a HTTP handler for direct WebDriver BiDi connection requests.
+     this.#agent.server.registerPathHandler(
+       "/session",
+@@ -262,25 +270,30 @@ export class WebDriverBiDi {
+       return;
+     }
+ 
+-    try {
+-      await IOUtils.remove(this.#bidiServerPath);
+-    } catch (e) {
+-      lazy.logger.warn(
+-        `Failed to remove ${this.#bidiServerPath} (${e.message})`
+-      );
++    if (!this.#pipeMode) {
++      try {
++        await IOUtils.remove(this.#bidiServerPath);
++      } catch (e) {
++        lazy.logger.warn(
++          `Failed to remove ${this.#bidiServerPath} (${e.message})`
++        );
++      }
+     }
+ 
+     try {
+-      // Close open session
++      // Close open session.
+       this.deleteSession();
+-      this.#agent.server.registerPathHandler("/session", null);
++      if (!this.#pipeMode) {
++        this.#agent.server.registerPathHandler("/session", null);
++      }
+ 
+-      // Close all open session-less connections
++      // Close all open session-less connections.
+       this.#sessionlessConnections.forEach(connection => connection.close());
+       this.#sessionlessConnections.clear();
+     } catch (e) {
+       lazy.logger.error("Failed to stop protocol", e);
+     } finally {
++      this.#pipeMode = false;
+       this.#running = false;
+     }
+   }

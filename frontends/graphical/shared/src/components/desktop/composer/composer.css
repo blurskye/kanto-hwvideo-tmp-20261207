@@ -1,0 +1,214 @@
+/* Wide-layout composer, from the mock: one rounded card on the backdrop and a
+   quiet branch row under it. Every rule is scoped to the wide layout. */
+
+/* Card. */
+.kanto-app[data-phone=false] .composer-stage .composer-surface { z-index: 1; min-height: 96px; padding: 14px 16px 10px; overflow: visible; border: 1px solid var(--line); border-radius: 26px; background: var(--content); box-shadow: none; animation: none; }
+.kanto-app[data-phone=false] .composer-stage .composer-editor-slot { min-height: 34px; }
+.kanto-app[data-phone=false] .composer-stage {
+    --draft-line-height:24px;
+    --draft-bottom:4px;
+    --draft-max-height:200px;
+}
+/* At the end of a long draft the first visible line starts at a line boundary. */
+.kanto-app[data-phone=false] .composer-stage .composer-text-input {
+    min-height:34px; max-height:var(--draft-max-height);
+    max-height:calc(round(down, var(--draft-max-height) - var(--draft-bottom) * 2, var(--draft-line-height)) + var(--draft-bottom) * 2);
+    border:0; border-radius:0; background:transparent; box-shadow:none; color:var(--text);
+    scrollbar-width:none;
+}
+.kanto-app[data-phone=false] .composer-stage :is(.composer-text-input, .composer-chip-content) {
+    padding:4px 2px; font-family:inherit; font-size:15px;
+    line-height:var(--draft-line-height); white-space:pre-wrap; overflow-wrap:break-word;
+}
+.kanto-app[data-phone=false] .composer-stage .composer-text-input::placeholder { color: var(--muted); }
+.kanto-app[data-phone=false] .composer-stage .composer-text-input:focus-visible { outline: none; box-shadow: none; }
+
+/* Bottom row: plus and access on the left; the runtime pill, context and send on the right. */
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar { gap: 4px; min-height: 36px; height: auto; margin: 8px 0 0; padding: 0; font-size: 13px; line-height: 20px; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar > * { flex-shrink: 0; }
+.kanto-app[data-phone=false] .composer-stage .composer-files-slot { width: 36px; flex-basis: 36px; }
+.kanto-app[data-phone=false] .composer-stage .composer-add { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-add > svg { width: 20px; height: 20px; }
+.kanto-app[data-phone=false] .composer-stage .composer-add:hover { background: var(--hover); }
+/* Holding + sinks it over the hold time, so the Saved files it opens is felt coming; it springs back on release. */
+.kanto-app[data-phone=false] .composer-stage .composer-add { transition: transform 120ms ease-out, background-color 150ms ease-out; }
+.kanto-app[data-phone=false] .composer-stage .composer-add.pressing { transform: scale(.86); transition-duration: 450ms; }
+.kanto-app[data-phone=false] .composer-stage .composer-add:active { scale: none; }
+.kanto-app[data-phone=false] .composer-stage .composer-add:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.kanto-app[data-phone=false] .composer-stage .composer-selectors { order: 0; flex: 0 0 auto; width: auto; gap: 2px; margin-right: 4px; margin-left: auto; }
+.kanto-app[data-phone=false] .composer-stage .composer-actions { align-items: center; gap: 0; margin-left: 0; }
+.kanto-app[data-phone=false] .composer-stage .composer-send { flex: 0 0 34px; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--text); color: var(--bg); }
+.kanto-app[data-phone=false] .composer-stage .composer-send:disabled { background: var(--raised); color: var(--muted); opacity: 1; cursor: default; }
+.kanto-app[data-phone=false] .composer-stage .composer-send > svg { --icon-stroke: 2; width: 16px; height: 16px; }
+.kanto-app[data-phone=false] .composer-stage .composer-send > svg.send-stop { width: 20px; height: 20px; }
+/* Send and call are one button: the up arrow and the waveform stacked in place, cross-fading (mock composer.css). */
+.kanto-app[data-phone=false] .composer-stage .composer-send { transition: background-color 160ms cubic-bezier(.215,.61,.355,1), color 160ms cubic-bezier(.215,.61,.355,1); }
+.kanto-app[data-phone=false] .composer-stage .send-icons { display: grid; place-items: center; }
+.kanto-app[data-phone=false] .composer-stage .send-icon { grid-area: 1 / 1; display: grid; place-items: center; transition: opacity 160ms cubic-bezier(.215,.61,.355,1), transform 160ms cubic-bezier(.215,.61,.355,1); }
+.kanto-app[data-phone=false] .composer-stage .send-icons[data-mode=call] .send-icon-up, .kanto-app[data-phone=false] .composer-stage .send-icons[data-mode=send] .send-icon-call { opacity: 0; transform: scale(.5); }
+.kanto-app[data-phone=false] .composer-stage .composer-send[data-reduced=true], .kanto-app[data-phone=false] .composer-stage .composer-send[data-reduced=true] .send-icon { transition: none; }
+/* Dictation beside send: a quiet round button, pressed while it listens. */
+.kanto-app[data-phone=false] .composer-stage .composer-mic { display: grid; place-items: center; flex: 0 0 34px; width: 34px; height: 34px; margin-right: 4px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--secondary); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+.kanto-app[data-phone=false] .composer-stage .composer-mic:hover { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-mic.recording { background: var(--selected); color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-mic:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kanto-app[data-phone=false] .composer-stage .composer-mic > svg { width: 18px; height: 18px; }
+/* Queue sits beside send while a reply runs: the same circle, quieter. */
+.kanto-app[data-phone=false] .composer-stage .composer-queue-add { display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; min-height: 0; margin-right: 6px; padding: 0; border: 0; border-radius: 50%; background: var(--raised); color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-queue-add:hover { background: var(--hover); }
+.kanto-app[data-phone=false] .composer-stage .composer-queue-add > svg { width: 15px; height: 15px; }
+/* While a question waits: Stop beside the Answer pill. */
+.kanto-app[data-phone=false] .composer-stage .composer-stop { display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; margin-right: 6px; padding: 0; border: 0; border-radius: 50%; background: var(--raised); color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-stop:hover { background: var(--hover); }
+.kanto-app[data-phone=false] .composer-stage .request-answer { flex: 0 0 auto; width: auto; height: 30px; padding: 0 14px; border: 0; border-radius: 15px; background: var(--accent); color: white; font-size: 13px; font-weight: 500; }
+.kanto-app[data-phone=false] .composer-stage .request-answer:disabled { background: var(--raised); color: var(--muted); opacity: 1; cursor: default; }
+/* Why Send can't go, in one quiet line under the card. */
+.kanto-app[data-phone=false] .composer-stage .composer-blocked { margin: 6px 12px 0; color: var(--muted); font-size: 12px; line-height: 16px; }
+
+
+
+/* Context: a ring and its percent beside the runtime pill, only when it is known. */
+.kanto-app[data-phone=false] .composer-stage .composer-context-usage { display: inline-flex; align-items: center; gap: 5px; width: auto; height: 24px; margin: 0 2px 0 6px; padding: 0 2px 0 6px; border-radius: 12px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; cursor: default; }
+.kanto-app[data-phone=false] .composer-stage .composer-context-usage:hover { background: var(--hover); }
+.kanto-app[data-phone=false] .composer-stage .composer-context-usage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.kanto-app[data-phone=false] .composer-stage .composer-context-usage > svg { flex: none; width: 20px; height: 20px; }
+.kanto-app[data-phone=false] .composer-stage .context-ring-track { stroke: color-mix(in srgb, var(--muted) 45%, transparent); }
+.kanto-app[data-phone=false] .composer-stage .context-ring-arc { stroke: var(--green); transition: stroke-dashoffset 340ms cubic-bezier(.22, 1, .36, 1), stroke 200ms; }
+.kanto-app[data-phone=false] .composer-stage .context-ring-arc[data-level=warn] { stroke: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .context-ring-arc[data-level=full] { stroke: var(--red); }
+.kanto-app[data-phone=false] .composer-stage .context-percent { color: var(--muted); font: inherit; font-variant-numeric: tabular-nums; }
+.kanto-app[data-phone=false] .composer-stage .composer-context-tooltip { width: max-content; max-width: min(292px, var(--composer-width, calc(100vw - 48px))); padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 16px 38px rgb(0 0 0 / .24); color: var(--secondary); font-size: 11px; line-height: 16px; text-align: left; cursor: default; }
+.kanto-app[data-phone=false] .composer-stage .composer-context-tooltip::after { content: ''; position: absolute; right: 7px; bottom: -6px; width: 10px; height: 10px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--panel); transform: rotate(45deg); }
+.kanto-app[data-phone=false] .composer-stage .composer-context-tooltip > span { display: block; margin-top: 4px; font-size: 12px; white-space: nowrap; }
+.kanto-app[data-phone=false] .composer-stage .usage-headline { display: block; color: var(--text); font-size: 12px; font-weight: 600; }
+
+/* Inside the card. */
+/* A tight row gives way as the mock's: the agent name goes first, then the access label; the model name
+   ellipsizes last. Nothing moves under Send. */
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar:not([data-squeeze="0"]) .runtime-split > :is(.runtime-agent, .runtime-agent + .runtime-separator) { display: none; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar:not([data-squeeze="0"]) .runtime-split > .runtime-model-seg { padding-left: 10px; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar:not([data-squeeze="0"]) .composer-selectors { flex-shrink: 1; min-width: 0; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar:not([data-squeeze="0"]) .runtime-control { min-width: 0; width: min(100%, var(--runtime-short, 100%)) !important; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar:not([data-squeeze="0"]) .runtime-split { min-width: 0; max-width: 100%; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar:not([data-squeeze="0"]) .runtime-split .runtime-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* At the last step the place pill's names hide and a folder and a shield stand in for them. */
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar[data-squeeze="2"] .place-trigger > :is(.project-label, .composer-access-value) { display: none; }
+.kanto-app[data-phone=false] .composer-stage .composer-toolbar[data-squeeze="2"] .place-icon { display: grid; }
+/* The open pill grows (the provider slides in) only into the room left; the model name ellipsizes, the agent stays. */
+.kanto-app[data-phone=false] .composer-stage .composer-selectors > .runtime-control { max-width: var(--runtime-max, 100%); }
+.kanto-app[data-phone=false] .composer-stage .composer-selectors > .runtime-control > .runtime-split { min-width: 0; max-width: 100%; }
+.kanto-app[data-phone=false] .composer-stage .composer-selectors > .runtime-control > .runtime-split .runtime-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An open menu in the composer (Add files, access, runtime) draws over the project line under it. */
+.kanto-app[data-phone=false] .composer-stage .composer-surface:has([aria-expanded=true]) { position: relative; z-index: 2; }
+.kanto-app[data-phone=false] .composer-stage .composer-surface .goal-strip { margin: 0; padding: 0 8px 0 14px; border-radius: 10px 10px 0 0; font-size: var(--text-small); }
+.kanto-app[data-phone=false] .composer-stage .composer-surface > :is([role=alert], [role=status]) { margin: 8px 8px 0; padding: 6px 8px; border-radius: var(--radius); font-size: var(--text-small); }
+.kanto-app[data-phone=false] .composer-stage .composer-attachment-strip { padding: 10px 12px 0; }
+.kanto-app[data-phone=false] .composer-stage .slash-completion { border-color: var(--line-strong); border-radius: 8px; box-shadow: var(--shadow); }
+.kanto-app[data-phone=false] .composer-stage .slash-completion .kanto-search-row { min-height: var(--row); padding: 0 8px; border-radius: 4px; font-size: var(--text-base); line-height: 1; }
+.kanto-app[data-phone=false] .composer-stage .slash-completion .kanto-search-row[aria-selected=true] { background: var(--hover); }
+
+/* Keep completions above the draft, within the space owned by the transcript. */
+.kanto-app[data-phone=false] .composer-stage :is(.chip-peek, .mention-menu) {
+    max-height:max(0px, calc(var(--composer-space-above, 100dvh) - 16px));
+}
+.kanto-app[data-phone=false] .composer-stage .mention-menu { overflow-y:auto; overscroll-behavior:contain; }
+
+/* Mention rows and the pill layer share the wide composer’s text geometry. */
+.kanto-app[data-phone=false] .composer-stage .chat-message-editor-owner:has(> .composer-chip-layer) {
+    position:relative;
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip-layer {
+    position:absolute; inset:0; z-index:2; overflow:hidden; overflow:clip;
+    color:var(--text); pointer-events:none;
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip-content {
+    transform:translateY(var(--chip-scroll-offset, 0px));
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip-layer ~ .composer-text-input { color:transparent; caret-color:var(--text); -webkit-text-fill-color:transparent;
+    scrollbar-width:none;
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip-layer .composer-chip {
+    position:relative; box-decoration-break:clone; -webkit-box-decoration-break:clone;
+    border-radius:6px; color:var(--text);
+    background:color-mix(in srgb,var(--text) 9%,var(--content));
+    box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 9%,transparent);
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip-face {
+    position:absolute; inset-block:0; left:0; display:grid; place-items:center;
+    width:1em; color:var(--secondary);
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip-face svg, .kanto-app[data-phone=false] .composer-stage .mention-menu .mention-file { flex:none; width:13px; height:13px; }
+.kanto-app[data-phone=false] .composer-stage .mention-menu .mention-file { color:var(--muted); }
+
+.kanto-app[data-phone=false] .composer-stage .composer-paste-chip {
+    position:absolute; inset:0; width:100%; padding:0; border:0; border-radius:inherit;
+    background:transparent; cursor:pointer; pointer-events:auto;
+}
+.kanto-app[data-phone=false] .composer-stage .composer-chip:has(> .composer-paste-chip) { transition:background .12s; }
+.kanto-app[data-phone=false] .composer-stage .composer-chip:has(> .composer-paste-chip:hover) { background:var(--hover); }
+.kanto-app[data-phone=false] .composer-stage .composer-chip:has(> .composer-paste-chip:active) { background:var(--selected); }
+.kanto-app[data-phone=false] .composer-stage .chip-peek {
+    position:absolute; bottom:calc(100% + 8px); left:0; z-index:70; width:100%;
+    display:flex; flex-direction:column;
+    padding:4px 4px 6px; border:1px solid var(--line-strong); background:var(--panel);
+}
+.kanto-app[data-phone=false] .composer-stage .chip-peek-head {
+    display:flex; flex:none; align-items:center; gap:6px; height:var(--row); padding:0 4px 0 8px;
+    color:var(--secondary); font-size:var(--text-small);
+}
+.kanto-app[data-phone=false] .composer-stage .chip-peek-head svg { flex:none; color:var(--muted); }
+.kanto-app[data-phone=false] .composer-stage .chip-peek-title {
+    min-width:0; overflow:hidden; color:var(--text); text-overflow:ellipsis; white-space:nowrap;
+}
+.kanto-app[data-phone=false] .composer-stage .chip-peek-space { flex:1; }
+.kanto-app[data-phone=false] .composer-stage .chip-peek-action {
+    flex:none; display:inline-flex; align-items:center; height:22px; padding:0 8px;
+    border:0; border-radius:var(--radius); background:transparent; color:var(--secondary);
+    font-size:var(--text-small); cursor:pointer;
+}
+.kanto-app[data-phone=false] .composer-stage .chip-peek-action:hover { background:var(--hover); color:var(--text); }
+.kanto-app[data-phone=false] .composer-stage .chip-peek-action:active { background:var(--selected); }
+.kanto-app[data-phone=false] .composer-stage .chip-peek-action { transition:background .12s,color .12s; }
+.kanto-app[data-phone=false] .composer-stage .chip-peek-body {
+    min-height:0; max-height:180px; margin:2px 4px 0; padding:8px 10px;
+    overflow:auto; overscroll-behavior:contain; border-radius:4px;
+    background:var(--input); color:var(--secondary); font:400 12px/18px var(--mono-font);
+    white-space:pre-wrap; overflow-wrap:anywhere; scrollbar-width:none;
+}
+.kanto-app[data-phone=false] .composer-stage .chip-peek-note {
+    width:calc(100% - 8px); height:var(--row); min-height:var(--row);
+    margin:6px 4px 0; padding:0 10px; border:1px solid var(--line-strong);
+    border-radius:var(--radius); background:var(--input); color:var(--text);
+    font-size:var(--text-small);
+}
+.kanto-app[data-phone=false] .composer-stage .chip-peek-note:focus { outline:1px solid var(--focus-ring, Highlight); }
+.kanto-app[data-phone=false] .composer-stage .mention-menu .mention-option { gap:8px; cursor:pointer; }
+.kanto-app[data-phone=false] .composer-stage .mention-menu .mention-option:is(:hover, :active) { background:var(--hover); }
+.kanto-app[data-phone=false] .composer-stage .mention-name, .kanto-app[data-phone=false] .composer-stage .mention-dir { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
+.kanto-app[data-phone=false] .composer-stage .mention-name { max-width:72%; color:var(--text); }
+.kanto-app[data-phone=false] .composer-stage .mention-dir { flex:1; min-width:0; color:var(--muted); font-size:var(--text-small); }
+.kanto-app[data-phone=false] .composer-stage .mention-lines { flex:none; color:var(--secondary); font:400 var(--text-caption)/1 var(--mono-font); }
+.kanto-app[data-phone=false] .composer-stage .mention-group { padding:6px 8px 2px; color:var(--muted); font-size:var(--text-caption); }
+
+
+
+/* The row under the card, before the first message: the branch and worktree on the right. */
+.kanto-app[data-phone=false] .composer-stage .composer-checkout { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; min-height: 30px; height: auto; margin: 6px 0 0; padding: 0 10px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 13px; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout > * { flex-shrink: 0; max-width: 100%; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-worktree { width: max-content; min-width: 0; max-width: 100%; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-trigger { display: inline-flex; align-items: center; gap: 6px; width: auto; max-width: 100%; height: auto; min-height: 30px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; box-shadow: none; color: var(--muted); font-size: 13px; line-height: 20px; white-space: nowrap; }
+/* Mock: the chips fill on hover and while open; the branch chip also takes the accent border. */
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-trigger:hover:enabled { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-trigger[aria-expanded=true] { border-color: transparent; background: var(--selected); color: var(--text); }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-worktree .composer-picker-trigger[aria-expanded=true] { border-color: var(--accent); }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-trigger > svg { flex: none; width: 13px; height: 13px; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-trigger > svg:last-child:not(:first-child) { width: 12px; height: 12px; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-label { min-width: 0; max-height: none; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-worktree { flex: none; color: var(--muted); }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-checkout-end { display: flex; align-items: center; justify-content: flex-end; gap: 2px; min-width: 0; margin-left: auto; }
+.kanto-app[data-phone=false] .composer-stage .composer-checkout .composer-picker-worktree .composer-runtime-menu { right: 0; left: auto; }
+.kanto-app[data-phone=false] .composer-stage .composer-branch { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0 6px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+/* Worktree picker: section labels are small mono caps, separators are hairlines. */
+.kanto-app[data-phone=false] .composer-stage .composer-picker-worktree .composer-picker-group { margin: 0; padding: 8px 8px 4px; color: var(--muted); font: 500 10px/16px var(--mono-font); letter-spacing: .08em; text-transform: uppercase; }
+.kanto-app[data-phone=false] .composer-stage .composer-picker-worktree .composer-picker-separator { height: 1px; margin: 4px -4px; background: var(--line); }

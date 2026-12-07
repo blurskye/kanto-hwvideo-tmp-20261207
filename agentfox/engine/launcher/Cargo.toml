@@ -1,0 +1,13 @@
+[package]
+name = "agentfox-engine-launcher"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+tar = "0.4"
+zstd = "0.13"
+
+# Its own root: built alone, with its own Cargo.lock, never by the Kanto workspace.
+[workspace]

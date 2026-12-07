@@ -1,0 +1,446 @@
+diff --git a/docshell/base/BrowsingContext.cpp b/docshell/base/BrowsingContext.cpp
+index e8b50c6548..f88b6e3dc5 100644
+--- a/docshell/base/BrowsingContext.cpp
++++ b/docshell/base/BrowsingContext.cpp
+@@ -3319,6 +3319,52 @@ void BrowsingContext::DidSet(FieldIndex<IDX_ExplicitActive>,
+   ActivenessChanged(isActive);
+ }
+ 
++bool BrowsingContext::CanSet(FieldIndex<IDX_AgentFoxFrozen>, bool,
++                             ContentParent* aSource) {
++  return XRE_IsParentProcess() && IsTop() && !aSource;
++}
++
++void BrowsingContext::DidSet(FieldIndex<IDX_AgentFoxFrozen>, bool aOldValue) {
++  MOZ_ASSERT(IsTop());
++  if (GetAgentFoxFrozen() == aOldValue) {
++    return;
++  }
++
++  const bool frozen = GetAgentFoxFrozen();
++  PreOrderWalk([&](BrowsingContext* aContext) {
++    RefPtr<PresShell> presShell;
++    if (nsIDocShell* shell = aContext->GetDocShell()) {
++      presShell = shell->GetPresShell();
++      if (frozen && presShell) {
++        presShell->ActivenessMaybeChanged();
++      }
++    }
++
++    nsCOMPtr<nsPIDOMWindowOuter> outer = aContext->GetDOMWindow();
++    nsCOMPtr<nsPIDOMWindowInner> inner =
++        outer ? outer->GetCurrentInnerWindow() : nullptr;
++
++    // A local root recursively handles its in-process descendants. Remote
++    // descendants apply the same synced field in their owning process.
++    BrowsingContext* parent = aContext->GetParent();
++    const bool isLocalRoot = !parent || !parent->GetDOMWindow();
++    if (inner && isLocalRoot) {
++      nsGlobalWindowInner* window = nsGlobalWindowInner::Cast(inner);
++      if (frozen && !inner->GetWasFrozenByAgentFox()) {
++        window->Freeze();
++        inner->SetWasFrozenByAgentFox(true);
++      } else if (!frozen && inner->GetWasFrozenByAgentFox()) {
++        window->Thaw();
++        inner->SetWasFrozenByAgentFox(false);
++      }
++    }
++
++    if (!frozen && presShell) {
++      presShell->ActivenessMaybeChanged();
++    }
++  });
++}
++
+ bool BrowsingContext::CanSet(FieldIndex<IDX_InRDMPane>, const bool&,
+                              ContentParent* aSource) {
+   return XRE_IsParentProcess() && IsTop() && !aSource;
+diff --git a/docshell/base/BrowsingContext.h b/docshell/base/BrowsingContext.h
+index 02abb6ab95..ea4cfcf8b7 100644
+--- a/docshell/base/BrowsingContext.h
++++ b/docshell/base/BrowsingContext.h
+@@ -268,6 +268,8 @@ struct EmbedderColorSchemes {
+   /* Whether we can execute scripts in this BrowsingContext. Has no effect    \
+    * unless scripts are also allowed in the parent WindowContext. */          \
+   FIELD(AllowJavascript, bool)                                                \
++  /* Privileged AgentFox freeze state. Top-level only and page-invisible. */  \
++  FIELD(AgentFoxFrozen, bool)                                                 \
+   /* The count of request that are used to prevent the browsing context tree  \
+    * from being suspended, which would ONLY be modified on the top level      \
+    * context in the chrome process because that's a non-atomic counter */     \
+@@ -1135,6 +1137,7 @@ class BrowsingContext : public nsILoadContext, public nsWrapperCache {
+       const Maybe<PreviousSessionHistoryInfo>& aPreviousEntryForActivation);
+ 
+   bool AllowJavascript() const { return GetAllowJavascript(); }
++  bool AgentFoxFrozen() const { return GetAgentFoxFrozen(); }
+   bool CanExecuteScripts() const { return mCanExecuteScripts; }
+ 
+   uint32_t DefaultLoadFlags() const { return GetDefaultLoadFlags(); }
+@@ -1387,6 +1390,9 @@ class BrowsingContext : public nsILoadContext, public nsWrapperCache {
+               ContentParent* aSource);
+   void DidSet(FieldIndex<IDX_ExplicitActive>, ExplicitActiveStatus aOldValue);
+ 
++  bool CanSet(FieldIndex<IDX_AgentFoxFrozen>, bool, ContentParent* aSource);
++  void DidSet(FieldIndex<IDX_AgentFoxFrozen>, bool aOldValue);
++
+   bool CanSet(FieldIndex<IDX_ControlsDocumentPiP>, bool,
+               ContentParent* aSource);
+   void DidSet(FieldIndex<IDX_ControlsDocumentPiP>, bool aOldValue);
+diff --git a/dom/base/nsGlobalWindowInner.cpp b/dom/base/nsGlobalWindowInner.cpp
+index 7cdddd10c1..b052f49712 100644
+--- a/dom/base/nsGlobalWindowInner.cpp
++++ b/dom/base/nsGlobalWindowInner.cpp
+@@ -6001,6 +6001,16 @@ void nsGlobalWindowInner::SyncStateFromParentWindow() {
+   for (uint32_t i = 0; i < (parentSuspendDepth - parentFreezeDepth); ++i) {
+     Suspend();
+   }
++
++  // Cross-process local roots cannot inherit suspend depth from a parent
++  // window. Apply the top-level AgentFox freeze field when a new inner window
++  // is created so the policy survives navigation and remote frames.
++  BrowsingContext* context = GetBrowsingContext();
++  if (!parentInner && context && context->Top()->GetAgentFoxFrozen() &&
++      !GetWasFrozenByAgentFox()) {
++    Freeze();
++    SetWasFrozenByAgentFox(true);
++  }
+ }
+ 
+ void nsGlobalWindowInner::UpdateBackgroundState() {
+diff --git a/dom/base/nsPIDOMWindow.h b/dom/base/nsPIDOMWindow.h
+index 11ff6d6011..1b929655b7 100644
+--- a/dom/base/nsPIDOMWindow.h
++++ b/dom/base/nsPIDOMWindow.h
+@@ -325,6 +325,9 @@ class nsPIDOMWindowInner : public mozIDOMWindow {
+     mWasSuspendedByGroup = aSuspended;
+   }
+ 
++  bool GetWasFrozenByAgentFox() const { return mWasFrozenByAgentFox; }
++  void SetWasFrozenByAgentFox(bool aFrozen) { mWasFrozenByAgentFox = aFrozen; }
++
+   // Apply the parent window's suspend, freeze, and modal state to the current
+   // window.
+   void SyncStateFromParentWindow();
+@@ -745,6 +748,7 @@ class nsPIDOMWindowInner : public mozIDOMWindow {
+   RefPtr<mozilla::dom::WindowGlobalChild> mWindowGlobalChild;
+ 
+   bool mWasSuspendedByGroup = false;
++  bool mWasFrozenByAgentFox = false;
+ 
+   /**
+    * Count of the number of active LockRequest objects, including ones from
+diff --git a/dom/chrome-webidl/BrowsingContext.webidl b/dom/chrome-webidl/BrowsingContext.webidl
+index d0508a8c29..b0598e485e 100644
+--- a/dom/chrome-webidl/BrowsingContext.webidl
++++ b/dom/chrome-webidl/BrowsingContext.webidl
+@@ -292,6 +292,12 @@ interface BrowsingContext {
+    */
+   [SetterThrows] attribute boolean allowJavascript;
+ 
++  /**
++   * Privileged AgentFox freeze state for this top-level browsing context.
++   * Freezing preserves the live document while pausing its asynchronous work.
++   */
++  [SetterThrows] attribute boolean agentFoxFrozen;
++
+   /**
+    * Determines whether we're forcing a desktop-mode viewport. Only settable in
+    * the top browsing context from the parent process.
+diff --git a/layout/base/PresShell.cpp b/layout/base/PresShell.cpp
+index 38891d8d9f..f5d3c5f03b 100644
+--- a/layout/base/PresShell.cpp
++++ b/layout/base/PresShell.cpp
+@@ -11755,6 +11755,12 @@ bool PresShell::ComputeActiveness() const {
+   BrowsingContext* bc = doc->GetBrowsingContext();
+   const bool inActiveTab = bc && bc->IsActive();
+ 
++  if (bc && bc->Top()->GetAgentFoxFrozen()) {
++    MOZ_LOG(gLog, LogLevel::Debug,
++            (" > BrowsingContext is frozen by AgentFox"));
++    return false;
++  }
++
+   MOZ_LOG(gLog, LogLevel::Debug,
+           (" > BrowsingContext %p  active: %d", bc, inActiveTab));
+ 
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index 91912ba2f1..2d60ac19cc 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -21,6 +21,9 @@ remote.jar:
+   content/webdriver-bidi/modules/WindowGlobalBiDiModule.sys.mjs (modules/WindowGlobalBiDiModule.sys.mjs)
+   content/webdriver-bidi/modules/RootBiDiModule.sys.mjs (modules/RootBiDiModule.sys.mjs)
+ 
++  # AgentFox vendor root modules
++  content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs (modules/root/agentfox/resource.sys.mjs)
++
+   # WebDriver BiDi root modules
+   content/webdriver-bidi/modules/root/_configuration.sys.mjs (modules/root/_configuration.sys.mjs)
+   content/webdriver-bidi/modules/root/browser.sys.mjs (modules/root/browser.sys.mjs)
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index 98d283b041..f913ebf352 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -4,6 +4,7 @@
+ 
+ export const modules = {
+   root: {
++    agentfox: {},
+     moz: {},
+   },
+   "windowglobal-in-root": {
+@@ -14,6 +15,12 @@ export const modules = {
+   },
+ };
+ 
++// eslint-disable-next-line mozilla/lazy-getter-object-name
++ChromeUtils.defineESModuleGetters(modules.root.agentfox, {
++  resource:
++    "chrome://remote/content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs",
++});
++
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+ ChromeUtils.defineESModuleGetters(modules.root, {
+   _configuration:
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/resource.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/resource.sys.mjs
+new file mode 100644
+index 0000000000..56b43444f3
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/root/agentfox/resource.sys.mjs
+@@ -0,0 +1,236 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/RootBiDiModule.sys.mjs";
++
++const lazy = {};
++
++ChromeUtils.defineESModuleGetters(lazy, {
++  assert: "chrome://remote/content/shared/webdriver/Assert.sys.mjs",
++  error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
++  NavigableManager: "chrome://remote/content/shared/NavigableManager.sys.mjs",
++  pprint: "chrome://remote/content/shared/Format.sys.mjs",
++  TabManager: "chrome://remote/content/shared/TabManager.sys.mjs",
++});
++
++class ResourceModule extends RootBiDiModule {
++  #discarded = new Map();
++  #frozen = new Set();
++
++  destroy() {
++    for (const contextId of this.#frozen) {
++      const context = lazy.NavigableManager.getBrowsingContextById(contextId);
++      if (context && !context.isDiscarded) {
++        try {
++          context.agentFoxFrozen = false;
++        } catch {}
++      }
++    }
++    this.#frozen.clear();
++    this.#discarded.clear();
++  }
++
++  setPolicy(options = {}) {
++    const { context: contextId, policy } = options;
++    const context = this.#getTopContext(contextId);
++    lazy.assert.object(
++      policy,
++      lazy.pprint`Expected "policy" to be an object, got ${policy}`
++    );
++    const keys = Object.keys(policy);
++    if (keys.length !== 1 || keys[0] !== "frozen") {
++      throw new lazy.error.InvalidArgumentError(
++        'Expected "policy" to contain only the "frozen" boolean'
++      );
++    }
++    lazy.assert.boolean(
++      policy.frozen,
++      lazy.pprint`Expected "policy.frozen" to be a boolean, got ${policy.frozen}`
++    );
++    this.#setFrozen(context, contextId, policy.frozen);
++    return this.#contextStatus(context, contextId);
++  }
++
++  getPolicy(options = {}) {
++    const { context: contextId } = options;
++    const context = this.#getTopContext(contextId);
++    return this.#contextStatus(context, contextId);
++  }
++
++  clearPolicy(options = {}) {
++    const { context: contextId } = options;
++    const context = this.#getTopContext(contextId);
++    this.#setFrozen(context, contextId, false);
++    return this.#contextStatus(context, contextId);
++  }
++
++  freeze(options = {}) {
++    const { context: contextId } = options;
++    const context = this.#getTopContext(contextId);
++    this.#setFrozen(context, contextId, true);
++    return this.#contextStatus(context, contextId);
++  }
++
++  thaw(options = {}) {
++    const { context: contextId } = options;
++    const context = this.#getTopContext(contextId);
++    this.#setFrozen(context, contextId, false);
++    return this.#contextStatus(context, contextId);
++  }
++
++  async discard(options = {}) {
++    const { context: contextId } = options;
++    const context = this.#getTopContext(contextId);
++    const tab = lazy.TabManager.getTabForBrowsingContext(context);
++    const window = lazy.TabManager.getWindowForTab(tab);
++    const tabBrowser = lazy.TabManager.getTabBrowser(window);
++    if (tabBrowser.selectedTab === tab) {
++      throw new lazy.error.UnsupportedOperationError(
++        "The selected tab cannot be discarded; activate another context first"
++      );
++    }
++
++    this.#setFrozen(context, contextId, false);
++    const processes = this.#processIds(context);
++    const url = tab.linkedBrowser.currentURI.spec;
++    await tabBrowser.prepareDiscardBrowser(tab);
++    if (!tabBrowser.discardBrowser(tab, true)) {
++      throw new lazy.error.UnsupportedOperationError(
++        `Browsing context ${contextId} could not be discarded`
++      );
++    }
++
++    const resource = Services.uuid.generateUUID().toString();
++    this.#discarded.set(resource, {
++      context: contextId,
++      processes,
++      tab,
++      url,
++    });
++    return {
++      context: contextId,
++      discarded: true,
++      processesBefore: processes,
++      resource,
++      url,
++    };
++  }
++
++  async restore(options = {}) {
++    const { resource } = options;
++    lazy.assert.string(
++      resource,
++      lazy.pprint`Expected "resource" to be a string, got ${resource}`
++    );
++    const record = this.#discarded.get(resource);
++    if (!record || !record.tab.isConnected) {
++      throw new lazy.error.NoSuchHandleError(
++        `Discarded tab resource ${resource} was not found`
++      );
++    }
++    if (!record.tab.hasAttribute("pending")) {
++      throw new lazy.error.UnsupportedOperationError(
++        `Discarded tab resource ${resource} is already restored`
++      );
++    }
++
++    // Selecting a lazy discarded tab uses Firefox's normal SessionStore
++    // restoration path and creates a replacement browsing context.
++    await lazy.TabManager.selectTab(record.tab);
++    const context = record.tab.linkedBrowser.browsingContext;
++    const contextId = lazy.NavigableManager.getIdForBrowsingContext(context);
++    return {
++      context: contextId,
++      discarded: false,
++      previousContext: record.context,
++      resource,
++      url: record.url,
++    };
++  }
++
++  status(options = {}) {
++    const { context: contextId = null, resource = null } = options;
++    if ((contextId === null) === (resource === null)) {
++      throw new lazy.error.InvalidArgumentError(
++        'Expected exactly one of "context" or "resource"'
++      );
++    }
++    if (resource !== null) {
++      lazy.assert.string(
++        resource,
++        lazy.pprint`Expected "resource" to be a string, got ${resource}`
++      );
++      const record = this.#discarded.get(resource);
++      if (!record || !record.tab.isConnected) {
++        throw new lazy.error.NoSuchHandleError(
++          `Discarded tab resource ${resource} was not found`
++        );
++      }
++      const discarded = record.tab.hasAttribute("pending");
++      const context = discarded
++        ? null
++        : lazy.NavigableManager.getIdForBrowsingContext(
++            record.tab.linkedBrowser.browsingContext
++          );
++      const activeProcesses = discarded
++        ? []
++        : this.#processIds(record.tab.linkedBrowser.browsingContext);
++      return {
++        activeProcesses,
++        context,
++        discarded,
++        previousContext: record.context,
++        processesBefore: record.processes,
++        resource,
++        url: record.url,
++      };
++    }
++
++    const context = this.#getTopContext(contextId);
++    return this.#contextStatus(context, contextId);
++  }
++
++  #contextStatus(context, contextId) {
++    return {
++      context: contextId,
++      discarded: false,
++      policy: { frozen: context.agentFoxFrozen },
++    };
++  }
++
++  #getTopContext(contextId) {
++    lazy.assert.string(
++      contextId,
++      lazy.pprint`Expected "context" to be a string, got ${contextId}`
++    );
++    const context = this._getNavigable(contextId);
++    lazy.assert.topLevel(
++      context,
++      lazy.pprint`Browsing context with id ${contextId} is not top-level`
++    );
++    return context;
++  }
++
++  #processIds(context) {
++    const processes = new Set();
++    for (const item of context.getAllBrowsingContextsInSubtree()) {
++      const osPid = item.currentWindowGlobal?.osPid;
++      if (osPid) {
++        processes.add(osPid);
++      }
++    }
++    return [...processes];
++  }
++
++  #setFrozen(context, contextId, frozen) {
++    context.agentFoxFrozen = frozen;
++    if (frozen) {
++      this.#frozen.add(contextId);
++    } else {
++      this.#frozen.delete(contextId);
++    }
++  }
++}
++
++export const resource = ResourceModule;

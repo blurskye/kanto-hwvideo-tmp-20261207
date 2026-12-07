@@ -1,0 +1,11 @@
+.hooks-settings { color: var(--kanto-text-primary); max-width: 768px; font-size: 14px; line-height: 1.5; }
+.hooks-settings .hooks-control { box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 9px; color: inherit; background: var(--kanto-input); border: 1px solid var(--kanto-border); border-radius: 7px; }
+.hooks-settings button { min-height: 32px; padding: 4px 12px; border: 1px solid var(--kanto-border); border-radius: 7px; background: transparent; color: inherit; font-size: 13px; line-height: 20px; cursor: pointer; }
+.hooks-settings button:hover:enabled { background: var(--kanto-hover); }
+.hooks-settings button:disabled { opacity: .5; cursor: default; }
+.hooks-settings :is(button,input,textarea,select):focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 2px; }
+.hooks-settings [role=alert] { color: var(--kanto-danger); }
+.hooks-settings .settings-hook-form label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.hooks-settings .settings-hook-form input[type="checkbox"] { width: 15px; height: 15px; margin: 0; flex: none; }
+.hooks-settings .hooks-check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; }
+@media (max-width: 760px) { .hooks-settings :is(button,.hooks-control) { min-height: 44px; } .hooks-settings .hooks-control { font-size: 16px; } .hooks-settings :is(button,input,textarea,select):focus-visible { outline-color: var(--kanto-text-primary); } }

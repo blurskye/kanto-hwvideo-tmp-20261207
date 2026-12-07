@@ -1,0 +1,17 @@
+[package]
+name = "agentfox-adblock"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+adblock = "=0.12.1"
+base64 = "0.22"
+serde_json = "1"
+
+# Its own root: built alone, with its own Cargo.lock, never by the Kanto workspace.
+[workspace]

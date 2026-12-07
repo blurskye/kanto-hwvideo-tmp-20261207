@@ -1,0 +1,36 @@
+.selection-pill {
+  position:absolute; z-index:30; display:inline-flex; align-items:center; gap:6px;
+  height:var(--row,28px); padding:0 8px; border:1px solid var(--line-strong);
+  border-radius:var(--radius,6px); background:var(--panel); box-shadow:var(--shadow);
+  color:var(--text); font-size:var(--text-small,12px); white-space:nowrap; cursor:pointer;
+}
+.selection-pill:hover { background:var(--raised); }
+.selection-pill:active { background:var(--selected); }
+.selection-pill kbd {
+  height:16px; padding:0 4px; border:1px solid var(--line); border-radius:4px;
+  color:var(--muted); font:400 10px/14px var(--mono-font,monospace);
+}
+.selection-pill.selection-quote { position:fixed; z-index:60; transform:translate(-50%, calc(-100% - 6px)); }
+.selection-pill.selection-quote-phone {
+  position:fixed; z-index:60; min-height:44px; padding:0 18px; border-radius:22px;
+  background:var(--kanto-raised); border-color:var(--kanto-border); color:var(--kanto-text-primary);
+  box-shadow:0 4px 14px rgb(0 0 0 / .18); font-size:15px; font-weight:500;
+  transform:translate(-50%, calc(-100% - 6px));
+}
+.kanto-terminal .selection-pill.selection-terminal {
+  position:fixed; transform:translateX(-100%); min-height:0; padding:0 8px;
+  border-radius:var(--radius,6px); background:var(--panel); color:var(--text);
+}
+.kanto-terminal .selection-pill.selection-terminal:hover:not(:disabled) { background:var(--raised); }
+.kanto-terminal .selection-pill.selection-terminal:active:not(:disabled) { background:var(--selected); }
+.editor-selection-menu {
+    position:fixed; z-index:60; height:var(--row,28px); padding:0 12px;
+    border:1px solid var(--line-strong); border-radius:var(--radius,6px);
+    background:var(--panel); box-shadow:var(--shadow); color:var(--text);
+    font:inherit; font-family:var(--ui-font); font-size:var(--text-small,12px); cursor:pointer;
+}
+.editor-selection-menu:hover, .editor-selection-menu:focus-visible { background:var(--raised); }
+.editor-selection-menu:active { background:var(--selected); }
+
+[data-answer-text] .transcript-markdown[data-quote-room] { padding-block-start: 36px; }
+.kanto-app[data-phone=true] [data-answer-text] .transcript-markdown[data-quote-room] { padding-block-start: 52px; }

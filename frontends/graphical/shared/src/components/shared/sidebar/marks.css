@@ -1,0 +1,42 @@
+/* A row's one mark, desktop and phone alike (the mock's sidebar/RowMark.svelte): a 12px box the spinner ring
+   (components/shared/loading.css) fills with a 1/8 stroke; the needs-you dot is half of it and glows; a failure is the error icon
+   beside the time in red; a usage limit is a muted clock. Tokens come from the palettes (--mark, --mark-track,
+   --needs). */
+/* A finished spinner: the ring closes around how the work ended (check, red cross, slash). */
+.kanto-app .k-mark { flex:none; width:var(--mark); height:var(--mark); overflow:visible; fill:none; stroke:var(--muted, var(--kanto-text-muted)); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+.kanto-app .k-mark[data-state=failed] { stroke:var(--red, var(--kanto-danger)); }
+.kanto-app .row-mark { position:relative; display:inline-grid; place-items:center; flex:none; width:var(--mark); height:var(--mark); }
+.kanto-app .row-mark[data-mark=needs]::before { content:''; width:50%; height:50%; border-radius:50%; background:var(--needs); box-shadow:0 0 6px color-mix(in srgb, var(--needs) 55%, transparent); }
+.kanto-app .row-mark svg { width:100%; height:100%; fill:none; stroke:var(--muted, var(--kanto-text-muted)); stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+.kanto-app .row-failed { display:inline-flex; flex:none; align-items:center; gap:4px; color:var(--red, var(--kanto-danger)); }
+.kanto-app .row-failed > svg { flex:none; width:12px; height:12px; }
+.kanto-app .row-failed > .chat-time { color:inherit; }
+/* The unread count at the end of a bot row's second line (the mock's sidebar/UnreadPill.svelte). It pops in, its
+   number rolls up when more arrive with a small squash, and it shrinks away once read. */
+.kanto-app .unread-pill { display:inline-grid; flex:none; place-items:center; overflow:hidden; height:var(--pill-height, 18px); min-width:var(--pill-height, 18px); padding:0 5px; margin-left:6px; border-radius:999px; background:var(--accent, var(--kanto-accent)); color:var(--on-accent, #fff); font-size:var(--pill-text, 11px); font-weight:600; line-height:var(--pill-height, 18px); font-variant-numeric:tabular-nums; animation:unread-pop 220ms linear both; }
+.kanto-app .unread-pill[data-bump=a] { animation:unread-bump-a 320ms ease-out; }
+.kanto-app .unread-pill[data-bump=b] { animation:unread-bump-b 320ms ease-out; }
+.kanto-app .unread-pill[data-phase=leaving] { animation:unread-read 210ms linear forwards; }
+.kanto-app .unread-number { grid-area:1 / 1; animation:unread-roll-in 260ms cubic-bezier(.33, 1, .68, 1) both; }
+.kanto-app .unread-number[data-leaving] { animation:unread-roll-out 170ms cubic-bezier(.32, 0, .67, 0) forwards; }
+/* backOut over 220ms, scale from .5. */
+@keyframes unread-pop {
+  0% { opacity:0; transform:scale(.5); }
+  20% { opacity:.32; transform:scale(.78); }
+  40% { opacity:.64; transform:scale(.97); }
+  60% { opacity:.96; transform:scale(1.04); }
+  80% { opacity:1; transform:scale(1.04); }
+  100% { opacity:1; transform:scale(1); }
+}
+/* A quick squash, then it shrinks and fades (cubicIn). */
+@keyframes unread-read {
+  0% { opacity:1; transform:scale(1); }
+  30% { opacity:.97; transform:scale(1.08, .92); }
+  65% { opacity:.73; transform:scale(.86, .75); }
+  100% { opacity:0; transform:scale(.2); }
+}
+/* Two names for one bump, so a second rise restarts it. */
+@keyframes unread-bump-a { 0% { transform:scale(1); } 38% { transform:scale(1.1, .9); } 70% { transform:scale(.98, 1.03); } 100% { transform:scale(1); } }
+@keyframes unread-bump-b { 0% { transform:scale(1); } 38% { transform:scale(1.1, .9); } 70% { transform:scale(.98, 1.03); } 100% { transform:scale(1); } }
+@keyframes unread-roll-in { from { opacity:0; transform:translateY(70%); } }
+@keyframes unread-roll-out { to { opacity:0; transform:translateY(-70%); } }

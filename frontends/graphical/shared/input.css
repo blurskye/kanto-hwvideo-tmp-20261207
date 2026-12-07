@@ -1,0 +1,1067 @@
+@import "tailwindcss";
+
+.history-pager, .message-content-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--color-kanto-secondary);
+  font-size: 12px;
+}
+.history-pager { justify-content: center; padding-block: 8px; }
+.message-content-pager { margin-top: 8px; }
+.tool-kind-icon { display: grid; place-items: center; width: 24px; height: 24px; flex-shrink: 0; }
+.file-diff-single > div { min-width: max-content; }
+.diff-side-cell { height: max(24px, calc(var(--code-font-size) * 1.55 + 5px)); line-height: 1.55; }
+.file-diff-split > div:first-child { border-right: 1px solid var(--color-kanto-border); }
+.file-diff-single code { flex: 1; padding-right: 16px; }
+.file-diff-header > svg { flex-shrink: 0; color: var(--color-kanto-muted); }
+
+@source "./src/**/*.{rs,html}";
+
+.chat-actions-overlay { position:fixed; inset:0; height:var(--kanto-viewport-height,calc(100dvh / var(--ui-scale,1))); z-index:6500; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); place-items:center; padding:max(16px,calc(env(safe-area-inset-top,0px) / var(--ui-scale,1))) 16px 16px; background:var(--kanto-scrim); }
+.chat-actions-overlay[data-popup="true"] { background:transparent; }
+.chat-actions-panel.kanto-dialog { width:min(340px,100%); max-width:100%; max-height:100%; overflow:auto; }
+.chat-actions-popup { position:absolute; width:min(240px,calc(100% - 24px)); border-radius:24px; }
+.chat-actions-popup[data-ready="false"] { visibility:hidden; }
+.chat-actions-surface { max-height:calc(var(--kanto-viewport-height,100dvh) - 24px); overflow:auto; padding:8px; border:1px solid var(--kanto-border); border-radius:24px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 6px 20px rgb(0 0 0 / .16); opacity:0; transform:scale(.06); transform-origin:var(--chat-popup-origin,50% 50%); transition:transform 220ms cubic-bezier(.16,1,.3,1),opacity 110ms ease-out; }
+.chat-actions-popup[data-ready="true"] > .chat-actions-surface { opacity:1; transform:scale(1); }
+.chat-actions-popup[data-reduced="true"] > .chat-actions-surface { transition:none; }
+.chat-actions-popup:focus-visible { outline:none; }
+.chat-actions-popup:focus-visible > .chat-actions-surface { outline:2px solid currentColor; outline-offset:2px; }
+.chat-actions-name { margin:8px 0 12px; overflow-wrap:anywhere; color:var(--kanto-text-muted); font-size:13px; }
+.chat-actions-option { display:flex; align-items:center; gap:14px; width:100%; min-height:48px; padding:10px 14px; border:0; border-radius:12px; text-align:left; font-size:15px; font-weight:500; background:transparent; }
+.chat-actions-option svg { width:22px; height:22px; flex-shrink:0; }
+.chat-actions-option:hover:enabled { background:var(--kanto-selected); }
+.chat-actions-option:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+@media(max-width:760px) { .chat-actions-overlay { align-items:end; padding-bottom:max(16px,calc(env(safe-area-inset-bottom,0px) / var(--ui-scale,1))); } }
+/* Unit-mass spring sampled at 25ms: stiffness 350, damping 30. */
+.sidebar-reorder-list { position:relative; }
+.sidebar-reorder-row { position:relative; transform:translate3d(0,var(--reorder-y,0px),0); transition:var(--reorder-transition-state,transform var(--reorder-duration,500ms) linear(0,.085,.2634,.459,.6332,.7709,.8706,.9372,.9782,1.0008,1.0114,1.0147,1.014,1.0116,1.0087,1.006,1.0038,1.0022,1.0011,1.0004,1)); }
+.sidebar-reorder-row[data-held="true"] { z-index:2; transition:none; transform:translate3d(0,var(--reorder-y,0px),0) scale(1.08); background:var(--kanto-raised); border-radius:8px; }
+.sidebar-reorder-list[data-rebased="true"] .sidebar-reorder-row,
+.sidebar-reorder-list[data-reduced="true"] .sidebar-reorder-row { transition:none; }
+.sidebar-reorder-list[data-reduced="true"] .sidebar-reorder-row[data-held="true"] { transform:translate3d(0,var(--reorder-y,0px),0); }
+.sidebar-reorder-capture { position:fixed; inset:0; z-index:8000; cursor:grabbing; touch-action:none; }
+
+/* Retain the rail and editor; reversing resumes their current slide and width. */
+.desktop-sidebar-motion { width:320px; flex-shrink:0; overflow:hidden; transition:width var(--kanto-motion-fast) var(--kanto-ease-out); }
+.desktop-sidebar-motion > aside { transform:translateX(0); transition:transform var(--kanto-motion-fast) var(--kanto-ease-out); }
+.desktop-sidebar-motion[data-collapsed="true"] { width:0; pointer-events:none; }
+.desktop-sidebar-motion[data-collapsed="true"] > aside { transform:translateX(-100%); }
+.desktop-sidebar-motion[data-reduced="true"], .desktop-sidebar-motion[data-reduced="true"] > aside { transition:none; }
+.sidebar-loading { padding:4px 8px; overflow:hidden; }
+.sidebar-loading-row { display:flex; align-items:center; gap:10px; height:32px; }
+.sidebar-loading-icon,.sidebar-loading-line { position:relative; overflow:hidden; background:var(--kanto-hover); border-radius:5px; }
+.sidebar-loading-icon { width:18px; height:18px; flex-shrink:0; }
+.sidebar-loading-line { height:10px; }
+.sidebar-loading-icon::after,.sidebar-loading-line::after { content:""; position:absolute; inset:0; background:var(--kanto-text-muted); opacity:.12; transform:translateX(-100%); animation:sidebar-shimmer 1.4s ease-in-out infinite; }
+@keyframes sidebar-shimmer { to { transform:translateX(100%); } }
+.saved-gallery-scope { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:4px 4px 12px; font-size:12px; color:var(--kanto-text-secondary); }
+.saved-gallery-scope .composer-runtime-menu { top:calc(100% + 5px); bottom:auto; right:0; left:auto; transform-origin:top right; }
+/* Appearance owns the effective System / On / Off motion policy. */
+
+/* Checkbox switches render as one shared track and knob instead of the
+   browser's checkbox. Compact surfaces redefine accent and knob as neutral. */
+input[type="checkbox"][role="switch"] { appearance:none; -webkit-appearance:none; position:relative; flex:0 0 auto; width:32px; height:18px; margin:0; padding:0; border:0; border-radius:999px; background:var(--kanto-switch); cursor:pointer; vertical-align:middle; }
+input[type="checkbox"][role="switch"]::before { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--kanto-control-knob); box-shadow:0 1px 2px rgb(0 0 0 / .25); }
+input[type="checkbox"][role="switch"]:checked { background:var(--kanto-accent); }
+input[type="checkbox"][role="switch"]:checked::before { left:16px; }
+input[type="checkbox"][role="switch"]:disabled { opacity:.45; cursor:default; }
+input[type="checkbox"][role="switch"]:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:2px; }
+input[type="checkbox"]:not([role="switch"]), input[type="radio"] { accent-color:var(--kanto-accent); }
+
+/* Decorative icons must hit their button, in every browser. */
+button svg, button svg * { pointer-events: none; }
+
+/* Browser hover capability. */
+@custom-variant hover {
+  @media (hover: hover) { &:hover { @slot; } }
+}
+
+/* Shared surface/density classes own recurring geometry. Tailwind supplies
+   feature layout; global defaults and capability rules remain below. */
+
+@theme inline {
+  --color-kanto-canvas: var(--kanto-canvas);
+  --color-kanto-sidebar: var(--kanto-sidebar);
+  --color-kanto-panel: var(--kanto-panel);
+  --color-kanto-content: var(--kanto-content);
+  --color-kanto-raised: var(--kanto-raised);
+  --color-kanto-input: var(--kanto-input);
+  --color-kanto-selected: var(--kanto-selected);
+  --color-kanto-hover: var(--kanto-hover);
+  --color-kanto-primary: var(--kanto-text-primary);
+  --color-kanto-secondary: var(--kanto-text-secondary);
+  --color-kanto-muted: var(--kanto-text-muted);
+  --color-kanto-inverse: var(--kanto-text-inverse);
+  --color-kanto-border: var(--kanto-border);
+  --color-kanto-switch: var(--kanto-switch);
+  --color-kanto-knob: var(--kanto-control-knob);
+  --color-kanto-link: var(--kanto-link);
+  --color-kanto-accent: var(--kanto-accent);
+  --color-kanto-danger: var(--kanto-danger);
+  --color-kanto-warning: var(--kanto-warning);
+  --color-kanto-success: var(--kanto-success);
+  --color-kanto-diff-add: var(--kanto-diff-add);
+  --color-kanto-diff-remove: var(--kanto-diff-remove);
+}
+
+@layer base {
+  /* Palette, device scale and motion policy are emitted by the shared Rust
+     appearance feature, including the server-rendered initial stylesheet. */
+
+  html,
+  body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg-main);
+    color: var(--text-primary);
+  }
+
+  #main {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg-main);
+    color: var(--text-primary);
+  }
+
+  body { overscroll-behavior: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  * { scrollbar-width: none; }
+  /* Tailwind's @property defaults and its browser-only @supports fallback
+     are not available in pinned Stylo. Initialize the border/outline inputs
+     explicitly so separators and keyboard focus paint in both renderers. */
+  *, *::before, *::after {
+    --tw-border-style: solid;
+    --tw-outline-style: solid;
+  }
+  button, input, textarea { font: inherit; }
+  button { color: inherit; }
+  :where(button, [href], input, textarea, select, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--kanto-accent);
+    outline-offset: 2px;
+  }
+  svg {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    stroke-width: 2px;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }  /* The base layer sizes every svg as an icon; a QR code is a full image. */
+  svg.qr-code {
+    width: 224px;
+    height: 224px;
+    fill: #000000;
+    stroke: none;
+  }
+  svg.qr-code rect { fill: #ffffff; }
+  svg.qr-code path { fill: #000000; stroke: none; }
+  ::-webkit-scrollbar { display: none; width: 0; height: 0; }
+  pre, code, .tool-code { font-size: var(--code-font-size); }
+}
+
+/* File diff headers adapt to their message column, including zoomed desktop layouts. */
+.file-diff {
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .file-diff-header {
+    flex-wrap: wrap;
+    padding-block: 0.25rem;
+  }
+
+  .file-diff-summary-full,
+  .file-diff-duration {
+    display: none;
+  }
+
+  .file-diff-summary-compact {
+    display: block;
+    flex-basis: 100%;
+  }
+}
+
+/* The transcript owns scrolling; shell chrome and the composer remain fixed. */
+.kanto-sidebar,
+.kanto-main-pane,
+.kanto-top-bar,
+.chat-scroll-area,
+.chat-message-column,
+.composer-stage,
+.composer-surface {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* Browser-native content sizing for the composer textarea. */
+.composer-text-input {
+  field-sizing: content;
+}
+
+/* Presence is owned by the Rust follow state. Avoid translated hit geometry. */
+.chat-jump-latest {
+  pointer-events: auto;
+}
+
+/* Keep paint and hit-test geometry identical in every browser. Normal
+   flex layout also reserves transcript space without a measurement observer. */
+.composer-stage {
+  position: relative;
+  flex: 0 0 auto;
+  z-index: 5;
+  width: min(840px, calc(100% - 40px));
+  margin: auto;
+}
+
+.composer-stage-bottom {
+  /* An empty chat has no flex-growing transcript to push this down. */
+  margin: auto auto 22px;
+}
+
+.kanto-top-bar {
+  min-height: 52px;
+  background: var(--kanto-panel);
+  border-bottom: 1px solid var(--kanto-border);
+}
+.kanto-top-bar h1 { flex: 1; min-width: 0; max-height: 20px; line-height: 20px; }
+.kanto-sidebar { border-right: 1px solid var(--kanto-border); }
+
+/* Separate scroll ownership; headers and the other pane stay put. */
+.sidebar-sections { display:flex; flex:1; flex-direction:column; min-height:0; overflow:hidden; }
+.sidebar-pane { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+.sidebar-sections { --sidebar-row-height:28px; --sidebar-folder-height:32px; }
+.sidebar-projects-heading { height:32px; }
+.sidebar-project-view { flex:1; }
+.sidebar-chats-pane { flex:1; margin-top:10px; }
+.sidebar-pane-heading { flex-shrink:0; }
+.sidebar-pane-scroll { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior-y:contain; scrollbar-width:none; padding:2px 2px; }
+.sidebar-chat-list { padding-block:0; }
+.sidebar-chat-list > li { margin:0; padding:0; }
+/* Stable invisible hit regions; only the row faces move, never the targets.
+   Scope the gap to direct children of the one list containing the active edge. */
+.sidebar-folder-drop { border-radius:8px; transition:background-color var(--kanto-motion-fast) var(--kanto-ease-out); }
+.sidebar-folder-drop .project-name { transition:transform var(--kanto-motion-base) var(--kanto-ease-out); }
+.sidebar-folder-drop[data-drop-active="true"] { background:var(--kanto-selected); }
+.sidebar-folder-drop[data-drop-active="true"] .project-name { transform:translate3d(4px,0,0); }
+[data-sidebar-dragging="true"] .project-name:hover { background:transparent; }
+.sidebar-chats-pane > .sidebar-pane-scroll { display:flex; flex-direction:column; }
+.sidebar-chats-pane > .sidebar-pane-scroll > * { flex-shrink:0; }
+[data-sidebar-dragging="true"] .project-name > * { pointer-events:none; }
+
+.kanto-sidebar button, .kanto-top-bar button { transition: background-color var(--kanto-motion-fast) var(--kanto-ease-out), color var(--kanto-motion-fast) var(--kanto-ease-out); }
+.kanto-sidebar button:active, .kanto-top-bar button:active { background: var(--kanto-selected); }
+
+/* Forms and settings share quiet surfaces without changing composer styles. */
+.kanto-dialog { width:440px; min-width:0; max-width:calc(100vw - 24px); max-height:calc(var(--kanto-viewport-height,100dvh) - 24px); overflow-y:auto; padding:16px; border:1px solid var(--kanto-border); border-radius:14px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 8px 24px rgb(0 0 0 / .12); }
+.kanto-dialog-title { margin:0; font-size:15px; font-weight:600; line-height:22px; }
+.kanto-dialog-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px; margin-top:12px; }
+.kanto-field, .setup-field :is(input, textarea, select) { width:100%; min-width:0; height:34px; padding:0 10px; border:1px solid var(--kanto-border); border-radius:6px; background:var(--kanto-input); color:var(--kanto-text-primary); font:inherit; font-size:13px; }
+.kanto-field::placeholder, .setup-field :is(input, textarea)::placeholder { color:var(--kanto-text-muted); }
+textarea.kanto-field, .setup-field textarea { height:auto; min-height:120px; padding:8px 10px; resize:vertical; line-height:1.5; }
+textarea.agent-prompt { min-height:180px; }
+.kanto-field.settings-storage-field { width:290px; max-width:55%; }
+.kanto-field:disabled { opacity:.5; }
+/* kanto-input is the same field look for settings forms; layered so min-h-/w- utilities still win. */
+@layer components {
+  .kanto-input { width:100%; min-width:0; min-height:34px; padding:6px 10px; border:1px solid var(--kanto-border); border-radius:6px; background:var(--kanto-input); color:var(--kanto-text-primary); font:inherit; font-size:13px; line-height:20px; }
+  .kanto-input::placeholder { color:var(--kanto-text-muted); }
+  textarea.kanto-input { resize:vertical; line-height:1.5; }
+  .kanto-input:disabled { opacity:.5; cursor:default; }
+}
+.kanto-dropdown { padding:4px; overflow:hidden; border:1px solid var(--kanto-border); border-radius:10px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 8px 24px rgb(0 0 0 / .12); }
+.kanto-dropdown-search { width:100%; height:34px; padding:0 8px 0 32px; border:0; border-bottom:1px solid var(--kanto-border); background:transparent; color:var(--kanto-text-primary); font-size:13px; }
+.kanto-dropdown-search::placeholder { color:var(--kanto-text-muted); }
+.kanto-dropdown .kanto-dropdown-row { font-size:13px; border-radius:6px; background:transparent; }
+.kanto-dropdown .kanto-dropdown-row[data-highlighted="true"] { background:var(--kanto-selected); }
+/* Account actions open above the shared sidebar footer. */
+/* The programmatic app focus anchor is not a control; don't frame the whole
+   desktop window in the accent color. Interactive focus indicators stay intact. */
+#kanto-focus-root:focus, .mobile-drawer:focus { outline:none; }
+/* Rings are for Tab navigation; a click turns them off until the next Tab. */
+#kanto-focus-root[data-focus-rings="off"] :focus-visible { outline:none !important; }
+.machine-list { display:grid; gap:4px; }
+.machine-choice { display:flex; gap:12px; align-items:center; justify-content:space-between; min-width:0; min-height:56px; width:100%; padding:10px 12px; border:0; border-radius:12px; background:transparent; color:var(--kanto-text-primary); text-align:left; text-decoration:none; font:inherit; }
+button.machine-choice { cursor:pointer; }
+.machine-choice > span:first-child { display:grid; min-width:0; gap:4px; }
+.machine-choice strong { font-size:14px; font-weight:500; overflow-wrap:anywhere; }
+.machine-choice small, .machine-hint { color:var(--kanto-text-muted); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+button.machine-choice:hover, .machine-choice[aria-pressed=true] { background:var(--kanto-hover); }
+.machine-choice:disabled { opacity:.5; cursor:default; }
+.machine-choice:focus-visible { outline:2px solid var(--kanto-text-primary); outline-offset:-2px; }
+.machine-hint { margin:8px 12px; }
+.machine-list > details > summary { padding:6px 12px; border-radius:8px; color:var(--kanto-text-secondary); font-size:12px; cursor:pointer; }
+.machine-list > details > summary:hover { color:var(--kanto-text-primary); }
+.machine-list > details > .machine-hint { margin-top:0; }
+.machine-add { min-height:44px; margin-top:4px; }
+.machine-pair-cancel { position:fixed; top:calc(12px + env(safe-area-inset-top,0px)); right:16px; z-index:7100; min-height:44px; padding:0 16px; border:0; border-radius:24px; background:var(--kanto-raised); color:var(--kanto-text-primary); }
+.settings-advanced { margin-top:28px; }
+.settings-advanced > summary { cursor:pointer; padding:12px 0; font-size:14px; }
+.mobile-settings-shell { background:var(--kanto-sidebar); }
+.chat-heading { display:inline-flex; align-items:center; gap:8px; min-width:0; max-width:100%; font-size:13px; font-weight:600; line-height:20px; color:var(--kanto-text-primary); }
+.chat-heading-avatar { display:block; flex:none; width:20px; height:20px; }
+.chat-heading-title { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.chat-heading-source { width:100%; font-size:14px; font-weight:400; }
+.profile-avatar { display:inline-grid; place-items:center; width:100%; height:100%; border-radius:50%; overflow:hidden; flex:none; }
+.profile-avatar > img { width:100%; height:100%; object-fit:cover; }
+.profile-avatar > svg { width:75%; height:75%; }
+.avatar-editor { display:flex; flex-direction:column; align-items:center; gap:0; margin:4px 0 24px; }
+.avatar-editor-preview { display:block; width:104px; height:104px; background:var(--kanto-raised); border:1px solid var(--kanto-border); border-radius:50%; }
+.avatar-editor-preview .profile-avatar > svg { width:48%; height:48%; }
+.avatar-upload { position:relative; display:block; flex:none; padding:0; border:0; border-radius:50%; background:none; color:var(--kanto-text-primary); cursor:pointer; }
+.avatar-upload input { position:absolute; inset:0; width:100%; height:100%; opacity:0; border-radius:50%; cursor:pointer; }
+.avatar-upload:focus-within,.avatar-upload:focus-visible { outline:2px solid var(--kanto-text-primary); outline-offset:4px; }
+.avatar-upload[aria-busy="true"],.avatar-upload:disabled { opacity:.55; cursor:wait; }
+.avatar-camera { position:absolute; right:-3px; bottom:-3px; display:grid; place-items:center; width:34px; height:34px; border:3px solid var(--kanto-canvas); border-radius:50%; background:var(--kanto-raised); pointer-events:none; }
+.avatar-camera svg { width:19px; height:19px; }
+.avatar-remove { min-height:44px; padding:4px 12px; border:0; border-radius:8px; background:none; color:var(--kanto-text-secondary); font-size:12px; cursor:pointer; }
+.avatar-remove:focus-visible { outline:2px solid var(--kanto-text-primary); outline-offset:2px; }
+.native-modal-presentation { position:fixed; inset:0; z-index:2000; opacity:1; translate:0 0; transition:opacity 220ms ease-out,translate 220ms cubic-bezier(.23,1,.32,1); }
+.native-modal-presentation[data-open="false"] { opacity:0; translate:0 12px; pointer-events:none; }
+.native-modal-presentation[data-mobile="true"][data-open="false"] { translate:100% 0; }
+@starting-style {
+  .native-modal-presentation { opacity:0; translate:0 12px; }
+  .native-modal-presentation[data-mobile="true"] { translate:100% 0; }
+}
+.native-settings-presentation { position:fixed; inset:0; z-index:3300; translate:0 0; opacity:1; transition:translate 240ms cubic-bezier(.23,1,.32,1),opacity 240ms ease-out; }
+.native-settings-presentation[data-open="false"] { translate:0 100%; opacity:0; pointer-events:none; transition-duration:200ms; }
+@starting-style { .native-settings-presentation { translate:0 100%; opacity:0; } }
+.native-settings-presentation[data-reduced="true"] { translate:none; }
+.native-settings-back { position:absolute; z-index:20; top:calc(12px + env(safe-area-inset-top,0px)); left:16px; }
+.native-settings-topbar { display:grid; flex:none; grid-template-columns:44px minmax(0,1fr) 44px; align-items:center; gap:12px; padding:calc(12px + env(safe-area-inset-top,0px) / var(--ui-scale,1)) 16px 12px; }
+.mobile-editor .native-settings-topbar { padding-top:12px; }
+.native-settings-topbar > .native-settings-back { position:static; }
+.native-settings-topbar > h1 { min-width:0; margin:0; font-size:17px; font-weight:600; line-height:1.3; text-align:center; overflow-wrap:anywhere; }
+.native-settings-scroll { padding-top:12px; }
+.native-settings-index { padding-top:env(safe-area-inset-top,0px); }
+.settings-machine-identity { padding:12px 0 24px; }
+.settings-machine-profile { display:flex; flex-direction:column; align-items:center; gap:12px; width:100%; border:0; background:none; color:var(--kanto-text-primary); cursor:pointer; }
+.settings-machine-avatar { position:relative; display:grid; place-items:center; width:76px; height:76px; border-radius:50%; background:var(--kanto-raised); font-size:28px; font-weight:500; }
+.settings-machine-avatar > svg { width:32px; height:32px; }
+.settings-machine-edit { position:absolute; right:-2px; bottom:-2px; display:grid; place-items:center; width:28px; height:28px; border:3px solid var(--kanto-canvas); border-radius:50%; background:var(--kanto-raised); }
+.settings-machine-edit svg { width:14px; height:14px; }
+.settings-machine-name { max-width:100%; overflow-wrap:anywhere; font-size:20px; font-weight:600; }
+.identity-sheet-layer { position:fixed; inset:0; z-index:7100; }
+.identity-sheet-backdrop { position:absolute; inset:0; width:100%; height:100%; border:0; background:var(--kanto-scrim); opacity:.5; transition:opacity 200ms ease; }
+.identity-sheet { position:absolute; bottom:0; left:0; right:0; margin-inline:auto; width:min(100%,520px); max-height:90%; overflow:auto; display:flex; flex-direction:column; align-items:center; gap:24px; padding:0 24px calc(24px + env(safe-area-inset-bottom,0px)); border-radius:32px 32px 0 0; background:var(--kanto-raised); color:var(--kanto-text-primary); transform:translateY(0); transition:transform var(--kanto-motion-base) var(--kanto-ease-out); }
+.identity-sheet-grip { width:100%; min-height:40px; display:grid; place-items:center; touch-action:none; }
+.identity-sheet-grip span { width:36px; height:5px; border-radius:99px; background:var(--kanto-text-secondary); opacity:.6; }
+.identity-device-image { display:flex; flex-direction:column; align-items:center; gap:12px; max-width:100%; }
+.identity-device-image .avatar-editor { margin:0; }
+.identity-image-hint { margin:0; text-align:center; font-size:12px; line-height:1.5; color:var(--kanto-text-muted); }
+.identity-name-field { position:relative; width:100%; margin-top:8px; }
+.identity-name-field > span { position:absolute; top:-9px; left:18px; padding:0 6px; background:var(--kanto-raised); font-size:13px; }
+.identity-name-field input { box-sizing:border-box; width:100%; min-height:64px; border:1px solid var(--kanto-border); border-radius:32px; padding:16px 22px; outline-offset:3px; background:transparent; color:inherit; font:inherit; font-size:18px; }
+.identity-actions { display:flex; flex-direction:column-reverse; align-items:center; gap:12px; width:100%; }
+.identity-save { min-height:48px; padding:12px 28px; border:0; border-radius:99px; background:var(--kanto-text-primary); color:var(--kanto-text-inverse); font-size:15px; font-weight:600; cursor:pointer; }
+.identity-cancel { min-height:44px; padding:8px 24px; border:0; background:none; color:inherit; font-size:15px; font-weight:600; cursor:pointer; }
+.identity-save:disabled,.identity-cancel:disabled { opacity:.45; cursor:default; }
+.identity-sheet :is(.identity-save,.identity-cancel):focus-visible { outline:2px solid var(--kanto-accent); outline-offset:2px; }
+.identity-sheet-layer[data-phone="true"] .identity-sheet { --kanto-accent:var(--kanto-text-primary); }
+.identity-notice { margin:0; max-width:100%; font-size:13px; line-height:1.5; color:var(--kanto-text-secondary); }
+.identity-sheet-layer[data-open="false"] { pointer-events:none; }
+.identity-sheet-layer[data-open="false"] .identity-sheet { transform:translateY(100%); }
+.identity-sheet-layer[data-open="false"] .identity-sheet-backdrop { opacity:0; }
+.identity-sheet-layer[data-reduced="true"] :is(.identity-sheet,.identity-sheet-backdrop) { transition:none; }
+@starting-style { .identity-sheet { transform:translateY(100%); } .identity-sheet-backdrop { opacity:0; } }
+.identity-sheet-layer[data-reduced="true"] .identity-sheet { transform:none; }
+/* Desktop settings open and close in place; only phones slide the page up. */
+@media (min-width:769px) {
+  .native-settings-presentation, .native-settings-presentation[data-open="false"] { translate:none; transition:none; }
+  @starting-style { .native-settings-presentation { translate:none; opacity:1; } }
+}
+.settings-back-button { display:grid; place-items:center; width:44px; height:44px; border:0; border-radius:50%; background:var(--kanto-raised); color:var(--kanto-text-primary); cursor:pointer; }
+.settings-back-button svg { width:20px; height:20px; }
+.mobile-settings-shell .settings-group-rows { overflow:hidden; border-radius:20px; background:var(--kanto-raised); padding:4px 0; }
+.mobile-settings-shell .settings-content-inner > h1 { display:none; }
+.mobile-settings-shell .settings-content-inner .kanto-setting-row { min-height:60px; }
+
+/* Shared machine/sign-out rows are also rendered by their feature owners.
+   Footer/menu chrome and avatar sizing live in sidebar/account.rs utilities. */
+.account-menu-item { display:flex; align-items:center; gap:8px; width:100%; min-height:32px; padding:6px 8px; border:0; border-radius:8px; background:transparent; color:var(--kanto-text-primary); font:inherit; font-size:13px; text-align:left; cursor:pointer; }
+.account-menu-item svg { width:14px; height:14px; flex-shrink:0; color:var(--kanto-text-secondary); }
+.account-menu-shortcut { margin-left:auto; flex-shrink:0; color:var(--kanto-text-muted); font:inherit; font-size:12px; }
+.account-menu-item:disabled { opacity:.5; cursor:default; }
+.account-menu-item:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:-2px; }
+.account-signout [role="alert"] { display:block; padding:6px 10px; color:var(--kanto-danger); font-size:12px; overflow-wrap:anywhere; }
+.account-signout-reason { display:block; padding:0 10px 6px; color:var(--kanto-text-secondary); font-size:12px; overflow-wrap:anywhere; }
+@media (hover:hover) { .account-menu-item:hover:enabled { background:var(--kanto-hover); } }
+@media (max-width:760px), (pointer:coarse) { .account-menu-item { min-height:max(44px,calc(44px / var(--ui-scale,1))); } }
+/* Shortcut settings: reference-style description rows and editable key pills. */
+.shortcut-search { display:flex; align-items:center; gap:8px; margin:48px 0 28px; padding:0 8px 0 12px; min-height:34px; border:1px solid var(--kanto-border); border-radius:999px; background:var(--kanto-input); color:var(--kanto-text-muted); }
+.shortcut-search-icon { display:flex; flex-shrink:0; }
+.shortcut-search-icon svg { width:14px; height:14px; }
+.shortcut-search-input { flex:1; min-width:0; height:30px; padding:0; border:0; background:transparent; color:var(--kanto-text-primary); font-size:13px; outline:none; }
+.shortcut-search:focus-within { border-color:var(--kanto-accent); }
+.shortcut-list { overflow:hidden; padding:4px 16px; border:1px solid var(--kanto-border); border-radius:16px; background:var(--kanto-content); }
+.shortcut-setting-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); gap:16px; align-items:center; min-height:60px; padding:12px 0; border-bottom:1px solid var(--kanto-border); }
+.shortcut-setting-row:last-child { border-bottom:0; }
+.shortcut-copy { min-width:0; }
+.shortcut-copy h2 { margin:0; color:var(--kanto-text-primary); font-size:13px; font-weight:400; line-height:20px; }
+.shortcut-copy p { margin:0; color:var(--kanto-text-muted); font-size:12px; line-height:19px; }
+.shortcut-bindings { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.shortcut-binding { display:flex; align-items:center; gap:4px; min-height:36px; }
+.shortcut-pill { flex-shrink:0; max-width:70%; overflow-wrap:anywhere; border-radius:999px; padding:2px 8px; background:var(--kanto-selected); color:var(--kanto-text-secondary); font:inherit; font-size:12px; line-height:16px; }
+.shortcut-icon-button { display:grid; flex-shrink:0; place-items:center; width:36px; height:36px; border:0; border-radius:6px; background:transparent; color:var(--kanto-text-muted); cursor:pointer; }
+.shortcut-icon-button svg { width:14px; height:14px; stroke-width:1.6px; }
+.shortcut-icon-button:disabled { opacity:.4; cursor:default; }
+.shortcut-icon-button:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:-2px; }
+.shortcut-icon-button.shortcut-remove { display:inline-flex; align-items:center; gap:6px; width:auto; padding:0 10px; margin-left:auto; font-size:13px; }
+.shortcut-unassigned, .shortcut-built-in { color:var(--kanto-text-muted); font-size:12px; }
+.shortcut-built-in { margin-left:6px; }
+.shortcut-recorder { display:grid; place-items:center; min-height:64px; margin-top:12px; padding:12px; border:1px solid var(--kanto-border); border-radius:8px; background:var(--kanto-input); }
+.shortcut-recorder kbd { font:inherit; font-size:15px; }
+@media (hover:hover) { .shortcut-icon-button:hover:enabled { background:var(--kanto-hover); color:var(--kanto-text-primary); } }
+@media (max-width:760px), (pointer:coarse) {
+  .shortcut-icon-button { width:max(44px,calc(44px / var(--ui-scale,1))); height:max(44px,calc(44px / var(--ui-scale,1))); }
+  .shortcut-search-input { height:44px; font-size:16px; }
+}
+@media (max-width:620px) {
+  .shortcut-search { margin-top:24px; margin-bottom:20px; }
+  .shortcut-setting-row { grid-template-columns:minmax(0,1fr); gap:4px; padding:10px 0; }
+  .shortcut-list { padding:2px 12px; }
+}
+.kanto-field:focus-visible, .kanto-input:focus-visible, .setup-field :is(input, textarea, select):focus-visible { outline:1px solid var(--kanto-accent); outline-offset:0; border-color:var(--kanto-accent); }
+/* Plain kanto-button is an outlined secondary action, matching Settings actions.
+   It sizes to its label instead of stretching across grid forms. It lives in the
+   components layer so bg-/border-/text-/w- utilities still win. */
+@layer components {
+  .kanto-button { min-height:32px; padding:4px 12px; width:max-content; max-width:100%; border:1px solid var(--kanto-border); border-radius:7px; background:transparent; color:var(--kanto-text-primary); font:inherit; font-size:13px; line-height:20px; cursor:pointer; }
+  .kanto-button:is(.bg-kanto-primary, .bg-kanto-selected, .bg-transparent) { border-color:transparent; }
+  .kanto-button:hover:enabled { background:var(--kanto-hover); }
+  .kanto-button:is([aria-selected="true"], [aria-pressed="true"]) { background:var(--kanto-selected); border-color:transparent; }
+  .kanto-button:disabled { cursor:default; opacity:.5; }
+}
+.kanto-setting-row { display:flex; min-height:44px; align-items:center; justify-content:space-between; gap:16px; padding:8px 12px; }
+.kanto-setting-stack { flex-wrap:wrap; }
+.kanto-setting-group { border-block:1px solid var(--kanto-border); }
+.agents-modal.kanto-dialog { width:800px; padding:0; overflow:hidden; }
+.agent-role { display:flex; align-items:center; gap:8px; min-height:36px; padding:6px 8px; border:1px solid var(--kanto-border); border-radius:6px; background:transparent; text-align:left; cursor:pointer; }
+.agent-role[aria-pressed="true"] { background:var(--kanto-selected); }
+.agent-page-header { position:sticky; top:0; z-index:10; flex-shrink:0; padding-top:env(safe-area-inset-top,0px); border-bottom:1px solid var(--kanto-border); background:var(--kanto-canvas); }
+.agent-page-header h1 { margin:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:center; color:var(--kanto-text-primary); font-size:15px; font-weight:600; }
+.mobile-agent-section-body { padding-block:8px; border-top:1px solid var(--kanto-border); }
+@media (max-width:760px), (pointer:coarse) {
+  .kanto-field, .kanto-dropdown-search, .setup-field :is(input, select) { height:max(44px,calc(44px / var(--ui-scale,1))); font-size:16px; }
+  .setup-field textarea { font-size:16px; }
+  .kanto-button, .agent-role, .kanto-dropdown-row { min-height:max(44px,calc(44px / var(--ui-scale,1))); }
+}
+@media (max-width:620px) {
+  .kanto-setting-stack { flex-direction:column; align-items:stretch; gap:8px; }
+  .kanto-field.settings-storage-field { width:100%; max-width:none; }
+}
+
+/* Search palette: one quiet surface, compact rows, no decorative result tiles. */
+.kanto-search-overlay { background:var(--kanto-scrim); }
+.kanto-search { display:flex; flex-direction:column; width:520px; max-width:calc(100vw - 24px); max-height:calc(var(--kanto-viewport-height,100dvh) - 48px); overflow:hidden; border:1px solid var(--kanto-border); border-radius:20px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 16px 40px rgb(0 0 0 / .18); }
+.kanto-search-input-row { display:flex; align-items:center; flex-shrink:0; gap:8px; padding:8px 12px; }
+.kanto-search-input { flex:1; min-width:0; height:32px; padding:0; border:0; background:transparent; color:var(--kanto-text-primary); font:inherit; font-size:14px; outline:none; }
+.kanto-search-input::placeholder { color:var(--kanto-text-muted); }
+.kanto-search-close { display:grid; place-items:center; width:28px; height:28px; border:0; border-radius:6px; background:transparent; color:var(--kanto-text-muted); cursor:pointer; }
+.kanto-search-close svg { width:14px; height:14px; }
+.kanto-search-results { min-height:80px; max-height:min(480px,calc(var(--kanto-viewport-height,100dvh) - 120px)); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; padding:0 4px 10px; }
+.kanto-search-heading { margin:10px 8px 4px; color:var(--kanto-text-muted); font-size:12px; font-weight:400; line-height:20px; }
+.kanto-search-results > :first-child .kanto-search-heading { margin-top:0; }
+.kanto-search-row { display:flex; align-items:center; gap:8px; width:100%; min-height:31px; padding:5px 8px; border:0; border-radius:10px; background:transparent; color:var(--kanto-text-secondary); text-align:left; font:inherit; font-size:14px; line-height:21px; cursor:pointer; }
+.kanto-search-row[aria-selected="true"] { background:var(--kanto-selected); color:var(--kanto-text-primary); }
+.kanto-search-row:disabled { opacity:.5; cursor:default; }
+.kanto-search-row:focus-visible, .kanto-search-close:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:-2px; }
+.kanto-search-icon { display:grid; place-items:center; width:16px; height:16px; flex-shrink:0; }
+.kanto-search-icon svg { width:16px; height:16px; }
+.kanto-search-title { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.kanto-search-project { max-width:110px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--kanto-text-muted); font-size:12px; }
+.kanto-search-shortcut { flex-shrink:0; border-radius:5px; padding:0 5px; background:var(--kanto-hover); color:var(--kanto-text-muted); font:inherit; font-size:11px; line-height:17px; }
+.kanto-search-empty { margin:0; padding:24px 12px; color:var(--kanto-text-muted); font-size:13px; }
+@media (max-width:760px) {
+  .kanto-search { max-height:calc(var(--kanto-viewport-height,100dvh) - 24px); border-radius:16px; }
+  .kanto-search-row, .kanto-search-close { min-height:44px; }
+  .kanto-search-close { min-width:44px; }
+  .kanto-search-input { height:44px; font-size:16px; }
+}
+@media (hover:hover) { .kanto-search-close:hover { background:var(--kanto-hover); } }
+
+.composer-toolbar { display: flex; align-items: center; gap: 4px; margin-top: 8px; min-height: 36px; }
+.composer-selectors { display: flex; flex: 1 1 auto; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; margin-left: auto; }
+.composer-send { flex: 0 0 36px; width: 36px; height: 36px; }
+.composer-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+.composer-picker { position: relative; min-width: 0; max-width: 160px; flex-shrink: 1; }
+.composer-picker-project { flex-shrink: 0; min-width: 84px; max-width: 168px; }
+.composer-picker-model { max-width: 240px; }
+.composer-picker-label { display: block; min-width: 0; overflow: hidden; max-height: 20px; line-height: 20px; white-space: nowrap; text-overflow: ellipsis; }
+.runtime-search { display:flex; flex-shrink:0; align-items:center; gap:8px; min-height:32px; margin:2px 4px 4px; padding:4px 6px; border-bottom:1px solid var(--kanto-border); color:var(--kanto-text-muted); }
+.runtime-search:focus-within { border-color:var(--kanto-accent); }
+.runtime-search input { width:14ch; }
+.runtime-option { display:flex; align-items:center; gap:8px; width:100%; min-height:32px; padding:6px 8px; border:0; border-radius:8px; background:transparent; color:var(--kanto-text-primary); font:inherit; font-size:13px; text-align:left; cursor:pointer; }
+.runtime-option[data-highlighted="true"] { background:var(--kanto-selected); }
+.runtime-option:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:-2px; }
+@keyframes runtime-menu-enter { from { opacity:0; transform:translateY(3px) scale(.98); } to { opacity:1; transform:none; } }
+@media (hover:hover) { .runtime-option:hover { background:var(--kanto-selected); } }
+@media (max-width:760px), (pointer:coarse) { .runtime-option { min-height:max(44px,calc(44px / var(--ui-scale,1))); } .runtime-search { min-height:44px; } .runtime-search input { font-size:16px; } }
+.saved-files-overlay { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 32px; background: var(--kanto-scrim); }
+.saved-files-dialog { width: min(760px, 100%); height: min(680px, calc(var(--kanto-viewport-height, 100dvh) - 64px)); min-height: 0; overflow: hidden; border: 1px solid var(--kanto-border); border-radius: 20px; background: var(--kanto-panel); color: var(--kanto-text-primary); }
+.saved-files-dialog > .saved-gallery { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 20px; }
+.saved-files-dialog .saved-gallery-toolbar { min-height: 68px; margin: 0 -4px 4px; gap: 8px; }
+.saved-files-dialog .saved-gallery-toolbar h2 { font-size: 18px; }
+.saved-files-dialog .saved-gallery-grid { grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); gap: 8px; }
+.saved-gallery-close { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; }
+.saved-gallery-close:hover { background: var(--kanto-hover); }
+@media (max-width: 760px) { .saved-files-overlay { padding: 12px; } .saved-files-dialog { height: calc(var(--kanto-viewport-height, 100dvh) - 24px); } }
+.composer-menu-heading { margin: 8px 10px 4px; font-size: 12px; color: var(--kanto-text-muted); }
+.composer-files { position: relative; flex: 0 0 36px; }
+.composer-add { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--kanto-text-primary); cursor: pointer; transition: background-color var(--kanto-motion-fast) var(--kanto-ease-out); }
+.composer-add:active { background: var(--kanto-selected); }
+.composer-attachment-height { display:grid; grid-template-rows:0fr; transition:grid-template-rows var(--kanto-motion-slow) var(--kanto-ease-out); }
+.composer-attachment-height[data-open="true"] { grid-template-rows:1fr; }
+.composer-attachment-clip { min-height:0; overflow:hidden; }
+.attachment-presence { flex:none; width:var(--attachment-width); overflow:hidden; opacity:1; transition:width 220ms cubic-bezier(.23,1,.32,1),opacity var(--kanto-motion-fast) var(--kanto-ease-out); }
+.attachment-presence[data-live="false"] { width:0; opacity:0; }
+.attachment-presence-body { width:max-content; }
+@starting-style { .attachment-presence { width:0; opacity:0; } }
+.composer-attachment-strip { display: flex; flex-flow: row nowrap; gap: 0; width: 100%; min-width: 0; max-width: 100%; flex-shrink: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding: 0 0 12px; scrollbar-width: none; }
+.message-attachment-strip { width:max-content; max-width:100%; gap:8px; padding-bottom:8px; }
+.composer-attachment-strip:focus-visible { outline: 2px solid var(--kanto-text-primary); outline-offset: -2px; }
+.composer-attachment-strip > * { scroll-snap-align: start; }
+.composer-attachment-card { position: relative; display: flex; align-items: center; gap: 10px; flex: 0 0 auto; min-width: 0; height: 104px; overflow: hidden; border-radius: 12px; background: var(--kanto-raised); }
+.attachment-image { width: 104px; }
+.attachment-document { width: 196px; padding: 14px; border: 1px solid var(--kanto-border); }
+.attachment-document > svg { width: 24px; height: 24px; flex-shrink: 0; }
+.attachment-document-label { min-width: 0; padding-right: 16px; }
+.attachment-preview-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: zoom-in; }
+.attachment-preview-open:focus-visible { outline: 2px solid var(--kanto-text-primary); outline-offset: -3px; }
+.attachment-thumbnail { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attachment-video-poster { display: grid; place-items: center; width: 100%; height: 100%; color: var(--kanto-text-secondary); background: var(--kanto-raised); }
+.attachment-video-badge { position: absolute; left: 8px; bottom: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: rgb(0 0 0 / 60%); color: #eee; font-size: 12px; pointer-events: none; }
+.media-preview-stage { display: grid; align-content: center; flex: 1; min-height: 0; padding: 0 16px 16px; }
+.media-preview-video { display: block; width: 100%; max-height: calc(100dvh / var(--ui-scale, 1) - 100px); object-fit: contain; }
+.media-preview-error { padding: 16px; font-size: 14px; text-align: center; }
+.native-video-loading { display: grid; place-items: center; padding: 32px; }
+.native-video-loading p { font-size: 14px; }
+.media-loading-spinner { width: 28px; height: 28px; border: 2px solid #ffffff30; border-top-color: #fff; border-radius: 50%; transform: rotate(-90deg); animation: attachment-upload-spin .8s linear infinite; }
+.saved-gallery { --gallery-surface: var(--kanto-panel); min-width: 0; }
+.mobile-composer-drawer .saved-gallery { --gallery-surface: var(--kanto-content); }
+.saved-gallery-toolbar { position: sticky; top: 0; z-index: 1; background: var(--gallery-surface); display: flex; align-items: center; gap: 4px; min-height: max(44px, calc(44px / var(--ui-scale, 1))); }
+.saved-gallery-toolbar h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; }
+.saved-gallery button { font: inherit; color: var(--kanto-text-primary); cursor: pointer; }
+.saved-gallery-text-button, .saved-gallery-actions button, .saved-gallery-confirm button, .saved-gallery-more, .saved-gallery-draft button { min-height: max(44px, calc(44px / var(--ui-scale, 1))); padding: 8px; border: 0; border-radius: 10px; background: transparent; white-space: nowrap; }
+.saved-gallery button:disabled { opacity: .45; cursor: default; }
+.saved-gallery button:focus-visible { outline: 2px solid var(--kanto-text-primary); outline-offset: -3px; }
+.saved-gallery-actions { display: flex; flex-shrink: 0; gap: 4px; }
+.saved-gallery-toolbar > button { flex-shrink: 0; }
+.saved-gallery-actions button { min-width: 44px; }
+.saved-gallery .saved-gallery-delete { color: var(--kanto-danger); }
+.saved-gallery-confirm { display: flex; align-items: center; gap: 4px; width: 100%; font-size: 13px; }
+.saved-gallery-confirm > span { flex: 1; min-width: 0; }
+.saved-gallery-confirm > button { flex-shrink: 0; }
+.saved-gallery .saved-gallery-tile:disabled { opacity: 1; }
+.saved-gallery-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.saved-gallery-cell { min-width: 0; contain: layout style; }
+.saved-gallery-tile { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; overflow: hidden; border: 0; border-radius: 4px; background: var(--kanto-raised); touch-action: pan-y; user-select: none; -webkit-touch-callout: none; }
+.saved-gallery-tile > img { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.saved-gallery-tile { transition: opacity 100ms ease-out; }
+.saved-gallery-tile:active { opacity: .8; }
+.saved-gallery-tile[aria-pressed="true"] { outline: 3px solid var(--kanto-text-primary); outline-offset: -3px; }
+.saved-gallery-check { position: absolute; right: 8px; top: 8px; display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #ddd; border-radius: 50%; background: rgb(0 0 0 / 50%); color: white; }
+.saved-gallery-check { animation: attachment-check-in 120ms cubic-bezier(.22,1,.36,1) both; }
+@keyframes attachment-check-in { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: scale(1); } }
+.saved-gallery-tile[aria-pressed="true"] .saved-gallery-check { background: #eee; color: #161616; border-color: #eee; }
+.saved-gallery-filename { display: block; overflow: hidden; padding: 4px 2px 8px; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--kanto-text-secondary); }
+.saved-gallery-empty { padding: 32px 8px; text-align: center; font-size: 13px; color: var(--kanto-text-secondary); }
+.saved-gallery-more { width: 100%; margin-top: 8px; }
+.saved-gallery-draft { display: flex; justify-content: space-between; margin-top: 12px; }
+.image-preview-layer { position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column; background: rgb(0 0 0 / 94%); color: #f5f5f5; padding: calc(env(safe-area-inset-top, 0px) / var(--ui-scale, 1)) calc(env(safe-area-inset-right, 0px) / var(--ui-scale, 1)) calc(env(safe-area-inset-bottom, 0px) / var(--ui-scale, 1)) calc(env(safe-area-inset-left, 0px) / var(--ui-scale, 1)); }
+.native-video-preview { position:fixed; inset:0; z-index:10000; display:grid; place-items:center; background:transparent; }
+.native-video-preview .native-video-loading { display:grid; justify-items:center; gap:16px; }
+.image-preview-layer { background:transparent; overflow:hidden; isolation:isolate; }
+.image-preview-layer::before { content:""; position:absolute; inset:0; z-index:-1; background:rgb(0 0 0 / 94%); opacity:0; transition:opacity 240ms ease-out; }
+.image-preview-layer[data-open="true"]::before { opacity:1; }
+.image-preview-toolbar, .image-preview-zoom { position:relative; z-index:2; opacity:1; transition:opacity 180ms ease-out; }
+.image-preview-layer[data-open="false"] :is(.image-preview-toolbar,.image-preview-zoom) { opacity:0; }
+.media-origin-plane { position:relative; flex:none; transform:translate3d(var(--source-x,0px),var(--source-y,0px),0) scale(var(--source-scale,1)); clip-path:var(--source-clip,inset(0)); transition:transform 240ms cubic-bezier(.23,1,.32,1),clip-path 240ms cubic-bezier(.23,1,.32,1); }
+.media-origin-plane[data-ready="false"] { visibility:hidden; }
+.media-origin-plane[data-open="true"] { transform:translate3d(0,0,0) scale(1); clip-path:inset(var(--reveal-y,0px) var(--reveal-x,0px)); }
+@starting-style {
+  .media-origin-plane[data-open="true"][data-reduced="false"] { transform:translate3d(var(--source-x,0px),var(--source-y,0px),0) scale(var(--source-scale,1)); clip-path:var(--source-clip,inset(0)); }
+}
+.media-origin-plane[data-reduced="true"] { transform:none; transition:none; }
+.image-preview-measure { position:absolute; max-width:100%; max-height:100%; width:auto; height:auto; visibility:hidden; pointer-events:none; }
+@keyframes attachment-preview-in { from { opacity: 0; } to { opacity: 1; } }
+.image-preview-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding: 8px 16px; flex-shrink: 0; }
+.image-preview-name { min-width: 0; margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.image-preview-control, .image-preview-fit { display: grid; place-items: center; flex-shrink: 0; min-width: calc(44px / var(--ui-scale, 1)); height: calc(44px / var(--ui-scale, 1)); padding: 0; border: 0; border-radius: 50%; background: #292929; color: inherit; cursor: pointer; font-size: 22px; }
+.image-preview-control > svg { width: 20px; height: 20px; }
+.image-preview-control:disabled { opacity: .35; cursor: default; }
+.image-preview-control:focus-visible, .image-preview-fit:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.image-preview-stage { position:relative; display:grid; place-items:center; flex:1; min-height:0; overflow:hidden; touch-action:none; overscroll-behavior:none; scrollbar-width:none; }
+.image-preview-stage::-webkit-scrollbar { display: none; }
+.image-preview-canvas { position:relative; width:100%; height:100%; padding:0; transform-origin:center; transition:transform 160ms cubic-bezier(.23,1,.32,1); }
+.image-preview-canvas[data-tracking="true"] { transition:none; }
+.image-preview-canvas > :is(.media-preview-video,.native-video-loading) { position:absolute; inset:0; width:100%; height:100%; }
+.image-preview-image { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.image-preview-zoom { display: flex; align-self: center; align-items: center; gap: 8px; margin: 8px 0 16px; padding: 4px; border-radius: 30px; background: #1c1c1c; }
+.image-preview-fit { min-width: 54px; font-size: 12px; background: transparent; }
+@media (max-width: 759px) {
+  .image-preview-layer::before { background: #000; }
+  .image-preview-canvas { padding: 0; }
+  .image-preview-toolbar { flex-direction: row-reverse; }
+  .image-preview-name { margin-right: 0; margin-left: auto; }
+}
+.attachment-preview-placeholder { margin: auto; font-size: 12px; color: var(--kanto-text-muted); }
+.composer-attachment-name { display: block; overflow: hidden; max-height: 36px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.composer-attachment-remove { position: absolute; z-index: 2; right: 0; top: 0; display: grid; place-items: center; width: calc(44px / var(--ui-scale, 1)); height: calc(44px / var(--ui-scale, 1)); padding: 0; border: 0; border-radius: 12px; background: transparent; color: var(--kanto-text-primary); cursor: pointer; }
+.composer-attachment-remove > span { display: grid; place-items: center; justify-self: end; align-self: start; margin: 6px; width: 22px; height: 22px; border-radius: 50%; background: var(--kanto-panel); font-size: 18px; line-height: 1; }
+.composer-attachment-remove:focus-visible { outline: 2px solid var(--kanto-text-primary); outline-offset: -3px; }
+.composer-attachment-meta { display: block; margin-top: 4px; font-size: 11px; color: var(--kanto-text-muted); }
+.attachment-progress { position: absolute; inset: 0; pointer-events: none; display: grid; place-items: center; background: rgb(0 0 0 / 48%); color: #fff; }
+.attachment-progress-ring { width: 32px; height: 32px; fill: none; stroke-width: 2; transform: rotate(-90deg); }
+.attachment-progress-track { stroke: rgb(255 255 255 / 22%); }
+.attachment-progress-value { stroke: currentColor; stroke-linecap: round; }
+.attachment-progress-indeterminate { animation: attachment-upload-spin 1s linear infinite; }
+@keyframes attachment-upload-spin { to { transform: rotate(270deg); } }
+.attachment-failed { font-size: 22px; }
+.attachment-error-detail { position: absolute; z-index: 1; bottom: 0; left: 0; right: 0; max-height: 38px; overflow: hidden; padding: 4px 6px; background: var(--kanto-panel); color: var(--kanto-text-primary); font-size: 11px; line-height: 15px; }
+.composer-file-details { margin-block: 8px; color: var(--kanto-text-muted); font-size: 12px; }
+.composer-file-details > summary { cursor: pointer; padding-block: 8px; }
+.composer-file-details > p { margin-block: 4px 12px; max-width: 42ch; }
+@media (max-width: 900px) {
+  .composer-toolbar { flex-wrap: wrap; }
+  .composer-selectors { order: 3; width: 100%; justify-content: flex-end; }
+  .composer-actions { margin-left: auto; }
+  .composer-selectors .composer-picker { flex: 1 1 0; }
+}
+@media (hover: hover) {
+  .composer-add:hover, .composer-attachment-remove:hover > span { background: var(--kanto-hover); }
+}
+
+/* Animate the two spacers, not the editor. It stays mounted, in normal flow,
+   with no transformed ancestor trapping fixed picker backdrops. */
+.composer-layout:has(> .composer-stage) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto minmax(22px, 1fr);
+  justify-items: stretch;
+}
+.composer-layout:has(> .composer-stage-bottom) {
+  grid-template-rows: minmax(0, 1fr) auto minmax(22px, 0fr);
+}
+/* The mock's glide: one long, soft settle to the bottom. */
+.composer-layout:has(> .composer-stage-motion) {
+  transition: grid-template-rows 560ms cubic-bezier(.32, .72, 0, 1);
+}
+.composer-layout > .composer-stage { grid-row: 2; justify-self: center; margin: 0; }
+/* Metrics are real content, not a 22px spacer: reserve their wrapped height and
+   bottom padding without moving or remounting the protected editor. */
+.composer-layout:has(> .developer-metrics) {
+  grid-template-rows: minmax(0, 1fr) auto minmax(min-content, 1fr);
+}
+.composer-layout:has(> .composer-stage-bottom):has(> .developer-metrics) {
+  grid-template-rows: minmax(0, 1fr) auto minmax(min-content, 0fr);
+}
+.composer-layout > .developer-metrics { grid-row: 3; align-self: start; }
+.mobile-main-pane:has(> .developer-metrics) > .mobile-composer-wrap { padding-bottom: 8px; }
+
+.mobile-main-pane > .developer-metrics {
+  padding-top: 0;
+  padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+}
+/* The grid item is the transcript wrapper, not its nested scroll port. Short
+   streaming replies must not choose a min-content width for the whole chat. */
+.composer-layout > :is(.chat-transcript, .chat-loading-state) { grid-row: 1; width: 100%; min-width: 0; }
+.composer-layout .composer-greeting {
+  position: absolute;
+  bottom: calc(100% + 32px);
+  left: 0;
+  width: 100%;
+  margin: 0;
+  text-align: center;
+}
+/* The empty chat's greeting, above the centred composer or mid-transcript. */
+.composer-greeting h1, .composer-empty-heading h1 {
+  margin: 0; color: var(--kanto-text-primary); font-size: 27px; font-weight: 500; letter-spacing: -.025em;
+}
+.composer-greeting h1 strong, .composer-empty-heading h1 strong { color: var(--kanto-text-primary); font-weight: 650; }
+.composer-empty-heading {
+  position: absolute; top: 42%; left: 20px; right: 20px;
+  transform: translateY(-50%); text-align: center; pointer-events: none;
+}
+.composer-empty-skip {
+  display: block; width: fit-content; margin: 6px auto 0; padding: 2px 6px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--kanto-text-muted); font-size: 13px; cursor: pointer; pointer-events: auto;
+}
+.composer-empty-skip:hover:enabled { color: var(--kanto-text-secondary); }
+.composer-empty-skip:disabled { opacity: 1; color: var(--kanto-text-muted); cursor: default; }
+.composer-empty-skip:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 1px; }
+/* Leaving: up and out while the composer glides down. */
+.composer-greeting[data-leaving="true"] {
+  pointer-events: none;
+  animation: composer-greeting-out 220ms cubic-bezier(.33, 1, .68, 1) forwards;
+}
+@keyframes composer-greeting-out {
+  to { opacity: 0; transform: translateY(-16px); }
+}
+.composer-stage-motion {
+  animation: composer-enter 220ms ease-out;
+}
+.composer-layout .composer-stage-motion .composer-surface {
+  animation: composer-rise var(--kanto-motion-slow) var(--kanto-ease-out);
+}
+@keyframes composer-rise {
+  from { transform: translateY(10px); }
+  to { transform: none; }
+}
+
+.composer-runtime-menu {
+  display: flex;
+  flex-direction: column;
+  max-height: min(480px, calc(var(--kanto-viewport-height, 100dvh) / 2 - 32px));
+}
+.composer-stage-bottom .composer-runtime-menu {
+  max-height: min(480px, calc(var(--kanto-viewport-height, 100dvh) - 148px));
+}
+.composer-runtime-menu > :not(.composer-picker-options) { flex-shrink: 0; }
+.composer-project-actions { max-height: 160px; overflow-y: auto; }
+.composer-project-action {
+  display: block; width: 100%; min-height: 36px; padding: 8px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--kanto-text-secondary); text-align: left; font-size: 13px;
+  cursor: pointer; list-style: none;
+}
+.composer-project-action:hover { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.composer-project-action:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: -2px; }
+.composer-project-action:disabled { opacity: .5; cursor: default; }
+@media (pointer: coarse) {
+  .tool-minimal, .tool-source-link, .tool-result-more, .tool-raw-summary,
+  .composer-runtime-menu button, .composer-runtime-menu summary {
+    min-height: max(44px, calc(44px / var(--ui-scale, 1)));
+  }
+}
+
+@keyframes composer-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Keyframes have no utility-only form. */
+
+@keyframes dropdown-menu-in {
+  from { opacity: 0; transform: translate3d(0, -2px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.dropdown-menu-in {
+  animation: dropdown-menu-in var(--kanto-motion-fast) var(--kanto-ease-out);
+}
+
+@keyframes dropdown-menu-up {
+  from { opacity: 0; transform: translate3d(0, 2px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.dropdown-menu-up {
+  animation: dropdown-menu-up var(--kanto-motion-fast) var(--kanto-ease-out);
+}
+
+@keyframes thinking-shimmer {
+  0%, 100% { color: var(--kanto-text-muted); }
+  50% { color: var(--kanto-text-primary); }
+}
+
+.thinking-shimmer {
+  animation: thinking-shimmer 1.35s ease-in-out infinite;
+}
+
+@media (max-width: 768px) {
+  .mobile-top-bar button,
+  .mobile-composer-wrap button,
+  .mobile-drawer button,
+  .mobile-sheet button,
+  .mobile-editor button,
+  .mobile-agent-page button {
+    min-width: max(44px, calc(44px / var(--ui-scale)));
+    min-height: max(44px, calc(44px / var(--ui-scale)));
+  }
+
+  .mobile-drawer :is(button, input):focus-visible,
+  .mobile-agent-page :is(button, input, textarea, select):focus-visible {
+    outline: 2px solid var(--kanto-accent);
+    outline-offset: 2px;
+  }
+}
+
+@keyframes mobile-toolbar-in {
+  from { opacity: 0; transform: translate3d(0, -4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes mobile-attachment-preview-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.98); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+/* Settings markup uses semantic utilities directly; no theme override layer. */
+.settings-provider-mark > svg[fill="currentColor"] {
+  fill: currentColor;
+  stroke: none;
+  stroke-width: 0;
+}
+
+/* A single displayed progress drives the drawer, chat, tint, corners and scrim.
+   No state-dependent palette swaps, layout resizing, delayed variable removal,
+   or independent CSS transitions may introduce a second motion timeline. */
+@property --drawer-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+/* Keep width numeric too: registered lengths get zoom-adjusted when substituted
+   into an unregistered alias in Firefox, applying the app's scale twice. */
+@property --drawer-width {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+.mobile-shell {
+  --drawer-p: var(--drawer-progress);
+  --drawer-w: calc(var(--drawer-width) * 1px);
+  /* Set progress once; animate consuming surfaces, not inherited variables
+     that force the retained transcript to recalculate styles every frame. */
+  --drawer-ease: cubic-bezier(0.333333, 1, 0.666667, 1);
+  /* The layer behind the chat page is the sidebar colour, solid all the time:
+     dragging only moves and scales the page over it, never this colour. */
+  background-color: var(--bg-sidebar);
+}
+.mobile-shell.drawer-tracking, .mobile-shell.drawer-reduced { transition: none; }
+/* Compact surfaces use neutral interaction feedback, not browser-blue active
+   chrome. Keep visible keyboard focus and contrasting switch thumbs; links and
+   semantic warning/error colors retain their own roles. */
+:is(.mobile-shell, .mobile-settings-shell, .mobile-agent-page, .mobile-sheet, .mobile-editor) {
+  --kanto-accent: var(--kanto-text-primary);
+  --kanto-accent-soft: var(--kanto-selected);
+  --accent-primary: var(--kanto-accent);
+  --kanto-control-knob: var(--kanto-text-inverse);
+  accent-color: var(--kanto-accent);
+  -webkit-tap-highlight-color: transparent;
+}
+/* Native search clear icons keep their affordance, without browser-blue chrome. */
+:is(.mobile-shell, .mobile-settings-shell, .mobile-agent-page, .mobile-sheet, .mobile-editor) input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); }
+/* Scroll regions retain touch, wheel and keyboard scrolling; the shared base
+   rules hide scrollbar chrome on every surface, including attachment rows. */
+
+/* Insets are physical viewport lengths; compensate once for app zoom. Editors
+   own their safe area, including the action row, not just the title below it. */
+.mobile-editor {
+  box-sizing: border-box;
+  height: var(--kanto-viewport-height, calc(100dvh / var(--ui-scale, 1)));
+  padding-top: calc(env(safe-area-inset-top, 0px) / var(--ui-scale, 1));
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--ui-scale, 1));
+  padding-left: calc(env(safe-area-inset-left, 0px) / var(--ui-scale, 1));
+  padding-right: calc(env(safe-area-inset-right, 0px) / var(--ui-scale, 1));
+}
+.mobile-editor .agent-page-header { padding-top: 0; }
+.mobile-editor-heading button { min-width: max(44px, calc(44px / var(--ui-scale, 1))); min-height: max(44px, calc(44px / var(--ui-scale, 1))); }
+.mobile-agent-detail-scroll, .mobile-agent-list-scroll { min-height: 0; }
+.mobile-picker-trigger { display:flex; align-items:center; gap:12px; width:100%; min-height:max(44px,calc(44px / var(--ui-scale,1))); padding:10px 12px; border:1px solid var(--kanto-border); border-radius:8px; background:var(--kanto-input); color:var(--kanto-text-primary); text-align:left; font-size:14px; cursor:pointer; }
+.mobile-picker-layer { position:fixed; inset:0; z-index:7200; box-sizing:border-box; height:var(--kanto-viewport-height,calc(100dvh / var(--ui-scale,1))); display:flex; align-items:flex-end; justify-content:center; padding:calc(12px + env(safe-area-inset-top,0px) / var(--ui-scale,1)) 12px calc(12px + env(safe-area-inset-bottom,0px) / var(--ui-scale,1)); }
+.mobile-picker-backdrop { position:absolute; inset:0; width:100%; height:100%; border:0; background:var(--kanto-scrim); }
+.mobile-picker-panel { position:relative; display:flex; flex-direction:column; width:100%; max-width:560px; height:min(640px,100%); min-height:0; overflow:hidden; border:1px solid var(--kanto-border); border-radius:20px; background:var(--kanto-canvas); color:var(--kanto-text-primary); }
+.mobile-picker-heading { display:flex; flex-shrink:0; align-items:center; gap:12px; padding:8px 16px; }
+.mobile-picker-options { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:0 8px 12px; }
+.mobile-picker-option { display:flex; align-items:center; gap:12px; min-height:max(44px,calc(44px / var(--ui-scale,1))); width:100%; padding:12px; border:0; border-radius:8px; background:transparent; color:var(--kanto-text-primary); text-align:left; cursor:pointer; }
+.mobile-picker-option[aria-selected="true"], .mobile-picker-option:active { background:var(--kanto-selected); }
+@property --composer-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --composer-height {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 378;
+}
+@property --composer-visible-height {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 378px;
+}
+.mobile-composer-stage {
+  --surface-lift: var(--drawer-p);
+  background-color: transparent;
+  /* Progress stays on the outer stage. Page-height motion belongs to the
+     isolated drawer below, never to the conversation's inherited properties. */
+  transition: --composer-progress 280ms cubic-bezier(0.333333, 1, 0.666667, 1);
+}
+.mobile-composer-stage.composer-tracking, .mobile-composer-stage.composer-reduced { transition: none; }
+.mobile-main-pane {
+  z-index: 1;
+  will-change: transform, clip-path;
+  /* Restore the partial-width sidebar and raised, rounded conversation card. */
+  transform-origin: left center;
+  transition: transform 150ms var(--drawer-ease), clip-path 150ms var(--drawer-ease);
+  transform: translate3d(calc(var(--drawer-w) * var(--drawer-p)), 0, 0) scale(calc(1 - 0.05 * var(--drawer-p)));
+  clip-path: inset(0 round calc(32px * var(--drawer-p)));
+  background-color: var(--bg-main);
+}
+.mobile-composer-drawer {
+  width: 100%;
+  /* A constant-size surface slides behind the shell's bottom clip. Morph only
+     its visible extent: no scaling text or laying out the grid each frame. */
+  --composer-visible-height: min(calc(var(--composer-height) * 1px), calc(var(--kanto-viewport-height, 100dvh) * 0.82));
+  height: calc(var(--kanto-viewport-height, 100dvh) * 0.82);
+  transform: translate3d(0, calc(100% - var(--composer-progress) * var(--composer-visible-height)), 0);
+  visibility: hidden;
+  pointer-events: none;
+  contain: layout paint;
+  transition: --composer-visible-height 280ms cubic-bezier(0.333333, 1, 0.666667, 1), visibility 0s linear 280ms;
+}
+.mobile-composer-scrim {
+  opacity: var(--composer-progress);
+  pointer-events: none;
+  touch-action: none;
+}
+.mobile-composer-stage[data-composer-active="true"] .mobile-composer-drawer {
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+.mobile-composer-stage[data-composer-active="true"] .mobile-composer-scrim { pointer-events: auto; }
+.mobile-composer-stage.composer-reduced .mobile-composer-drawer { transition: none; }
+.mobile-composer-handle { touch-action: none; }
+/* Keep the root measurable without leaving stale inline visibility on reopen. */
+.mobile-composer-actions[aria-hidden="true"] { visibility: hidden; pointer-events: none; }
+.mobile-drawer {
+  z-index: 0;
+  will-change: transform, filter;
+  width: var(--drawer-w);
+  background: transparent;
+  transform-origin: right center;
+  transform: translate3d(calc((var(--drawer-p) - 1) * 100%), 0, 0) scale(calc(0.95 + 0.05 * var(--drawer-p)));
+  filter: brightness(calc(0.75 + 0.25 * var(--drawer-p)));
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 150ms var(--drawer-ease), filter 150ms var(--drawer-ease), width 150ms var(--drawer-ease), visibility 0s linear 150ms;
+}
+.mobile-drawer-scrim {
+  z-index: 2;
+  /* The shell clips this full-width hit target. Translate instead of changing
+     its left/width (which laid out the page on every animation frame). */
+  left: 0;
+  transform: translate3d(calc(var(--drawer-w) * var(--drawer-p)), 0, 0);
+  /* Hit target only: dim content, not the raised card's painted surface. */
+  background: transparent;
+  opacity: var(--drawer-p);
+  transition: transform 150ms var(--drawer-ease), opacity 150ms var(--drawer-ease);
+  pointer-events: none;
+}
+.mobile-shell[data-drawer-active="true"] .mobile-drawer {
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+.mobile-shell[data-drawer-active="true"] .mobile-drawer-scrim { pointer-events: auto; }
+.mobile-shell:is(.drawer-tracking, .drawer-reduced),
+.mobile-shell:is(.drawer-tracking, .drawer-reduced) :is(.mobile-main-pane, .mobile-drawer, .mobile-drawer-scrim) { transition: none; }
+/* Only the surface consumes animated progress. Keep it out of row/message
+   descendants so Chromium can reuse their styles rather than restyling the
+   whole conversation each frame. Composer pill keeps its surface lift. */
+.mobile-drawer > *, .mobile-top-bar > *, .mobile-chat-layer > *, .mobile-input-pill > *,
+.mobile-composer-drawer, .mobile-composer-scrim {
+  --drawer-p: 0;
+  --surface-lift: 0;
+}
+.mobile-composer-wrap > * { --drawer-p: 0; }
+/* Include scrolling descendants: touch-action is intersected only as far as the
+   nearest scrolling ancestor, not necessarily as far as the shell. */
+.mobile-main-pane, .mobile-main-pane *, .mobile-drawer, .mobile-drawer *, .mobile-drawer-scrim {
+  touch-action: pan-y pinch-zoom;
+}
+/* pan-up permits scrolling toward older messages (finger down); an upward
+   pull past the newest message remains available to the Rust pointer handler.
+   Direction must be selected BEFORE pointerdown, not halfway through scrolling. */
+.mobile-composer-stage[data-composer-edge="true"] .mobile-chat-layer,
+.mobile-composer-stage[data-composer-edge="true"] .mobile-chat-layer * { touch-action: pan-up pinch-zoom; }
+.mobile-main-pane :is(input, textarea, pre, [contenteditable="true"]) { touch-action: auto; }
+/* The attachment scroller and its hit targets must allow horizontal panning,
+   overriding the shell's vertical-only policy before a touch begins. */
+.composer-attachment-strip, .composer-attachment-strip * { touch-action: pan-x pinch-zoom; }
+.mobile-main-pane > .mobile-top-bar,
+.mobile-main-pane > .mobile-chat-layer,
+.mobile-main-pane > .mobile-composer-wrap {
+  /* Pre-promote the three content surfaces instead of rasterizing new layers
+     on the first opening frame. Together they cover one viewport. */
+  will-change: opacity;
+  background-color: transparent;
+  opacity: 1;
+}
+.mobile-input-pill {
+  background-color: var(--color-kanto-content);
+  background-color: color-mix(in srgb, var(--color-kanto-content) calc((1 - var(--surface-lift, 0)) * 100%), var(--kanto-lifted));
+}
+
+/* Shared motion. Durations and easings are appearance tokens
+   (features/appearance/motion.css), and the appearance policy turns every rule
+   here off under reduced motion. Enter with ease-out, leave with ease-in, and
+   move transform/opacity unless content height itself has to change. */
+@keyframes kanto-fade-in { from { opacity:0; } }
+@keyframes kanto-rise-in { from { opacity:0; transform:translateY(6px); } }
+@keyframes kanto-drop-in { from { opacity:0; transform:translateY(-4px); } }
+@keyframes kanto-surface-in { from { opacity:0; transform:translateY(4px) scale(.98); } }
+
+/* Hover and press feedback eases instead of snapping. Component rules and
+   utilities that declare their own transition still win over this base. */
+@layer base {
+  :where(button, summary, a[href], label, [role="button"], [role="option"], [role="tab"], [role="menuitem"]) {
+    transition-property: background-color, border-color, color, opacity, box-shadow;
+    transition-duration: var(--kanto-motion-fast);
+    transition-timing-function: var(--kanto-ease-out);
+  }
+}
+:is(.composer-add, .composer-send, .transcript-copy, .settings-back-button, .account-settings-button) {
+  transition-property: background-color, color, opacity, scale;
+  transition-duration: var(--kanto-motion-fast);
+  transition-timing-function: var(--kanto-ease-out);
+}
+:is(.composer-add, .composer-send, .transcript-copy, .settings-back-button, .account-settings-button):active:not(:disabled) { scale:.94; }
+
+/* Height disclosure (primitives::motion::Collapse): tool runs, tool details and
+   reasoning grow open and shrink closed; reopening mid-exit reverses. */
+.kanto-collapse { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:1fr; opacity:1; transition:grid-template-rows var(--kanto-motion-base) var(--kanto-ease-out),opacity var(--kanto-motion-fast) var(--kanto-ease-out); }
+.kanto-collapse[data-phase="leaving"] { grid-template-rows:0fr; opacity:0; transition-timing-function:var(--kanto-ease-in); }
+@starting-style { .kanto-collapse[data-phase="entering"] { grid-template-rows:0fr; opacity:0; } }
+.kanto-collapse-body { min-width:0; min-height:0; }
+.kanto-collapse:not([data-phase="shown"]) > .kanto-collapse-body { overflow:hidden; }
+
+/* Transcript: rows that arrive during this session rise in once. */
+.chat-message-column [data-arriving="true"] { animation:kanto-rise-in var(--kanto-motion-slow) var(--kanto-ease-out) backwards; }
+.transcript-pending { animation:kanto-fade-in var(--kanto-motion-base) var(--kanto-ease-out) backwards; }
+.chat-jump-latest { transition-property:opacity,translate,scale,background-color,color; transition-duration:var(--kanto-motion-fast); transition-timing-function:var(--kanto-ease-out); }
+.chat-jump-latest[data-visible="false"] { opacity:0; translate:0 8px; scale:.96; pointer-events:none; transition-timing-function:var(--kanto-ease-in); }
+.chat-jump-latest:active { scale:.96; }
+
+/* Dialogs, popovers and sheets grow from where they open and shrink back on
+   close. primitives::motion::Presented keeps closing content mounted (and
+   inert) for its exit; transitions rather than keyframes let a reopen reverse
+   from wherever the exit got to. The modal layer animates its own content. */
+.kanto-presence { display:contents; }
+:where(.fixed):has(> .kanto-dialog), .kanto-search-overlay, .account-machine-backdrop, .mobile-picker-backdrop, .chat-actions-overlay { transition:opacity var(--kanto-motion-fast) var(--kanto-ease-out); }
+@starting-style { :where(.fixed):has(> .kanto-dialog), .kanto-search-overlay, .account-machine-backdrop, .mobile-picker-backdrop, .chat-actions-overlay { opacity:0; } }
+.kanto-dialog, .kanto-search, .account-machine-surface { transition:opacity var(--kanto-motion-base) var(--kanto-ease-out),translate var(--kanto-motion-slow) var(--kanto-ease-out),scale var(--kanto-motion-slow) var(--kanto-ease-out); }
+@starting-style { .kanto-dialog, .kanto-search, .account-machine-surface { opacity:0; translate:0 4px; scale:.98; } }
+.account-machine-layer[data-phone="true"] .account-machine-surface, .mobile-picker-panel { transition:translate var(--kanto-motion-slow) var(--kanto-ease-out); }
+@starting-style { .account-machine-layer[data-phone="true"] .account-machine-surface, .mobile-picker-panel { opacity:1; scale:1; translate:0 100%; } }
+/* A chat-options step change swaps the popup for a dialog in place. */
+.chat-actions-panel.kanto-dialog { animation:kanto-surface-in var(--kanto-motion-slow) var(--kanto-ease-out) backwards; }
+.native-modal-presentation :is(.kanto-search-overlay, .kanto-dialog, .kanto-search) { transition:none; }
+/* Leaving: every presented layer fades; surfaces also settle back. */
+.kanto-presence[data-phase="leaving"] > *, .kanto-presence[data-phase="leaving"] :is(.kanto-search-overlay, .account-machine-backdrop, .mobile-picker-backdrop, .chat-actions-overlay) { opacity:0; transition:opacity var(--kanto-motion-fast) var(--kanto-ease-in); }
+.kanto-presence[data-phase="leaving"] :is(.kanto-dialog, .kanto-search, .account-machine-surface) { opacity:0; translate:0 4px; scale:.98; transition-duration:var(--kanto-motion-fast); transition-timing-function:var(--kanto-ease-in); }
+.kanto-presence[data-phase="leaving"] :is(.account-machine-layer[data-phone="true"] .account-machine-surface, .mobile-picker-panel) { opacity:1; scale:1; translate:0 100%; transition-duration:var(--kanto-motion-base); }
+.kanto-presence[data-phase="leaving"] .chat-actions-popup > .chat-actions-surface { opacity:0; transform:scale(.06); transition:transform var(--kanto-motion-fast) var(--kanto-ease-in),opacity var(--kanto-motion-fast) var(--kanto-ease-in); }
+/* Loading: the skeleton appears only if loading takes a moment, and the
+   conversation fades in when it replaces it. */
+.chat-loading-state { animation:kanto-fade-in var(--kanto-motion-base) var(--kanto-ease-out) 120ms backwards; }
+.chat-transcript { animation:kanto-fade-in var(--kanto-motion-fast) var(--kanto-ease-out) backwards; }

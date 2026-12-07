@@ -1,0 +1,6 @@
+# macOS: configure with MOZCONFIG pointing at this file.
+. "$topsrcdir/mozconfig"
+# Mozilla's own toolchains, and the macOS SDK when Xcode's is older than the
+# one Firefox needs.
+ac_add_options --enable-bootstrap
+ac_add_options --with-ccache=sccache

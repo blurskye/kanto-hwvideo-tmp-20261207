@@ -1,0 +1,101 @@
+/* Shell/profile-owned corrections. Existing semantic appearance and viewport
+   owners remain authoritative; this is plain CSS, not a second palette. */
+.mobile-account-footer { background: transparent; border-top: 0; padding: 8px 16px max(8px, env(safe-area-inset-bottom, 0px)); }
+
+/* Measured viewport/anchor geometry stays native-owned. Account layout, chrome,
+   avatars and headers use utilities in sidebar/account.rs. */
+.account-machine-layer {
+  height: var(--kanto-viewport-height, calc(100dvh / var(--ui-scale, 1)));
+}
+/* These rows also come from native/browser sign-out and machine feature owners. */
+.account-machine-surface {
+  inset: 0;
+  width: min(440px, calc(100% - 24px));
+  max-height: calc(100% - 32px);
+}
+.account-machine-layer[data-phone="true"] .account-machine-surface {
+  inset: auto 0 0;
+  width: min(100%, 520px);
+  max-height: calc(100% - 16px);
+  border-radius: 28px 28px 0 0;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  --kanto-accent: var(--kanto-text-primary);
+}
+.account-machine-layer[data-phone="true"] :is(button, input) { min-height: 44px; }
+
+/* Hiding the retained track does not unmount its keyed rows/paging/scroll state. */
+.mobile-sidebar-retained-track { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.mobile-sidebar-retained-track[hidden], .sidebar-project-overview[hidden] { display: none; }
+.sidebar-refresh-status, .sidebar-empty-note { margin: 0; padding: 4px 8px; color: var(--kanto-text-muted); font-size: 12px; }
+
+/* A palette is already the focused surface: caret, active-descendant row and
+   native keyboard behavior stay intact without an extra blue input box. */
+.kanto-search .kanto-search-input:focus,
+.kanto-search .kanto-search-input:focus-visible,
+.mobile-search-bar .mobile-search-input:focus,
+.mobile-search-bar .mobile-search-input:focus-visible {
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.kanto-search:focus-within { border-color: var(--kanto-text-secondary); }
+.kanto-search-row:focus-visible { outline: 2px solid var(--kanto-text-secondary); outline-offset: -2px; }
+.mobile-search-bar:focus-within { outline: 1px solid var(--kanto-text-secondary); outline-offset: -1px; }
+@media (forced-colors: active) {
+  .kanto-search .kanto-search-input:focus-visible,
+  .mobile-search-bar .mobile-search-input:focus-visible { outline: 1px solid Highlight; outline-offset: 2px; }
+}
+
+/* Existing root search/project/directory forms already own focus, Back and
+   their backend actions. Only their phone presentation changes to a sheet. */
+.native-modal-presentation[data-mobile="true"]:has(.kanto-search-overlay > :is(.kanto-search, .kanto-dialog)) {
+  height: var(--kanto-viewport-height, calc(100dvh / var(--ui-scale, 1)));
+}
+.native-modal-presentation[data-mobile="true"] .kanto-search-overlay:has(> :is(.kanto-search, .kanto-dialog)) {
+  box-sizing: border-box;
+  height: var(--kanto-viewport-height, calc(100dvh / var(--ui-scale, 1)));
+  align-items: flex-end;
+  padding: 16px 0 0;
+  --kanto-accent: var(--kanto-text-primary);
+}
+.native-modal-presentation[data-mobile="true"] .kanto-search-overlay > :is(.kanto-search, .kanto-dialog) {
+  width: min(100%, 520px);
+  max-width: 100%;
+  max-height: calc(var(--kanto-viewport-height, 100dvh) - 16px);
+  margin: 0;
+  border-radius: 28px 28px 0 0;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.native-modal-presentation[data-mobile="true"] .kanto-search-overlay > .kanto-search .kanto-search-results {
+  min-height: 0;
+  max-height: calc(var(--kanto-viewport-height, 100dvh) - 100px);
+}
+
+/* Root profile forms follow the native IME/VisualViewport usable-height owner.
+   Narrow desktop windows still get centered forms rather than phone sheets. */
+.identity-sheet-layer { height: var(--kanto-viewport-height, calc(100dvh / var(--ui-scale, 1))); }
+.identity-sheet-backdrop { background: var(--kanto-scrim); }
+.identity-sheet { box-sizing: border-box; overscroll-behavior: contain; }
+.identity-sheet-layer[data-phone="true"] .identity-sheet { max-height: calc(100% - 16px); }
+.identity-sheet-layer[data-phone="false"] .identity-sheet {
+  inset: 0;
+  margin: auto;
+  width: min(440px, calc(100% - 24px));
+  height: fit-content;
+  max-height: calc(100% - 32px);
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--kanto-border);
+  border-radius: 16px;
+  transform: none;
+  transition: opacity 150ms ease;
+}
+.identity-sheet-layer[data-phone="false"][data-open="false"] .identity-sheet { opacity: 0; transform: none; }
+.identity-dialog-title { margin: 0; align-self: stretch; font-size: 16px; font-weight: 600; }
+.identity-sheet-layer[data-phone="false"] .identity-name-field { display: flex; flex-direction: column; gap: 6px; margin-top: 0; }
+.identity-sheet-layer[data-phone="false"] .identity-name-field > span { position: static; padding: 0; background: none; }
+.identity-sheet-layer[data-phone="false"] .identity-name-field input { height: 34px; min-height: 34px; padding: 6px 10px; border-radius: 8px; font-size: 14px; line-height: 20px; }
+.identity-sheet-layer[data-phone="false"] .identity-actions { flex-direction: row; justify-content: flex-end; gap: 8px; }
+.identity-sheet-layer[data-phone="false"] :is(.identity-save, .identity-cancel) { min-height: 34px; padding: 6px 12px; border-radius: 8px; font-size: 13px; line-height: 20px; }
+.identity-sheet-layer[data-phone="false"] .identity-cancel:hover:not(:disabled) { background: var(--kanto-hover); }
+@starting-style { .identity-sheet-layer[data-phone="false"] .identity-sheet { opacity: 0; transform: none; } }

@@ -1,0 +1,83 @@
+/* Settings › Prompts: the library (cards on the wide layout, rows on the phone) and one prompt's page
+   (mock prompts/prompts.css, pl-* and pd-*). */
+.settings-release {
+  .pl-page { display: grid; gap: 32px; }
+  .pl-top { display: grid; gap: 12px; }
+  .pl-search { display: flex; align-items: center; gap: 8px; }
+  .pl-search > :first-child { flex: 1; min-width: 0; }
+  .pl-new { flex: none; gap: 6px; }
+  .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
+  .pl-card { position: relative; display: flex; flex-direction: column; gap: 8px; height: 152px; min-height: 0; overflow: hidden; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-panel, 12px); background: var(--panel); color: var(--text); text-align: left; cursor: pointer; box-shadow: 0 1px 2px rgb(0 0 0 / .08); transition: border-color .12s, box-shadow .12s; }
+  .pl-card:focus-visible { outline: 2px solid var(--secondary); outline-offset: 2px; }
+  .pl-card-name { flex: none; overflow: hidden; font-size: 14px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+  .pl-card-body { display: -webkit-box; flex: none; overflow: hidden; color: var(--secondary); font-size: 12.5px; line-height: 18px; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .pl-card-body:has(+ .pl-card-fills) { -webkit-line-clamp: 2; }
+  .pl-card-body :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre) { display: inline; margin: 0; padding: 0; font: inherit; }
+  .pl-card-body li { display: inline; }
+  .pl-card-body :is(p, li) + :is(p, li)::before { content: ' '; }
+  .pl-card-body strong { font-weight: 600; color: var(--text); }
+  .pl-card-fills { display: flex; flex: none; flex-wrap: wrap; gap: 4px; max-height: 18px; overflow: hidden; }
+  .pl-card-fills .sk-fill { height: 18px; font-size: 11px; line-height: 18px; }
+  .pl-used { display: block; flex: none; min-width: 0; margin-top: auto; padding-top: 8px; overflow: hidden; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+  .pd-every { margin-bottom: 20px; }
+  .pd-wrap { position: relative; }
+  .pd-wrap:has(.pd-copy) .pd-canvas { padding-right: 56px; }
+  .pd-canvas { display: block; box-sizing: border-box; width: 100%; min-height: max(320px, calc(100dvh - 300px)); margin: 0; padding: 20px 24px; border: 0; border-radius: 12px; outline: 0; resize: none; background: color-mix(in srgb, var(--text) 4%, var(--panel)); color: var(--text); font: inherit; font-size: 14px; line-height: 1.7; field-sizing: content; transition: background .12s; }
+  .pd-canvas:focus { background: color-mix(in srgb, var(--text) 6%, var(--panel)); }
+  .pd-canvas::placeholder { color: var(--muted); }
+  .pd-copy { position: absolute; top: 12px; right: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+}
+@media (hover: hover) {
+  .settings-release .pl-card:hover { border-color: var(--line-strong, var(--line)); box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
+}
+.settings-release[data-compact="true"] {
+  .pl-page { gap: 20px; }
+  .pd-canvas { padding: 16px; min-height: max(280px, calc(100dvh - 220px)); }
+  .pd-copy { top: 6px; right: 6px; }
+}
+
+/* One agent's or bot's prompt stack (mock prompts.css pst-*): a part head over
+   each card of block rows, the add row closing it. */
+.settings-release {
+  .pst-see { gap: 6px; }
+  .pst-card { display: grid; gap: 16px; }
+  .pst-part-head { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-bottom: 6px; }
+  .pst-part-head h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); font: 500 12.5px/18px var(--ui-font); }
+  .pst-part-head h3 > .sk-count { color: var(--muted); font-weight: 400; opacity: .8; }
+  .pst-block + .pst-block, .pst-block + .pst-adds { border-top: 1px solid var(--line); }
+  .pst-block.off :is(.pst-title, .pst-meta, .pst-chip) { opacity: .5; }
+  .sk-row.pst-row { min-height: 56px; border: 0; border-radius: inherit; }
+  .pst-main { display: flex; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+  .pst-row:has(> .pst-main:focus-visible) { background: var(--hover); }
+  .pst-end { display: flex; align-items: center; gap: 8px; }
+  .pst-body { padding: 0 12px 12px; }
+  .pst-text { width: 100%; min-height: 96px; resize: vertical; font: 400 13px/1.55 var(--ui-font); }
+  .pst-read { padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--secondary); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .pst-name { display: block; width: 100%; margin: 0 0 6px; font-size: 13px; font-weight: 500; }
+  .pst-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 2px 0; color: var(--muted); font-size: 12px; }
+  .pst-empty { margin: 0; padding: 8px 0; color: var(--muted); font-size: 13px; }
+  .pst-link { flex: none; padding: 0; border: 0; background: none; color: var(--accent); font-size: 12.5px; cursor: pointer; }
+  .pst-link:hover { text-decoration: underline; }
+  .pst-adds { display: flex; align-items: center; min-height: 44px; }
+  .pst-adds > .sk-menu-wrap { display: flex; flex: 1; min-width: 0; }
+  .pst-adds > .sk-menu-wrap > .sk-add-row { width: 100%; min-height: 44px; border-radius: 0 0 11px 11px; }
+  .se-stepper { display: inline-flex; flex: none; align-items: center; height: 30px; border-radius: 8px; background: var(--raised); }
+  .se-stepper button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--secondary); }
+  .se-stepper button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .se-stepper button:disabled { opacity: .45; }
+  .se-stepper output { min-width: 56px; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+  /* The full prompt. */
+  .ppv-doc { padding: 4px 0; background: var(--code-background, var(--panel)); }
+  .ppv-doc > :is(.ppv-mark, .ppv-text, .sk-empty-line) { padding-inline: 16px; }
+  .ppv-mark { margin: 10px 0 6px; color: var(--secondary); font-size: 12px; font-weight: 600; }
+  .ppv-text { padding-block: 10px 12px; color: var(--text); font: 400 13px/1.6 var(--ui-font, inherit); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ppv-phone-tabs > .sk-seg { display: flex; }
+  .ppv-phone-tabs > .sk-seg > button { flex: 1; }
+  .ppv-phone-total { margin: 10px 2px 12px; color: var(--muted); font-size: 13px; }
+}
+.settings-release[data-compact="true"] {
+  .se-stepper { height: var(--phone-touch, 44px); border-radius: 10px; }
+  .se-stepper button { width: var(--phone-touch, 44px); height: var(--phone-touch, 44px); border-radius: 10px; }
+  .pst-text, .pst-read { font-size: 15px; }
+}
