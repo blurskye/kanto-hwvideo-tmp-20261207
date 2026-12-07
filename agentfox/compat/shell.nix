@@ -5,7 +5,8 @@
 # Vulkan loader). `cargo build --target <triple>` then links against glibc 2.31, with
 # RUNPATH $ORIGIN/lib unless COMPAT_RPATH says otherwise. x86_64 build scripts link
 # the same way and run on the builder through the sysroot's ld.so (toolchain.nix,
-# COMPAT_RUNNABLE); proc-macros load into rustc, whose glibc is newer.
+# COMPAT_RUNNABLE), and so does ffmpeg-sys-next's out/check, a program its build script
+# compiles with the host's compiler and runs; proc-macros load into rustc, whose glibc is newer.
 { pkgs, compat }:
 let
   inherit (pkgs) lib;
@@ -19,7 +20,7 @@ let
         pkgs.writeShellScript "kanto-compat-${c.arch.name}-${name}" ''
           export COMPAT_SYSROOT=${c.sysroot}
           export COMPAT_RPATH=''${COMPAT_RPATH-'$ORIGIN/lib'}
-          ${lib.optionalString c.arch.runsHere "export COMPAT_RUNNABLE=\${COMPAT_RUNNABLE-'build_script_*'}"}
+          ${lib.optionalString c.arch.runsHere "export COMPAT_RUNNABLE=\${COMPAT_RUNNABLE-'build_script_*:check'}"}
           exec ${c.toolchain}/bin/${program} "$@"
         '';
       cc = tool "cc" "${t}-clang";

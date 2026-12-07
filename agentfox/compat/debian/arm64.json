@@ -3690,6 +3690,19 @@
    "size": 77772
   },
   {
+   "package": "shared-mime-info",
+   "version": "2.0-1",
+   "architecture": "arm64",
+   "source": "shared-mime-info",
+   "source_version": "2.0-1",
+   "urls": [
+    "https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/s/shared-mime-info/shared-mime-info_2.0-1_arm64.deb",
+    "https://archive.debian.org/debian/pool/main/s/shared-mime-info/shared-mime-info_2.0-1_arm64.deb"
+   ],
+   "sha256": "33257bc679bee7b2627a001eb747f3378ea8c8063863d2cb6edb6ad7f37f280a",
+   "size": 699672
+  },
+  {
    "package": "uuid-dev",
    "version": "2.36.1-8+deb11u2",
    "architecture": "arm64",

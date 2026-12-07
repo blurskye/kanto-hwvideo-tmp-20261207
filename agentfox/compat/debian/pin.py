@@ -41,7 +41,8 @@ MIRRORS = [
 ]
 # Never followed: maintainer-script machinery, daemons, themes and data that a
 # sysroot has no use for. sysroot.nix keeps only /lib, /usr/lib, /usr/include and
-# /usr/share/pkgconfig, so these would only add downloads.
+# /usr/share/pkgconfig, so these would only add downloads. shared-mime-info is not
+# among them: gdk-pixbuf-2.0.pc requires its shared-mime-info.pc.
 SKIP = {
     "adduser", "alsa-topology-conf", "alsa-ucm-conf", "bash", "coreutils", "dbus",
     "dbus-session-bus", "dbus-user-session", "dbus-x11", "dconf-service", "debconf",
@@ -53,7 +54,7 @@ SKIP = {
     "libpam-modules", "libpam-modules-bin", "libpam-runtime", "libpam-systemd",
     "librsvg2-common", "libsndio7.0-common", "login", "lsb-base", "mount", "netbase",
     "passwd", "perl", "perl-base", "procps", "pulseaudio", "python3", "python3-minimal",
-    "qjackctl", "readline-common", "sensible-utils", "shared-mime-info", "systemd",
+    "qjackctl", "readline-common", "sensible-utils", "systemd",
     "systemd-sysv", "ttf-bitstream-vera", "tzdata", "ucf", "udev", "util-linux",
     "x11-common", "xdg-user-dirs", "xkb-data",
     # GLX and lm-sensors' configuration file: the fallback needs neither.

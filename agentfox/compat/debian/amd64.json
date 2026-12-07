@@ -3731,6 +3731,19 @@
    "size": 77772
   },
   {
+   "package": "shared-mime-info",
+   "version": "2.0-1",
+   "architecture": "amd64",
+   "source": "shared-mime-info",
+   "source_version": "2.0-1",
+   "urls": [
+    "https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/s/shared-mime-info/shared-mime-info_2.0-1_amd64.deb",
+    "https://archive.debian.org/debian/pool/main/s/shared-mime-info/shared-mime-info_2.0-1_amd64.deb"
+   ],
+   "sha256": "de0a814e186af5a941e1fcd3044da62eb155638fcf9616d6005bcfc6696bbe67",
+   "size": 701060
+  },
+  {
    "package": "uuid-dev",
    "version": "2.36.1-8+deb11u2",
    "architecture": "amd64",

@@ -66,7 +66,9 @@ web-sys = "0.3.105"
 wasm-bindgen-futures = "=0.4.78"
 zstd = "0.14.0"
 qdrant-edge = "0.8.0"
-fastembed = "6.0.3"
+# fastembed's defaults, on rustls instead of native-tls: OpenSSL is not in the glibc 2.31
+# sysroot the Linux daemon builds against, and every other HTTP client here uses rustls.
+fastembed = { version = "6.0.3", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "image-models"] }
 uuid = { version = "1.26.0", features = ["v5"] }
 iroh = "1.1.0"
 iroh-tickets = "1.0.0"
