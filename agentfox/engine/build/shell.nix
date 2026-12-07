@@ -2,7 +2,8 @@
 # Firefox built by the compat toolchain (agentfox/compat) against Debian bullseye
 # alone, so the engine runs on glibc 2.31 and names no /nix/store path. The
 # configure flags are build.nix's (nixpkgs' Firefox minus its system libraries)
-# with the host, the target and two paths replaced, and no ONNX Runtime (mozconfig).
+# with the host, the target and two paths replaced, no ONNX Runtime (mozconfig) and
+# no sndio.
 #
 # scripts/build.sh evals AGENTFOX_ENGINE_PRE_CONFIGURE before each command, in the
 # source directory, after setting $state_dir (the mozbuild state directory). It
@@ -34,6 +35,9 @@ let
     "--with-wasi-sysroot="
     # Dropped, not replaced: the engine is built without ONNX Runtime (mozconfig).
     "--with-onnx-runtime="
+    # Dropped: sndio is OpenBSD's sound system, and Debian bullseye's libsndio-dev
+    # has no sndio.pc, so configure stops. Linux keeps PulseAudio, ALSA and JACK.
+    "--enable-sndio"
   ];
   configureFlags =
     builtins.filter (f: !lib.any (prefix: lib.hasPrefix prefix f) replaced) firefox.configureFlags

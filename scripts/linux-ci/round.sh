@@ -76,6 +76,11 @@ tolerate=
 step() {
   local name=$1 limit=$2 start=$SECONDS code note=
   shift 2
+  # In a flake shell: timeout runs programs, not functions.
+  case $1 in
+    linux) set -- nix develop "$shells/linux" -c "${@:2}" ;;
+    compat) set -- nix develop "$shells/linux-compat" -c "${@:2}" ;;
+  esac
   printf '\n=== %s ===\n' "$name" >> "$log"
   echo "::group::$name"
   timeout --kill-after=45s "$limit" "$@" 2>&1 | tee -a "$log"
@@ -102,8 +107,6 @@ shell() {
   local attr=$1
   step "shell-$attr" 90m nix develop ".#$attr" --profile "$shells/$attr" -c true
 }
-linux() { nix develop "$shells/linux" -c "$@"; }
-compat() { nix develop "$shells/linux-compat" -c "$@"; }
 # A folder of OUT as one tarball for upload-artifact, which keeps neither modes nor links.
 pack() {
   if [[ -d $out/$1 ]]; then tar -C "$out" -cf "$out/$1.tar" "$1"; fi
