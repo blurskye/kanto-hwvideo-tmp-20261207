@@ -766,6 +766,10 @@ pub struct BrowserDownloadSaveRequest {
 pub const MAX_SDP: usize = 16 * 1024;
 /// Largest input message on the live video's data channel.
 pub const MAX_INPUT_MESSAGE: usize = 512;
+/// Longest committed text in one live input event, in bytes; longer text goes in several.
+/// The longest message it makes, every byte a quote JSON doubles, still fits in
+/// [`MAX_INPUT_MESSAGE`].
+pub const MAX_INPUT_TEXT: usize = 160;
 
 /// The decoder configuration (avcC) comes first; every later part needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -977,6 +981,11 @@ pub enum BrowserInputEvent {
         key: String,
         down: bool,
     },
+    /// Text the viewer committed: an input method's result, a dead key's letter, or a
+    /// character another keyboard layout types. The page gets exactly this text; keys held
+    /// with it stay held. At most [`MAX_INPUT_TEXT`] bytes and no control characters
+    /// (Enter and Tab are keys).
+    Text { text: String },
 }
 
 // Canonical Display values of the viewer's keyboard-types 0.7.0 Code, excluding
@@ -1148,6 +1157,11 @@ impl BrowserInputEvent {
             }
             BrowserInputEvent::Key { code, key, .. } => {
                 physical_key(code) && !key.is_empty() && key.len() <= MAX_KEY
+            }
+            BrowserInputEvent::Text { text } => {
+                !text.is_empty()
+                    && text.len() <= MAX_INPUT_TEXT
+                    && !text.chars().any(char::is_control)
             }
         };
         if valid {
@@ -1331,6 +1345,40 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<BrowserInput>(&text).unwrap(),
             message
+        );
+    }
+
+    #[test]
+    fn text_input_is_bounded_and_has_no_control_characters() {
+        let text = |text: &str| BrowserInputEvent::Text { text: text.into() };
+        for good in ["é", "日本", "ж", "🙂", " ", "e\u{301}", "é ñ ж 日本 ü"] {
+            assert!(text(good).validate().is_ok(), "{good:?}");
+        }
+        for bad in ["", "a\nb", "\t", "a\r", "\u{7f}", "\u{85}", "\u{1b}[A"] {
+            assert_eq!(
+                text(bad).validate(),
+                Err(BrowserError::InvalidRequest),
+                "{bad:?}"
+            );
+        }
+        assert!(text(&"é".repeat(MAX_INPUT_TEXT / 2)).validate().is_ok());
+        assert!(text(&"a".repeat(MAX_INPUT_TEXT + 1)).validate().is_err());
+        // The longest text, all quotes JSON doubles, with the largest lease and trace.
+        let message = BrowserInput {
+            lease: BrowserInputLease([255; 16]),
+            event: text(&"\"".repeat(MAX_INPUT_TEXT)),
+            trace: Some(u64::MAX),
+        };
+        assert!(message.event.validate().is_ok());
+        let json = serde_json::to_string(&message).unwrap();
+        assert!(json.len() <= MAX_INPUT_MESSAGE, "{}", json.len());
+        assert_eq!(
+            serde_json::from_str::<BrowserInput>(&json).unwrap(),
+            message
+        );
+        assert_eq!(
+            serde_json::to_string(&text("日本")).unwrap(),
+            r#"{"kind":"text","text":"日本"}"#
         );
     }
 

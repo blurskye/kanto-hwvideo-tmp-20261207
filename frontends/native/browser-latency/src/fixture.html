@@ -50,6 +50,13 @@ addEventListener("pointerdown", e => { f.downs++; rec("down", [f.downs], e.timeS
 const keyDowns = [];
 field.addEventListener("keydown", e => keyDowns.push(e.timeStamp));
 field.addEventListener("input", e => { f.keys = field.value.length; const at = keyDowns.length ? keyDowns[keyDowns.length - 1] : e.timeStamp; keyDowns.length = 0; rec("key", [f.keys], at); });
+// With ?typing the field has the focus from the start and says its whole value after each
+// input, numbered, so the typing check reads the last one.
+let fieldPosts = 0;
+if (new URLSearchParams(location.search).has("typing")) {
+  field.addEventListener("input", () => post({t: "field", n: ++fieldPosts, v: field.value}));
+  field.focus();
+}
 document.addEventListener("selectionchange", e => { const n = String(getSelection()).length; if (n === f.sel) return; f.sel = n; rec("sel", [f.sel], e.timeStamp); });
 // With ?video=1 a video plays in the page's left gutter, under the marker: every frame
 // changes, as a playing video's do.

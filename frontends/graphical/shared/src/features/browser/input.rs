@@ -147,15 +147,33 @@ pub(super) fn pointer_button(button: Option<MouseButton>) -> Option<u8> {
     }
 }
 
-/// The physical key event to send over live video, as DOM code and key. None leaves
-/// the key to the hidden field: input methods, dead keys and paste become text there.
-/// See [`live_input::key`].
-pub(super) fn live_key(key: &Key, code: &Code, modifiers: Modifiers) -> Option<(String, String)> {
-    let shortcut = modifiers.intersects(Modifiers::CONTROL | Modifiers::META);
-    match live_input::key(&code.to_string(), &key.to_string(), true, shortcut)? {
-        BrowserInputEvent::Key { code, key, .. } => Some((code, key)),
-        _ => None,
-    }
+/// The live input event a key down sends: the physical key, or the text of a character the
+/// display's US keyboard does not type from that key (see [`live_input::typed_key`]). None
+/// leaves the key to the page's text input: input methods, dead keys and paste type there.
+/// `mac`: Option chooses characters, as on macOS.
+pub(super) fn live_key(
+    key: &Key,
+    code: &Code,
+    modifiers: Modifiers,
+    mac: bool,
+) -> Option<BrowserInputEvent> {
+    let control = modifiers.contains(Modifiers::CONTROL);
+    let alt = modifiers.contains(Modifiers::ALT);
+    let meta = modifiers.contains(Modifiers::META);
+    // Windows reports AltGr as Ctrl and Alt.
+    let altgr = if mac {
+        alt && !control && !meta
+    } else {
+        control && alt && !meta
+    };
+    let held = live_input::Held {
+        shift: modifiers.contains(Modifiers::SHIFT),
+        control,
+        alt,
+        meta,
+        altgr: altgr || modifiers.contains(Modifiers::ALT_GRAPH),
+    };
+    live_input::typed_key(&code.to_string(), &key.to_string(), true, held)
 }
 
 fn scroll_amount(pixels: f64) -> i64 {
@@ -269,24 +287,83 @@ mod tests {
                 notch: true
             }
         );
+        let pressed = |code: &str, key: &str| {
+            Some(BrowserInputEvent::Key {
+                code: code.into(),
+                key: key.into(),
+                down: true,
+            })
+        };
         assert_eq!(
-            live_key(&Key::Character("a".into()), &Code::KeyA, Modifiers::empty()),
-            Some(("KeyA".into(), "a".into()))
+            live_key(
+                &Key::Character("a".into()),
+                &Code::KeyA,
+                Modifiers::empty(),
+                false
+            ),
+            pressed("KeyA", "a")
         );
         assert_eq!(
-            live_key(&Key::Control, &Code::ControlLeft, Modifiers::CONTROL),
-            Some(("ControlLeft".into(), "Control".into()))
+            live_key(&Key::Control, &Code::ControlLeft, Modifiers::CONTROL, false),
+            pressed("ControlLeft", "Control")
         );
         assert_eq!(
-            live_key(&Key::Character("V".into()), &Code::KeyV, Modifiers::META),
+            live_key(
+                &Key::Character("V".into()),
+                &Code::KeyV,
+                Modifiers::META,
+                true
+            ),
             None
         );
         assert_eq!(
-            live_key(&Key::Process, &Code::KeyA, Modifiers::empty()),
+            live_key(&Key::Process, &Code::KeyA, Modifiers::empty(), false),
             None
         );
         assert_eq!(pointer_button(Some(MouseButton::Secondary)), Some(2));
         assert_eq!(pointer_button(None), None);
+    }
+
+    #[test]
+    fn live_keys_another_layout_types_go_as_text() {
+        let text = |text: &str| Some(BrowserInputEvent::Text { text: text.into() });
+        let character = |text: &str| Key::Character(text.into());
+        let plain = Modifiers::empty();
+        // French é on the 2 key; Russian ж on the ; key.
+        assert_eq!(
+            live_key(&character("é"), &Code::Digit2, plain, false),
+            text("é")
+        );
+        assert_eq!(
+            live_key(&character("ж"), &Code::Semicolon, plain, false),
+            text("ж")
+        );
+        // AltGr: Windows reports Ctrl and Alt; a browser may say AltGraph.
+        let windows_altgr = Modifiers::CONTROL | Modifiers::ALT;
+        assert_eq!(
+            live_key(&character("€"), &Code::KeyE, windows_altgr, false),
+            text("€")
+        );
+        assert_eq!(
+            live_key(&character("€"), &Code::KeyE, Modifiers::ALT_GRAPH, false),
+            text("€")
+        );
+        // Option chooses a character on macOS.
+        assert_eq!(
+            live_key(&character("œ"), &Code::KeyQ, Modifiers::ALT, true),
+            text("œ")
+        );
+        // Ctrl+C on a Russian keyboard is still Ctrl+C.
+        assert_eq!(
+            live_key(&character("с"), &Code::KeyC, Modifiers::CONTROL, false),
+            Some(BrowserInputEvent::Key {
+                code: "KeyC".into(),
+                key: "с".into(),
+                down: true
+            })
+        );
+        // A dead key composes in the page's text input.
+        assert_eq!(live_key(&Key::Dead, &Code::BracketLeft, plain, false), None);
     }
 
     #[test]

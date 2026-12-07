@@ -84,6 +84,7 @@ pub(super) fn kind(event: &BrowserInputEvent) -> &'static str {
         BrowserInputEvent::Wheel { .. } => "wheel",
         BrowserInputEvent::Key { down: true, .. } => "key",
         BrowserInputEvent::Key { down: false, .. } => "key_up",
+        BrowserInputEvent::Text { .. } => "text",
     }
 }
 

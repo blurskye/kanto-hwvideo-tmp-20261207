@@ -2875,8 +2875,17 @@ impl BrowserView {
             return;
         }
         // A character no US key types goes through the platform input method as text, as
-        // printable keys do before the live channel opens.
-        if key.key != "tab" && plain && key.key_char.as_ref().is_some_and(|text| !text.is_empty()) {
+        // printable keys do before the live channel opens; so does one AltGr or Option
+        // chooses.
+        if key.key != "tab"
+            && live_input::desktop_text(
+                key.key_char.as_deref(),
+                key.modifiers.control,
+                key.modifiers.alt,
+                key.modifiers.platform,
+                System::current(),
+            )
+        {
             return;
         }
         live_fallback("key");
@@ -2995,49 +3004,13 @@ impl BrowserView {
         self.live_modifiers = Modifiers::default();
     }
 
-    /// Types text on the live channel as US keys when every character has one, pressing
-    /// or letting go of Shift around the ones that need it. False leaves it to a command.
-    fn type_live(&mut self, text: &str) -> bool {
-        if self.live_lease().is_none() || text.chars().count() > MAX_LIVE_TEXT {
-            return false;
+    /// Types committed text on the live channel. Returns what did not go there, for a
+    /// command to type.
+    fn type_live<'a>(&mut self, text: &'a str) -> &'a str {
+        if self.live_lease().is_none() {
+            return text;
         }
-        let Some(keys) = text
-            .chars()
-            .map(|character| {
-                live_input::us_key(character).map(|(code, shifted)| (code, shifted, character))
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return false;
-        };
-        let shift_key = |down| BrowserInputEvent::Key {
-            code: "ShiftLeft".into(),
-            key: "Shift".into(),
-            down,
-        };
-        let held = self.live_modifiers.shift;
-        let mut shift = held;
-        for (code, shifted, character) in keys {
-            if shifted != shift {
-                self.send_live(shift_key(shifted));
-                shift = shifted;
-            }
-            let key = character.to_string();
-            self.send_live(BrowserInputEvent::Key {
-                code: code.clone(),
-                key: key.clone(),
-                down: true,
-            });
-            self.send_live(BrowserInputEvent::Key {
-                code,
-                key,
-                down: false,
-            });
-        }
-        if shift != held {
-            self.send_live(shift_key(held));
-        }
-        true
+        live_input::send_text(text, |event| self.send_live(event))
     }
 }
 
@@ -3477,10 +3450,6 @@ fn wheel_step(delta: ScrollDelta, shift: bool) -> (f64, f64) {
     live_input::desktop_scroll(delta, shift, System::current())
 }
 
-/// Characters of committed text typed on the live channel at most; longer text goes as
-/// one command.
-const MAX_LIVE_TEXT: usize = 32;
-
 /// The DOM button number of a pointer button.
 fn dom_button(button: MouseButton) -> u8 {
     match button {
@@ -3862,9 +3831,12 @@ impl EntityInputHandler for BrowserView {
         cx: &mut Context<Self>,
     ) {
         self.composition.clear();
-        if !text.is_empty() && self.page_ready() && !self.type_live(text) {
-            live_fallback("text");
-            self.page_input(BrowserCommand::Type { text: text.into() }, cx);
+        if !text.is_empty() && self.page_ready() {
+            let rest = self.type_live(text);
+            if !rest.is_empty() {
+                live_fallback("text");
+                self.page_input(BrowserCommand::Type { text: rest.into() }, cx);
+            }
         }
         cx.notify();
     }

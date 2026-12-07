@@ -16,6 +16,8 @@
 //! the injector ends.
 
 mod engine;
+#[cfg(target_os = "linux")]
+mod keymap;
 mod keys;
 mod translate;
 #[cfg(target_os = "linux")]

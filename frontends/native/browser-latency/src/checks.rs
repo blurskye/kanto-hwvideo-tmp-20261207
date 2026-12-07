@@ -51,6 +51,22 @@ const VISIBLE_CELLS: u32 = 8;
 const VIDEO_WIDTH: u32 = 200;
 /// YouTube's cookie dialog, on the page or on its consent site; the first button found
 /// is refusing where there is one.
+/// What the typing check types into the fixture's field.
+const TYPED: &str = "é ñ ж 日本 ü";
+/// The keys a person types TYPED with, as (code, key): é on a French keyboard, ñ on a
+/// Spanish one, ж on a Russian one and ü on a German one. None is 日本, which an input
+/// method commits as text.
+const TYPED_KEYS: [Option<(&str, &str)>; 9] = [
+    Some(("Digit2", "é")),
+    Some(("Space", " ")),
+    Some(("Semicolon", "ñ")),
+    Some(("Space", " ")),
+    Some(("Semicolon", "ж")),
+    Some(("Space", " ")),
+    None,
+    Some(("Space", " ")),
+    Some(("BracketLeft", "ü")),
+];
 const YOUTUBE_CONSENT: &str = "ytd-consent-bump-v2-lightbox button[aria-label^='Reject'], form[action*='consent'] button[aria-label^='Reject'], ytd-consent-bump-v2-lightbox button[aria-label^='Accept'], form[action*='consent'] button";
 
 pub struct Options {
@@ -64,6 +80,8 @@ pub struct Options {
     pub client: String,
     /// The process trees whose CPU use the loads report.
     pub cpu: Vec<cpu::Root>,
+    /// Only the typing check (--only typing).
+    pub typing_only: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -268,6 +286,23 @@ fn named(code: &str, down: bool) -> BrowserInputEvent {
     }
 }
 
+/// The events the apps send for TYPED_KEYS: each key down and up through their shared
+/// key or text rule, and the input method's commit as text.
+fn typed_events() -> Vec<BrowserInputEvent> {
+    let mut events = Vec::new();
+    for typed in TYPED_KEYS {
+        match typed {
+            Some((code, key)) => {
+                for down in [true, false] {
+                    events.extend(input::typed_key(code, key, down, input::Held::default()));
+                }
+            }
+            None => events.extend(input::text_events("日本").into_iter().flatten()),
+        }
+    }
+    events
+}
+
 impl<'a> Suite<'a> {
     pub fn new(
         viewer: &'a Viewer,
@@ -309,6 +344,11 @@ impl<'a> Suite<'a> {
             ("real sites", 4),
         ];
         let app = self.viewer.is_app();
+        let parts = if self.options.typing_only {
+            Vec::new()
+        } else {
+            parts.to_vec()
+        };
         for (name, part) in parts {
             // Sound and real sites do not go through the app's input or pictures.
             if app && part >= 3 {
@@ -331,6 +371,9 @@ impl<'a> Suite<'a> {
                     .check("browser", false, "the session stream ended");
                 break;
             }
+        }
+        if !self.viewer.ended() {
+            Box::pin(self.typing()).await;
         }
         self.explain_refresh();
         self.record_codecs();
@@ -933,6 +976,65 @@ impl<'a> Suite<'a> {
         self.fixture_scroll = Some(self.scroll_singles("fixture", true).await?);
         self.overscroll().await?;
         self.page_takes_wheel().await
+    }
+
+    /// Non-ASCII typing: TYPED through live input, as the apps send a French, Spanish,
+    /// Russian and German keyboard and an input method's commit, then through the agent's
+    /// type action over the daemon. The fixture's field must hold exactly TYPED each time.
+    async fn typing(&mut self) {
+        let live = self.type_into_field(false).await;
+        let agent = self.type_into_field(true).await;
+        let typed = |result: &Result<String>| matches!(result, Ok(value) if value == TYPED);
+        let said = |result: &Result<String>| match result {
+            Ok(value) => format!("{value:?}"),
+            Err(error) => format!("stopped: {error:#}"),
+        };
+        let passed = typed(&live) && typed(&agent);
+        let name = format!("typing {TYPED:?} ({})", self.options.client);
+        let detail = format!(
+            "live input left {} in the field, the agent's type action {}",
+            said(&live),
+            said(&agent)
+        );
+        self.report.check(name, passed, detail);
+    }
+
+    /// Opens the fixture for typing, clicks its field and types TYPED into it, live or by
+    /// the agent's type action. The field's value after.
+    async fn type_into_field(&mut self, agent: bool) -> Result<String> {
+        self.open_fixture("/?typing=1").await?;
+        let layout = self.layout()?;
+        self.click(layout.field.center()).await;
+        if agent {
+            self.viewer.agent_type(TYPED).await?;
+        } else {
+            for event in typed_events() {
+                if self.viewer.send(event) == 0 {
+                    bail!("an input did not go");
+                }
+                self.sleep(20).await;
+            }
+        }
+        for _ in 0..100 {
+            if self.field_value().as_deref() == Some(TYPED) {
+                // Still so once anything still on its way has reached the page.
+                self.sleep(500).await;
+                break;
+            }
+            self.sleep(50).await;
+        }
+        self.field_value()
+            .context("the field never changed after typing")
+    }
+
+    /// The fixture field's value in its last report.
+    fn field_value(&self) -> Option<String> {
+        self.fixture
+            .reports()
+            .into_iter()
+            .filter(|report| report["t"] == "field")
+            .max_by_key(|report| report["n"].as_u64().unwrap_or_default())
+            .and_then(|report| report["v"].as_str().map(str::to_owned))
     }
 
     /// Wheel notches on a page that takes the wheel itself: it cancels each wheel event
@@ -2193,6 +2295,46 @@ fn sound_flow(chunks: &[(u64, usize, f64)], level: f64) -> (bool, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_sends_other_layouts_letters_as_text_and_space_as_a_key() {
+        let events = typed_events();
+        let typed: String = events
+            .iter()
+            .filter_map(|event| match event {
+                BrowserInputEvent::Text { text } => Some(text.as_str()),
+                BrowserInputEvent::Key {
+                    key, down: true, ..
+                } => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, TYPED);
+        let text = |text: &str| BrowserInputEvent::Text { text: text.into() };
+        let space = |down| BrowserInputEvent::Key {
+            code: "Space".into(),
+            key: " ".into(),
+            down,
+        };
+        assert_eq!(
+            events,
+            [
+                text("é"),
+                space(true),
+                space(false),
+                text("ñ"),
+                space(true),
+                space(false),
+                text("ж"),
+                space(true),
+                space(false),
+                text("日本"),
+                space(true),
+                space(false),
+                text("ü"),
+            ]
+        );
+    }
 
     /// `count` chunks of `frames`, one every `every_ms`, loud or quiet.
     fn sound_chunks(count: u64, every_ms: u64, frames: usize, rms: f64) -> Vec<(u64, usize, f64)> {

@@ -282,6 +282,15 @@ case $job in
     if [[ -f $report/proof/report.txt ]]; then
       { echo "#### $image ($arch), GPU: $gpu"; echo '~~~'; cat "$report/proof/report.txt"; echo '~~~'; } >> "$summary"
     fi
+    # The typing check's line of each container run.
+    for run in "$report"/proof/*/; do
+      [[ -d $run ]] || continue
+      for client in typing-viewer typing-phone; do
+        line=$(grep -h -m 1 -E '^(pass|FAIL) typing ' "$run$client/report.txt" 2> /dev/null) ||
+          line="no typing line (see $client/harness.log)"
+        echo "$image ($arch, $(basename "$run")) $client: $line"
+      done
+    done > "$report/typing.txt"
     ;;
   host)
     pkg=$(realpath "$pkg") bins=$(realpath "$bins")
@@ -298,14 +307,19 @@ case $job in
     tolerate="1:a latency budget missed, without a GPU"
     step latency-viewer 45m python3 -I scripts/tests/browser_latency_check.py "$pkg" \
       "$bins/kanto-browser-latency" "$report/latency-viewer" --label "gh-$arch"
+    cage=
     if [[ -n $app && -f $app/kanto-desktop-native ]]; then
       # The app's cage is the package's, with the browser's libraries and keyboard data;
-      # the app itself runs with its own (its lib/), as it ships.
+      # the app itself runs with its own (its lib/), as it ships. wlroots' GLES renderer
+      # needs a render node, so without one the cage composites with pixman; the app still
+      # draws with Vulkan (lavapipe here).
       cage=$out/app-cage
+      renderer=
+      if [[ $gpu == no ]]; then renderer='WLR_RENDERER=pixman '; fi
       {
         echo '#!/bin/sh'
         echo '[ "$1" = -- ] && shift'
-        echo "exec env LD_LIBRARY_PATH='$pkg/browser/lib' XKB_CONFIG_ROOT='$pkg/browser/share/xkb' \\"
+        echo "exec env ${renderer}LD_LIBRARY_PATH='$pkg/browser/lib' XKB_CONFIG_ROOT='$pkg/browser/share/xkb' \\"
         echo "  '$pkg/browser/cage' -- env -u LD_LIBRARY_PATH -u XKB_CONFIG_ROOT \"\$@\""
       } > "$cage"
       chmod 0755 "$cage"
@@ -316,6 +330,23 @@ case $job in
       skip latency-app "no desktop app folder"
     fi
     tolerate=
+    # The typing check alone: the tool's viewer, the phone bridge's pipeline and the app.
+    step typing-viewer 20m python3 -I scripts/tests/browser_latency_check.py "$pkg" \
+      "$bins/kanto-browser-latency" "$report/typing-viewer" --typing-only --label "gh-$arch"
+    step typing-phone 20m python3 -I scripts/tests/browser_latency_check.py "$pkg" \
+      "$bins/kanto-browser-latency" "$report/typing-phone" --typing-only --phone-bridge --label "gh-$arch"
+    if [[ -n $cage ]]; then
+      step typing-app 20m python3 -I scripts/tests/browser_latency_check.py "$pkg" \
+        "$bins/kanto-browser-latency" "$report/typing-app" --typing-only --label "gh-app-$arch" \
+        --app "$(realpath "$app")/kanto-desktop-native" --cage "$cage" --injector "$bins/kanto-browser-input"
+    else
+      skip typing-app "no desktop app folder"
+    fi
+    for client in typing-viewer typing-phone typing-app; do
+      line=$(grep -h -m 1 -E '^(pass|FAIL) typing ' "$report/$client/report.txt" 2> /dev/null) ||
+        line="no typing line (see $client/)"
+      echo "runner ($arch) $client: $line"
+    done > "$report/typing.txt"
     touch "$report/stop-counting"
     wait "$counter"
     echo "Processes per browser session:"

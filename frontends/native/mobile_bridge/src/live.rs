@@ -473,6 +473,15 @@ impl Live {
         }
         sent
     }
+
+    /// Committed text from the app's text input. Returns what did not go on the channel,
+    /// for the app to type over HTTP; empty when all of it went.
+    pub(crate) fn text<'a>(&self, lease: BrowserInputLease, text: &'a str) -> &'a str {
+        if !self.channel_open() {
+            return text;
+        }
+        input::send_text(text, |event| self.send(lease, event))
+    }
 }
 
 /// Shows the pictures of watch `id` as they get ready, until the watch ends.
@@ -589,16 +598,25 @@ pub(crate) fn hid_code(usage: u32) -> Option<&'static str> {
 }
 
 /// The channel event of a key, keeping `held` in step: a key goes up with the key value it
-/// went down with, and only if it went down on the channel.
+/// went down with, and only if it went down on the channel. A character the US keyboard
+/// does not type from that key goes as text and is not held.
 fn key_event(held: &mut HashMap<String, String>, key: KeyPress<'_>) -> Option<BrowserInputEvent> {
-    let code = hid_code(key.usage)?;
+    // A key outside the keyboard page can still type a character.
+    let code = hid_code(key.usage).unwrap_or("Unidentified");
     if !key.down {
         let value = held.remove(code)?;
         return input::key(code, &value, false, key.shortcut);
     }
     let value = key_value(code, key.character, key.shift)?;
-    let event = input::key(code, &value, true, key.shortcut)?;
-    held.insert(code.to_owned(), value);
+    let held_with = input::Held {
+        shift: key.shift,
+        control: key.shortcut,
+        ..input::Held::default()
+    };
+    let event = input::typed_key(code, &value, true, held_with)?;
+    if matches!(event, BrowserInputEvent::Key { .. }) {
+        held.insert(code.to_owned(), value);
+    }
     Some(event)
 }
 
@@ -704,9 +722,32 @@ mod tests {
         assert_eq!(key_of(&key_event(&mut held, ctrl_shift_a).unwrap()).1, "A");
         let digit = key_event(&mut held, press(0x0007_001e, None, true)).unwrap();
         assert_eq!(key_of(&digit), ("Digit1".into(), "1".into(), true));
-        // Text another layout typed on a key goes as typed.
+        // Text another layout typed on a key goes as text, and its key is not held.
         let euro = key_event(&mut held, press(0x0007_0008, Some("€"), true)).unwrap();
-        assert_eq!(key_of(&euro), ("KeyE".into(), "€".into(), true));
+        assert_eq!(euro, BrowserInputEvent::Text { text: "€".into() });
+        assert!(!held.contains_key("KeyE"));
+    }
+
+    #[test]
+    fn characters_another_layout_types_go_as_text() {
+        let mut held = HashMap::new();
+        // French é on the 2 key: text, and its release sends nothing.
+        let down = key_event(&mut held, press(0x0007_001f, Some("é"), true)).unwrap();
+        assert_eq!(down, BrowserInputEvent::Text { text: "é".into() });
+        assert!(held.is_empty());
+        assert!(key_event(&mut held, press(0x0007_001f, None, false)).is_none());
+        // A key with no keyboard usage that typed a character.
+        let unknown = key_event(&mut held, press(0, Some("ж"), true)).unwrap();
+        assert_eq!(unknown, BrowserInputEvent::Text { text: "ж".into() });
+        // A shortcut stays the key: Ctrl+C on a Russian keyboard.
+        let copy = KeyPress {
+            shortcut: true,
+            ..press(0x0007_0006, Some("с"), true)
+        };
+        assert_eq!(
+            key_of(&key_event(&mut held, copy).unwrap()),
+            ("KeyC".into(), "с".into(), true)
+        );
     }
 
     #[test]

@@ -764,6 +764,12 @@ abstract class RustLibApi extends BaseApi {
 
   String? crateApiPhoneLiveKeyName({required int usage});
 
+  String crateApiPhoneLiveText({
+    required PhoneLive live,
+    required List<int> lease,
+    required String text,
+  });
+
   bool crateApiPhoneLivePan({
     required PhoneLive live,
     required List<int> lease,
@@ -6711,6 +6717,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiPhoneLiveKeyNameConstMeta => const TaskConstMeta(
     debugName: "phone_live_key_name",
     argNames: ["usage"],
+  );
+
+  @override
+  String crateApiPhoneLiveText({
+    required PhoneLive live,
+    required List<int> lease,
+    required String text,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPhoneLive(
+            live,
+            serializer,
+          );
+          sse_encode_list_prim_u_8_loose(lease, serializer);
+          sse_encode_String(text, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 295,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiPhoneLiveTextConstMeta,
+        argValues: [live, lease, text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPhoneLiveTextConstMeta => const TaskConstMeta(
+    debugName: "phone_live_text",
+    argNames: ["live", "lease", "text"],
   );
 
   @override

@@ -5,6 +5,7 @@
 //! (`zwlr_output_manager_v1`, what wlr-randr uses), on a short connection of its own
 //! that waits for the compositor's answer.
 
+use crate::keymap::{self, TextKeys};
 use crate::translate::Op;
 use std::io::{Error, ErrorKind, Result, Write as _};
 use std::os::fd::AsFd as _;
@@ -33,9 +34,6 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-/// A standard US keyboard, compiled by `xkbcli compile-keymap --rules evdev --model pc105
-/// --layout us`. The browser reads its key symbols from it.
-const KEYMAP: &str = include_str!("../keymap/us.xkb");
 /// `wl_keyboard.keymap_format.xkb_v1`.
 const XKB_V1: u32 = 1;
 /// A wheel notch's scroll distance, as libinput reports one click. Firefox scrolls by the
@@ -81,6 +79,11 @@ pub(crate) struct Seat {
     queue: EventQueue<Globals>,
     pointer: ZwlrVirtualPointerV1,
     keyboard: ZwpVirtualKeyboardV1,
+    /// The memory file of the keyboard's keymap, kept open until the next one so it is
+    /// there when the request is flushed.
+    _keymap: Option<std::fs::File>,
+    /// The characters the keyboard's keymap has text keys for.
+    text_keys: TextKeys,
 }
 
 impl Seat {
@@ -98,23 +101,31 @@ impl Seat {
             .map_err(missing("virtual keyboard"))?;
         let pointer = pointers.create_virtual_pointer(Some(&seat), &handle, ());
         let keyboard = keyboards.create_virtual_keyboard(&seat, &handle, ());
-        // The keymap goes in an anonymous memory file the compositor maps.
-        let mut file = std::fs::File::from(rustix::fs::memfd_create(
-            "kanto-keymap",
-            rustix::fs::MemfdFlags::CLOEXEC,
-        )?);
-        file.write_all(KEYMAP.as_bytes())?;
-        file.write_all(&[0])?;
-        let size = u32::try_from(KEYMAP.len() + 1).map_err(Error::other)?;
-        keyboard.keymap(XKB_V1, file.as_fd(), size);
         let mut seat = Self {
             connection,
             queue,
             pointer,
             keyboard,
+            _keymap: None,
+            text_keys: TextKeys::default(),
         };
+        seat.upload(keymap::US)?;
         seat.flush()?;
         Ok(seat)
+    }
+
+    /// Gives the keyboard `keymap`, in an anonymous memory file the compositor maps.
+    fn upload(&mut self, keymap: &str) -> Result<()> {
+        let mut file = std::fs::File::from(rustix::fs::memfd_create(
+            "kanto-keymap",
+            rustix::fs::MemfdFlags::CLOEXEC,
+        )?);
+        file.write_all(keymap.as_bytes())?;
+        file.write_all(&[0])?;
+        let size = u32::try_from(keymap.len() + 1).map_err(Error::other)?;
+        self.keyboard.keymap(XKB_V1, file.as_fd(), size);
+        self._keymap = Some(file);
+        Ok(())
     }
 
     pub(crate) fn apply(&mut self, ops: &[Op], time: u32) -> Result<()> {
@@ -164,6 +175,25 @@ impl Seat {
                 Op::Key { code, down } => self.keyboard.key(time, code, u32::from(down)),
                 Op::Modifiers { depressed, locked } => {
                     self.keyboard.modifiers(depressed, 0, locked, 0)
+                }
+                // Text keys type with no modifier, so Ctrl, Alt or Caps Lock held with the
+                // text never change it; the held ones come back after it.
+                Op::Text {
+                    ref text,
+                    depressed,
+                    locked,
+                } => {
+                    if let Some(keymap) = self.text_keys.add(text) {
+                        self.upload(&keymap)?;
+                    }
+                    self.keyboard.modifiers(0, 0, 0, 0);
+                    for character in text.chars() {
+                        if let Some(code) = self.text_keys.code(character) {
+                            self.keyboard.key(time, code, 1);
+                            self.keyboard.key(time, code, 0);
+                        }
+                    }
+                    self.keyboard.modifiers(depressed, 0, locked, 0);
                 }
                 // Keys and leaving for an engine that takes input itself; the display's
                 // devices press keys by their Linux codes above.
@@ -531,16 +561,16 @@ mod tests {
 
     #[test]
     fn the_keymap_is_a_complete_us_keymap() {
-        assert!(KEYMAP.starts_with("xkb_keymap {"));
+        assert!(keymap::US.starts_with("xkb_keymap {"));
         for part in [
             "xkb_keycodes",
             "xkb_types",
             "xkb_compatibility",
             "xkb_symbols",
         ] {
-            assert!(KEYMAP.contains(part), "{part}");
+            assert!(keymap::US.contains(part), "{part}");
         }
-        assert!(KEYMAP.contains("modifier_map Mod1 { <LALT>, <RALT>"));
+        assert!(keymap::US.contains("modifier_map Mod1 { <LALT>, <RALT>"));
     }
 
     #[test]

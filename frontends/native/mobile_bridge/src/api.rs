@@ -5406,6 +5406,15 @@ pub fn phone_live_key(
         )
     })
 }
+/// Text from the page keyboard. Returns what did not go on the live channel, for the app
+/// to type over HTTP; empty when all of it went.
+#[flutter_rust_bridge::frb(sync)]
+pub fn phone_live_text(live: &PhoneLive, lease: Vec<u8>, text: String) -> String {
+    match crate::browser::lease(lease) {
+        Ok(lease) => live.live.text(lease, &text).to_owned(),
+        Err(_) => text,
+    }
+}
 /// The key name (Enter, ArrowLeft, F5...) to press over HTTP for a key that types no text.
 #[flutter_rust_bridge::frb(sync)]
 pub fn phone_live_key_name(usage: u32) -> Option<String> {

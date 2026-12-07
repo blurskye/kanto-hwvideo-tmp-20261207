@@ -961,12 +961,23 @@ class PhoneBrowserState extends State<PhoneBrowser>
     final text = _pageText.text;
     final browser = _browserId;
     if (text.isEmpty) return;
-    if (await _act(api.PhoneBrowserAction.type, text: text) &&
-        _sameBrowser(browser) &&
-        _pageText.text == text) {
+    // On the live channel first; what did not go there is typed over HTTP.
+    final lease = _view?.lease;
+    final rest = lease == null || lease.isEmpty
+        ? text
+        : _video?.text(lease, text) ?? text;
+    final sent =
+        rest.isEmpty || await _act(api.PhoneBrowserAction.type, text: rest);
+    if (!_sameBrowser(browser) || _pageText.text != text) return;
+    if (sent) {
       _pageText.clear();
-      setState(() {});
+    } else if (rest != text) {
+      // Keep only the part the page did not get.
+      _pageText.text = rest;
+    } else {
+      return;
     }
+    setState(() {});
   }
 
   void _resetBrowser() {

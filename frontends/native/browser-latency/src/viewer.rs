@@ -289,6 +289,44 @@ impl Viewer {
         .await
     }
 
+    /// The agent's type action over the daemon: the command the agent's browser tool sends,
+    /// typed by the engine itself. While the desktop app holds the input, this viewer takes
+    /// it for the one command and gives it back to the agent after.
+    pub async fn agent_type(&self, text: &str) -> Result<()> {
+        let command = BrowserCommand::Type { text: text.into() };
+        if self.live.is_some() {
+            return self.command(command).await.map(drop);
+        }
+        let taken = session(
+            &self.connection,
+            &self.profile,
+            BrowserSessionAction::Control {
+                control: BrowserControl::Take,
+            },
+        )
+        .await?;
+        let lease = taken
+            .input_lease
+            .filter(|_| taken.holds_input)
+            .context("The browser did not hand this viewer its input.")?;
+        let typed = session(
+            &self.connection,
+            &self.profile,
+            BrowserSessionAction::Input { lease, command },
+        )
+        .await;
+        let released = session(
+            &self.connection,
+            &self.profile,
+            BrowserSessionAction::Control {
+                control: BrowserControl::Release { lease },
+            },
+        )
+        .await;
+        typed?;
+        released.map(drop)
+    }
+
     /// True when the checks time the desktop app.
     pub fn is_app(&self) -> bool {
         self.app.is_some()

@@ -100,6 +100,13 @@ pub(crate) enum Op {
         code: String,
         key: String,
     },
+    /// Committed text for the display's keyboard to type by key symbol, with no modifier.
+    /// `depressed` and `locked` are the modifiers to put back after it.
+    Text {
+        text: String,
+        depressed: u32,
+        locked: u32,
+    },
     /// The viewer let go of the page; the engine lets go of anything still held.
     Leave,
 }
@@ -255,6 +262,7 @@ impl Translator {
                     self.key(code, key, *down, &mut ops);
                 }
             }
+            BrowserInputEvent::Text { text } => self.text(text, &mut ops),
         }
         ops
     }
@@ -403,6 +411,35 @@ impl Translator {
             code: code.to_owned(),
             key: key.to_owned(),
         });
+    }
+
+    /// Committed text. The display's keyboard types it by key symbol with no modifier and
+    /// then puts back the ones held, so Ctrl, Alt or Caps Lock never change it. The engine
+    /// takes each character as a key with no code, pressed and let go with no modifier.
+    /// Nothing of the text stays held.
+    fn text(&mut self, text: &str, ops: &mut Vec<Op>) {
+        if text.is_empty() {
+            return;
+        }
+        if self.dom_keys.is_none() {
+            ops.push(Op::Text {
+                text: text.to_owned(),
+                depressed: keys::modifiers(&self.keys),
+                locked: self.locked,
+            });
+            return;
+        }
+        for character in text.chars() {
+            let key = character.to_string();
+            for down in [true, false] {
+                ops.push(Op::DomKey {
+                    down,
+                    modifiers: 0,
+                    code: String::new(),
+                    key: key.clone(),
+                });
+            }
+        }
     }
 }
 
@@ -829,5 +866,63 @@ mod tests {
         );
         assert_eq!(dom_button(BUTTON_RIGHT), Some(2));
         assert_eq!(dom_button(0x115), None);
+    }
+    #[test]
+    fn text_types_with_no_modifier_and_puts_back_the_held_ones() {
+        let (mut t, now) = translator();
+        t.event("v", &key("ShiftLeft", "Shift", true), now);
+        let text = BrowserInputEvent::Text {
+            text: "日本".into(),
+        };
+        assert_eq!(
+            t.event("v", &text, now),
+            [Op::Text {
+                text: "日本".into(),
+                depressed: SHIFT,
+                locked: 0
+            }]
+        );
+        // Nothing of the text stays held: letting go lets go of Shift alone.
+        assert_eq!(
+            t.release(now),
+            [
+                Op::Key {
+                    code: 42,
+                    down: false
+                },
+                Op::Modifiers {
+                    depressed: 0,
+                    locked: 0
+                }
+            ]
+        );
+        let empty = BrowserInputEvent::Text {
+            text: String::new(),
+        };
+        assert!(t.event("v", &empty, now).is_empty());
+    }
+
+    #[test]
+    fn engine_text_goes_as_keys_without_a_code_and_nothing_stays_held() {
+        let now = Instant::now();
+        let mut t = Translator::engine();
+        t.set_area(AREA);
+        t.event("v", &key("ShiftLeft", "Shift", true), now);
+        let text = BrowserInputEvent::Text {
+            text: "é日".into()
+        };
+        assert_eq!(
+            t.event("v", &text, now),
+            [
+                dom(true, 0, "", "é"),
+                dom(false, 0, "", "é"),
+                dom(true, 0, "", "日"),
+                dom(false, 0, "", "日"),
+            ]
+        );
+        assert_eq!(
+            t.release(now),
+            [dom(false, 0, "ShiftLeft", "Shift"), Op::Leave]
+        );
     }
 }

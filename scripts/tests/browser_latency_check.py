@@ -31,7 +31,10 @@ Usage: browser_latency_check.py DAEMON-PACKAGE TOOL OUTPUT [--ffmpeg FFMPEG]
         [--app-library-path PATH] [--app-area X,Y,W,H,WW,WH]]
        [--web --chromium CHROMIUM --playwright PLAYWRIGHT-DIR --cage CAGE --injector INPUT-TOOL
         [--web-size WxH] [--web-software]]
-       [--phone-bridge] [--tool-library-path PATH]
+       [--phone-bridge] [--tool-library-path PATH] [--typing-only]
+
+--typing-only runs just the typing check: "é ñ ж 日本 ü" into the fixture's field through
+live input and through the agent's type action. It needs no GPU and no --ffmpeg.
 """
 import argparse
 import http.cookiejar
@@ -405,6 +408,7 @@ def main():
     parser.add_argument("--web-software", action="store_true")
     parser.add_argument("--phone-bridge", action="store_true")
     parser.add_argument("--tool-library-path")
+    parser.add_argument("--typing-only", action="store_true")
     args = parser.parse_args()
     if sum(map(bool, (args.app, args.web, args.phone_bridge))) > 1:
         parser.error("--app, --web and --phone-bridge are different clients; pick one")
@@ -441,7 +445,9 @@ def main():
             "phone-bridge" if args.phone_bridge else "viewer")
         command = [str(tool), "--out", str(output), "--trace", str(trace), "--label", args.label,
                    "--client", client]
-        if args.ffmpeg:
+        if args.typing_only:
+            command += ["--only", "typing"]
+        if args.ffmpeg and not args.typing_only:
             video = state / "sync.webm"
             try:
                 sync_video(args.ffmpeg, video)

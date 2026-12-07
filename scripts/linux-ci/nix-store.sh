@@ -58,7 +58,7 @@ case $1 in
     mapfile -t paths < <(find "$roots" -maxdepth 1 -type l -exec readlink -f {} \; | sort -u)
     ((${#paths[@]})) || { echo "nothing under $roots" >&2; exit 1; }
     key=$(mktemp)
-    trap 'rm -f -- "$key" "$out.json" "$out.list"' EXIT
+    trap 'rm -f -- "$key" "$out.json" "$out.list" "$out.copy"' EXIT
     nix key generate-secret --key-name "linux-ci-${GITHUB_RUN_ID:-local}" > "$key" || exit 1
     nix key convert-secret-to-public < "$key" > "$out/key.pub" || exit 1
     nix path-info --json --recursive "${paths[@]}" > "$out.json" || exit 1
@@ -71,9 +71,13 @@ for path, entry in items:
         print(path)
 PY
     echo "$(wc -l < "$out.list") store paths were made here"
-    xargs -a "$out.list" -r -n 200 nix copy --no-recursive \
+    # A binary cache takes a path only with everything it refers to, so each goes with its
+    # closure. The shells' environments are left out: their closures are every build input,
+    # and nix develop makes one in seconds.
+    grep -v -- '-nix-shell-env$' "$out.list" > "$out.copy" || true
+    xargs -a "$out.copy" -r nix copy \
       --to "file://$out?compression=zstd&parallel-compression=true&secret-key=$key" || exit 1
-    echo "- Nix store export: $(du -sh "$out" | cut -f1), $(wc -l < "$out.list") store paths" |
+    echo "- Nix store export: $(du -sh "$out" | cut -f1), $(wc -l < "$out.copy") store paths and their closures" |
       tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
     ;;
   use)

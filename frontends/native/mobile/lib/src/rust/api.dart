@@ -2495,6 +2495,18 @@ bool phoneLiveKey({
   shortcut: shortcut,
 );
 
+/// Text from the page keyboard. Returns what did not go on the live channel, for the app
+/// to type over HTTP; empty when all of it went.
+String phoneLiveText({
+  required PhoneLive live,
+  required List<int> lease,
+  required String text,
+}) => RustLib.instance.api.crateApiPhoneLiveText(
+  live: live,
+  lease: lease,
+  text: text,
+);
+
 /// The key name (Enter, ArrowLeft, F5...) to press over HTTP for a key that types no text.
 String? phoneLiveKeyName({required int usage}) =>
     RustLib.instance.api.crateApiPhoneLiveKeyName(usage: usage);

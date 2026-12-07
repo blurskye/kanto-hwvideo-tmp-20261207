@@ -2,7 +2,9 @@
 //! input here, so the web, desktop and phone apps send the same events for the same
 //! gesture. Positions are fractions of the picture (0 to 1), as the runtime takes them.
 
-use kanto_contracts::browser::{BrowserInputEvent, MAX_KEY, MAX_SCROLL, WHEEL_LINE_PIXELS};
+use kanto_contracts::browser::{
+    BrowserInputEvent, MAX_INPUT_TEXT, MAX_KEY, MAX_SCROLL, WHEEL_LINE_PIXELS,
+};
 
 /// Units of a DOM WheelEvent (deltaMode 0, 1 and 2).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +94,125 @@ pub fn key(code: &str, key: &str, down: bool, shortcut: bool) -> Option<BrowserI
         down,
     };
     event.validate().is_ok().then_some(event)
+}
+
+/// The modifiers a viewer holds with a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
+    /// The held Alt chooses a character, not a shortcut: AltGr, which Windows reports as
+    /// Ctrl and Alt, or Option on macOS.
+    pub altgr: bool,
+}
+
+/// A key as the page gets it on the live channel. A character the US keyboard does not
+/// type from that key with that Shift (another layout's, AltGr's, a dead key's letter)
+/// goes as text, on key down only: the display's keyboard is US, so the key itself would
+/// type something else there. Shortcuts and other keys go as [`key`] sends them; None as
+/// there, and for the release of a key that went as text.
+pub fn typed_key(code: &str, key: &str, down: bool, held: Held) -> Option<BrowserInputEvent> {
+    let chord = (held.control || held.alt || held.meta) && !held.altgr;
+    if !chord && !COMPOSING.contains(&key) && typed_text(key) && !us_types(code, key, held.shift) {
+        if !down {
+            return None;
+        }
+        let event = BrowserInputEvent::Text {
+            text: key.to_owned(),
+        };
+        return event.validate().is_ok().then_some(event);
+    }
+    self::key(code, key, down, (held.control || held.meta) && !held.altgr)
+}
+
+/// Whether a key value is text the key typed rather than a key's name: one character, or
+/// several that are no name. Never a control character.
+fn typed_text(key: &str) -> bool {
+    let mut characters = key.chars();
+    let single = characters.next().is_some() && characters.next().is_none();
+    !key.is_empty()
+        && !key.chars().any(char::is_control)
+        && (single
+            || !key
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric()))
+}
+
+/// The character a keypad key types with Num Lock on.
+fn keypad_character(code: &str) -> Option<char> {
+    if let Some(digit) = code.strip_prefix("Numpad").filter(|digit| digit.len() == 1) {
+        return digit.chars().next().filter(char::is_ascii_digit);
+    }
+    Some(match code {
+        "NumpadDecimal" => '.',
+        "NumpadAdd" => '+',
+        "NumpadSubtract" => '-',
+        "NumpadMultiply" => '*',
+        "NumpadDivide" => '/',
+        _ => return None,
+    })
+}
+
+/// Whether the US keyboard types `text` from the key `code` with Shift as held. Letters
+/// and Space type whatever Shift is, as Caps Lock turns letters; a keypad key types its own
+/// character.
+pub fn us_types(code: &str, text: &str, shift: bool) -> bool {
+    let mut characters = text.chars();
+    let (Some(character), None) = (characters.next(), characters.next()) else {
+        return false;
+    };
+    if let Some(keypad) = keypad_character(code) {
+        return character == keypad;
+    }
+    us_key(character).is_some_and(|(us_code, shifted)| {
+        us_code == code && (shifted == shift || character.is_ascii_alphabetic() || character == ' ')
+    })
+}
+
+/// Committed text as Text events that each fit the input channel, split between
+/// characters. None for empty text or text with a control character: Enter and Tab are
+/// keys, so such text is typed another way.
+pub fn text_events(text: &str) -> Option<Vec<BrowserInputEvent>> {
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    let mut events = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(MAX_INPUT_TEXT);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        events.push(BrowserInputEvent::Text {
+            text: rest[..end].to_owned(),
+        });
+        rest = &rest[end..];
+    }
+    Some(events)
+}
+
+/// Sends committed text on the live channel with `send`, which says whether an event
+/// went. Returns what did not go, for the caller to type as a command: all of it when it
+/// has a control character, so its order holds, or the rest from the first event that did
+/// not go.
+pub fn send_text<'a>(text: &'a str, mut send: impl FnMut(BrowserInputEvent) -> bool) -> &'a str {
+    let Some(events) = text_events(text) else {
+        return text;
+    };
+    let mut sent = 0;
+    for event in events {
+        let length = match &event {
+            BrowserInputEvent::Text { text } => text.len(),
+            _ => 0,
+        };
+        if !send(event) {
+            return &text[sent..];
+        }
+        sent += length;
+    }
+    ""
 }
 
 const LETTERS: [&str; 26] = [
@@ -420,6 +541,26 @@ pub fn desktop_key(
         return Some((code, letter.to_string()));
     }
     (shifted == shift).then(|| (code, character.to_string()))
+}
+
+/// Whether a desktop keystroke that typed `typed` goes to the page as text through the
+/// platform's text input: a printable character typed with no shortcut modifier, or chosen
+/// with AltGr (Ctrl and Alt on Windows) or Option on macOS.
+pub fn desktop_text(
+    typed: Option<&str>,
+    control: bool,
+    alt: bool,
+    platform: bool,
+    system: System,
+) -> bool {
+    let printable =
+        typed.is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control));
+    let altgr = match system {
+        System::Windows => control && alt && !platform,
+        System::MacOs => alt && !control && !platform,
+        System::Linux => false,
+    };
+    printable && (altgr || !(control || alt || platform))
 }
 
 /// The DOM code of a GPUI key let go, to find the key sent down for it.

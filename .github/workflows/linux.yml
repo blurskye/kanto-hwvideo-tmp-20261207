@@ -9,17 +9,19 @@ name: linux
 #               three phases that keep the source and objdir as artifacts
 #   lock        settles Cargo.lock; every cargo job uses the settled one
 #   tests       the release round's cargo tests and checks, and the Python tests
+#   flutter     the phone app's dart format check and its browser test
 #   programs-*  agentfox, the latency tool, the input tool and hwprobe for glibc 2.31
 #   desktop-*   the desktop app and its folder (package-app.sh)
 #   daemon-*    kanto-web's server and web assets, built as package-daemon.sh builds them
 #   package-*   the daemon packages with browser/ inside (package-daemon.sh); the x86_64
 #               package's daemon writes the aarch64 package's bundle.json
 #   proof-*     scripts/tests/bundle_check.sh in clean containers (Debian stable, Ubuntu
-#               22.04, Arch on x86_64 only, and Debian stable with no Mesa at all); GitHub's
-#               runners have no /dev/dri, so these are the runs without a GPU
-#   host-*      the launch check, the video probe, the latency viewer and the desktop app's
-#               latency run on the runner itself, with every browser session's processes
-#               counted
+#               22.04, Arch on x86_64 only, and Debian stable with no Mesa at all), with
+#               the typing check in each; GitHub's runners have no /dev/dri, so these are
+#               the runs without a GPU
+#   host-*      the launch check, the video probe, the latency viewer, the desktop app's
+#               latency run and the typing check on the runner itself, with every browser
+#               session's processes counted
 #   reports     every job's reports in one artifact, and the counts
 # resume_run_id builds the engines on from an earlier run's objdirs, engine_run_id skips the
 # engine builds and packages that run's engines, nix_run_id takes that run's Nix store export.
@@ -211,6 +213,50 @@ jobs:
         env:
           GROUP: ${{ matrix.group }}
         run: bash scripts/linux-ci/round.sh tests "$GROUP" "$OUT"
+      - *report
+
+  # The phone app: dart format on lib and test, and the browser test. The Flutter is the
+  # one Kanto's Nix shell pins (nixpkgs' flutter), without the shell's Android SDK.
+  flutter:
+    needs: plan
+    if: inputs.tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REPORT: flutter
+    steps:
+      - *checkout
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.9
+          channel: stable
+          cache: true
+      - name: dart format, flutter test test/browser_test.dart
+        working-directory: frontends/native/mobile
+        run: |
+          report=/af/out/report
+          sudo mkdir -p "$report"
+          sudo chown -R "$(id -u):$(id -g)" /af
+          failed=0
+          run() {
+            local name=$1 code
+            shift
+            echo "::group::$name"
+            "$@" 2>&1 | tee -a "$report/flutter.log"
+            code=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            echo "STEP flutter-$name EXIT=$code" | tee -a "$report/steps.txt"
+            if (( code != 0 )); then failed=1; echo "::error::$name failed (exit $code)"; fi
+          }
+          run version flutter --version
+          run pub-get flutter pub get
+          run format dart format --set-exit-if-changed lib test
+          # What dart format changed, as a patch for the branch; the test runs the committed code.
+          git diff --stat -- lib test | tee "$report/dart-format.stat"
+          git diff -- lib test > "$report/dart-format.diff"
+          git checkout -- lib test
+          run browser-test flutter test test/browser_test.dart
+          exit "$failed"
       - *report
 
   engine-x86_64:
@@ -703,7 +749,7 @@ jobs:
     steps: *host-steps
 
   reports:
-    needs: [plan, nix, lock, tests, engine-x86_64, engine-x86_64-p2, engine-x86_64-p3, engine-aarch64,
+    needs: [plan, nix, lock, tests, flutter, engine-x86_64, engine-x86_64-p2, engine-x86_64-p3, engine-aarch64,
       engine-aarch64-p2, engine-aarch64-p3, programs-x86_64, programs-aarch64, desktop-x86_64,
       desktop-aarch64, daemon-x86_64, daemon-aarch64, package-x86_64, package-aarch64,
       proof-x86_64, proof-aarch64, host-x86_64, host-aarch64]
@@ -732,6 +778,7 @@ jobs:
           gather counts.txt reports/*/counts.txt
           gather glibc-floor.txt reports/*/glibc-floor-*.txt
           gather processes.txt reports/*/processes.txt
+          gather typing.txt reports/*/typing.txt
           gather steps.txt reports/*/steps.txt
       - name: Upload the reports
         uses: actions/upload-artifact@v4

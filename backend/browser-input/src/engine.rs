@@ -209,8 +209,9 @@ impl Engine {
                 self.panning = false;
                 encode_leave(self.next_seq())
             }
-            // Frames group a display's pointer events; the display's own keyboard keys.
-            Op::Frame | Op::Key { .. } | Op::Modifiers { .. } => return None,
+            // Frames group a display's pointer events; keys and text for the display's
+            // own keyboard. The engine's text comes as keys.
+            Op::Frame | Op::Key { .. } | Op::Modifiers { .. } | Op::Text { .. } => return None,
         })
     }
 }
@@ -321,6 +322,25 @@ mod tests {
         };
         engine.apply(&t.event("v", &key, now), None);
         assert_eq!(drain(&sent), [encode_key(true, 0, "KeyA", "a", 4).unwrap()]);
+    }
+
+    #[test]
+    fn text_goes_as_keys_without_a_code() {
+        let (mut engine, mut t, sent) = engine();
+        let now = Instant::now();
+        let text = BrowserInputEvent::Text { text: "ж".into() };
+        engine.apply(&t.event("v", &text, now), None);
+        assert_eq!(
+            drain(&sent),
+            [
+                encode_key(true, 0, "", "ж", 1).unwrap(),
+                encode_key(false, 0, "", "ж", 2).unwrap()
+            ]
+        );
+        assert_eq!(
+            encode_key(true, 0, "", "ж", 1).unwrap(),
+            [b'k', 1, 0, 1, 0, 0, 0, 0, 2, 0xd0, 0xb6]
+        );
     }
 
     #[test]

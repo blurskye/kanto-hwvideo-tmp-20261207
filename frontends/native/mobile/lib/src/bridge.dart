@@ -67,6 +67,10 @@ abstract class PhoneLive {
   /// The key name to press over HTTP for a key that types no text.
   String? keyName(int usage);
 
+  /// Text from the page keyboard. Returns what did not go on the live channel,
+  /// for the screen to type over HTTP; empty when all of it went.
+  String text(List<int> lease, String text);
+
   /// The decoder drawing the picture and its counts, for the log.
   api.PhoneLiveStats? stats();
 
@@ -181,6 +185,15 @@ final class RustPhoneLive implements PhoneLive {
 
   @override
   String? keyName(int usage) => api.phoneLiveKeyName(usage: usage);
+
+  @override
+  String text(List<int> lease, String text) => _disposed
+      ? text
+      : api.phoneLiveText(
+          live: live,
+          lease: Uint8List.fromList(lease),
+          text: text,
+        );
 
   @override
   api.PhoneLiveStats? stats() =>

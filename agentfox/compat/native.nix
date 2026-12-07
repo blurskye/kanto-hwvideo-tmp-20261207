@@ -258,9 +258,19 @@ let
   # At run time the computer's own libEGL/libGLESv2/libgbm (its GPU driver) load.
   glHeaders = pkgs.runCommand "compat-gl-headers-${arch.name}" { nativeBuildInputs = [ toolchain ]; } ''
     mkdir -p $out/usr/include $out/usr/lib/${t}/pkgconfig glvnd mesa
-    tar -xf ${pkgs.libglvnd.src} -C glvnd --strip-components=1 --wildcards '*/include/*'
+    # SOURCE FOLDER PATH PATTERN: PATH of SOURCE, an unpacked tree (fetchFromGitLab) or a
+    # tarball (PATTERN picks it), into FOLDER.
+    take() {
+      if [ -d "$1" ]; then
+        mkdir -p "$2/$(dirname "$3")"
+        cp -r --no-preserve=mode "$1/$3" "$2/$3"
+      else
+        tar -xf "$1" -C "$2" --strip-components=1 --wildcards "$4"
+      fi
+    }
+    take ${pkgs.libglvnd.src} glvnd include '*/include/*'
     cp -r glvnd/include/EGL glvnd/include/KHR glvnd/include/GLES2 glvnd/include/GLES3 $out/usr/include/
-    tar -xf ${pkgs.mesa.src} -C mesa --strip-components=1 --wildcards '*/src/gbm/main/gbm.h'
+    take ${pkgs.mesa.src} mesa src/gbm/main/gbm.h '*/src/gbm/main/gbm.h'
     install -m644 mesa/src/gbm/main/gbm.h $out/usr/include/gbm.h
     grep -oE '^gbm_[a-z0-9_]+\(' mesa/src/gbm/main/gbm.h | tr -d '(' | sort -u | sed 's/.*/void &(void) {}/' > gbm-stub.c
     test -s gbm-stub.c

@@ -9,7 +9,7 @@ use crate::{
     features::workspace::{PhoneWebAction, PhoneWebMenu, Scope},
     models::AppState,
     platform::browser_video::{self, LiveVideo},
-    primitives::controls::{Div, Input},
+    primitives::controls::{Div, Input, Textarea},
 };
 use dioxus::prelude::*;
 use kanto_client::browser_sessions::BrowserSessionConnection;
@@ -17,7 +17,11 @@ use kanto_contracts::browser::{
     BrowserCommand, BrowserControl, BrowserGrant, BrowserInputEvent, BrowserProfiles,
     BrowserSessionAction, BrowserTakeoverRequest, DEFAULT_PROFILE, MAX_URL,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 mod recent;
 pub(super) use recent::Store as RecentPages;
@@ -504,6 +508,73 @@ fn release_keys(handles: Handles, pressed: &Pressed) {
     }
 }
 
+/// Types committed text into the page: on the live channel, and what did not go there as
+/// a command.
+fn type_live(handles: Handles, text: &str) {
+    let rest = kanto_live::input::send_text(text, |event| viewer::send_live(handles, event));
+    if !rest.is_empty() {
+        act(
+            handles,
+            BrowserCommand::Type {
+                text: rest.to_owned(),
+            },
+        );
+    }
+}
+
+/// Sends what the page's text input took (an input method's or a dead key's text, or a
+/// paste) and empties it, so a later event never sends it again.
+fn commit_typed(handles: Handles, field: Option<Rc<MountedData>>, live: bool) {
+    let text = take_typed(field);
+    if text.is_empty() {
+        return;
+    }
+    if live {
+        type_live(handles, &text);
+    } else {
+        act(handles, BrowserCommand::Type { text });
+    }
+}
+
+/// What the page's text input holds; it is emptied.
+fn take_typed(field: Option<Rc<MountedData>>) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let input = field
+            .as_ref()
+            .and_then(|field| field.downcast::<web_sys::Element>())
+            .and_then(|element| element.dyn_ref::<web_sys::HtmlTextAreaElement>());
+        if let Some(input) = input {
+            let text = input.value();
+            input.set_value("");
+            return text;
+        }
+    }
+    let _ = field;
+    String::new()
+}
+
+/// Whether focus moves within the page's view, between the surface and its text input.
+fn focus_stays(event: &FocusEvent, surface: Option<Rc<MountedData>>) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let other = event
+            .downcast::<web_sys::FocusEvent>()
+            .and_then(web_sys::FocusEvent::related_target)
+            .and_then(|target| target.dyn_into::<web_sys::Node>().ok());
+        let surface = surface
+            .as_ref()
+            .and_then(|surface| surface.downcast::<web_sys::Element>());
+        if let (Some(other), Some(surface)) = (other, surface) {
+            return surface.contains(Some(&other));
+        }
+    }
+    let _ = (event, surface);
+    false
+}
+
 /// Switching profile stops the current viewer first, so its lease and audio end here.
 fn select_profile(mut handles: Handles, next: String) {
     if !kanto_contracts::browser::valid_profile(&next) || handles.state.peek().profile == next {
@@ -795,6 +866,9 @@ pub(crate) fn BrowserPane(
     let snapshots = use_signal(std::collections::HashMap::new);
     let pressed: Pressed = use_hook(Pressed::default);
     let pressed_pointer: PressedPointer = use_hook(PressedPointer::default);
+    // The page's text input in the surface, and whether an input method composes in it.
+    let mut typed_mount = use_signal(|| None::<Rc<MountedData>>);
+    let composing: Rc<Cell<bool>> = use_hook(Rc::default);
     let run = use_signal(|| None::<viewer::Run>);
     let retry = use_signal(|| 0_u64);
     let visible = use_signal(|| active);
@@ -1911,10 +1985,20 @@ pub(crate) fn BrowserPane(
                         if desktop && (crate::features::workspace::opens_new_tab(&event)
                             || crate::components::shared::command_picker::app_key(&event)) { return; }
                         if live_video {
-                            if let Some((code, key)) = input::live_key(&event.key(), &event.code(), event.modifiers()) {
-                                event.prevent_default(); event.stop_propagation();
-                                pressed.borrow_mut().insert(code.clone(), key.clone());
-                                viewer::send_live(handles, BrowserInputEvent::Key { code, key, down: true });
+                            let mac = crate::platform::input::shortcut_platform()
+                                == kanto_frontend_shared::commands::shortcuts::ShortcutPlatform::MacOs;
+                            match input::live_key(&event.key(), &event.code(), event.modifiers(), mac) {
+                                Some(BrowserInputEvent::Key { code, key, down }) => {
+                                    event.prevent_default(); event.stop_propagation();
+                                    pressed.borrow_mut().insert(code.clone(), key.clone());
+                                    viewer::send_live(handles, BrowserInputEvent::Key { code, key, down });
+                                }
+                                // A character the display's US keyboard has no key for.
+                                Some(BrowserInputEvent::Text { text }) => {
+                                    event.prevent_default(); event.stop_propagation();
+                                    type_live(handles, &text);
+                                }
+                                _ => {}
                             }
                         } else if let Some(command) = input::key_command(event.key(), event.modifiers()) {
                             event.prevent_default(); event.stop_propagation();
@@ -1933,18 +2017,21 @@ pub(crate) fn BrowserPane(
                     }
                 },
                 // The page shows a caret only while its view has the keyboard, as in a browser.
-                onfocus: move |_| { if keyboard && can_act { act(handles, BrowserCommand::Focus { focused: true }); } },
-                onblur: {
-                    let pressed = pressed.clone();
-                    move |_| {
-                        release_keys(handles, &pressed);
-                        if keyboard && can_act { act(handles, BrowserCommand::Focus { focused: false }); }
+                // The keys go on to the page's text input inside, so input methods work there;
+                // moving between the two is no focus change for the page.
+                onfocus: move |event: FocusEvent| {
+                    if !keyboard || !can_act || focus_stays(&event, surface_mount.peek().clone()) { return; }
+                    act(handles, BrowserCommand::Focus { focused: true });
+                    if let Some(field) = typed_mount.peek().clone() {
+                        spawn(async move { let _ = field.set_focus(true).await; });
                     }
                 },
-                oncompositionend: move |event: CompositionEvent| {
-                    if keyboard && can_act {
-                        let text = event.data().data();
-                        if !text.is_empty() { act(handles, BrowserCommand::Type { text }); }
+                onblur: {
+                    let pressed = pressed.clone();
+                    move |event: FocusEvent| {
+                        if focus_stays(&event, surface_mount.peek().clone()) { return; }
+                        release_keys(handles, &pressed);
+                        if keyboard && can_act { act(handles, BrowserCommand::Focus { focused: false }); }
                     }
                 },
                 onclick: move |event: MouseEvent| {
@@ -1953,7 +2040,8 @@ pub(crate) fn BrowserPane(
                     };
                     let lease = handles.state.peek().input_lease();
                     if live_video {
-                        spawn(async move { let _ = surface.set_focus(true).await; });
+                        let field = typed_mount.peek().clone().filter(|_| keyboard && can_act).unwrap_or(surface);
+                        spawn(async move { let _ = field.set_focus(true).await; });
                         return;
                     }
                     let Some((page, size)) = still_click.filter(|_| !phone_blank) else {
@@ -1971,7 +2059,11 @@ pub(crate) fn BrowserPane(
                             surface,
                         },
                     );
-                    let focus = if desktop { surface_mount.peek().clone() } else { composer_mount.peek().clone() };
+                    let focus = if desktop {
+                        typed_mount.peek().clone().filter(|_| keyboard && can_act).or_else(|| surface_mount.peek().clone())
+                    } else {
+                        composer_mount.peek().clone()
+                    };
                     if let Some(element) = focus {
                         spawn(async move {
                             let _ = element.set_focus(true).await;
@@ -1992,6 +2084,42 @@ pub(crate) fn BrowserPane(
                         }
                     }
                 },
+                if keyboard && can_act {
+                    // The page's text input: input methods, dead keys and paste type here,
+                    // and what they commit goes to the page. Keys the page takes as keys
+                    // never reach it.
+                    Textarea { class: "kanto-browser-keys", aria_label: "Type into the page", tabindex: "-1",
+                        rows: "1", spellcheck: "false", autocomplete: "off",
+                        onmounted: move |event: MountedEvent| typed_mount.set(Some(event.data())),
+                        oncompositionstart: {
+                            let composing = composing.clone();
+                            move |_| composing.set(true)
+                        },
+                        oncompositionend: {
+                            let composing = composing.clone();
+                            move |_| {
+                                composing.set(false);
+                                commit_typed(handles, typed_mount.peek().clone(), live_video);
+                            }
+                        },
+                        oninput: {
+                            let composing = composing.clone();
+                            move |_| {
+                                if !composing.get() {
+                                    commit_typed(handles, typed_mount.peek().clone(), live_video);
+                                }
+                            }
+                        },
+                        onblur: {
+                            let pressed = pressed.clone();
+                            move |event: FocusEvent| {
+                                if focus_stays(&event, surface_mount.peek().clone()) { return; }
+                                release_keys(handles, &pressed);
+                                act(handles, BrowserCommand::Focus { focused: false });
+                            }
+                        },
+                    }
+                }
                 if browser_video::supported() && running {
                     canvas {
                         class: if canvas_current && !blank_page && !phone_blank { "kanto-browser-video" } else { "kanto-browser-video kanto-browser-video-waiting" },

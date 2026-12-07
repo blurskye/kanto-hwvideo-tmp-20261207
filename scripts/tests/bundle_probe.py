@@ -2,8 +2,9 @@
 """One bundle_check.sh run, inside a clean container: what a daemon package loads.
 
 Starts the package's daemon and its browser the way a person's machine does, with
-browser_launch_check.py (open, stream, input, sound) and browser_latency_check.py
---phone-bridge (the live picture decoded by the phone's pipeline), and meanwhile reads
+browser_launch_check.py (open, stream, input, sound), browser_latency_check.py
+--phone-bridge (the live picture decoded by the phone's pipeline) and its typing check
+("é ñ ж 日本 ü" through the tool's viewer and through the phone bridge's), and meanwhile reads
 /proc/PID/maps of every process run from the package. Before that, ldd lists what each
 ELF file of the package resolves to here. Every library is sorted:
 
@@ -197,8 +198,8 @@ class Maps(threading.Thread):
                     self.loaded.setdefault(path, set()).add(program)
 
 
-def harness(name, arguments, output, maps, limit):
-    folder = output / name
+def harness(name, arguments, output, maps, limit, folder=None):
+    folder = output / (folder or name)
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "harness.log").open("w") as log:
         try:
@@ -210,6 +211,16 @@ def harness(name, arguments, output, maps, limit):
             code = "timeout"
     maps.read()
     return code
+
+
+def typing_line(folder):
+    """The typing check's line in the tool's report.txt, or None."""
+    try:
+        text = (folder / "report.txt").read_text(errors="replace")
+    except OSError:
+        return None
+    return next((line for line in text.splitlines() if re.match(r"(pass|FAIL) typing ", line)),
+                None)
 
 
 def software_gl(package, browser, browser_env, output):
@@ -307,6 +318,14 @@ def probe(package, args, output, report, failures, session):
         str(package), str(args.tool), "--label", args.label, "--phone-bridge", "--no-sites",
         "--tool-library-path", libraries,
     ], output, maps, 45 * 60)
+    # The typing check alone, with the tool's viewer and with the phone bridge's pipeline.
+    report["typing"] = {}
+    for folder, client in (("typing-viewer", []), ("typing-phone", ["--phone-bridge"])):
+        code = harness("browser_latency_check", [
+            str(package), str(args.tool), "--label", args.label, "--typing-only", *client,
+            "--tool-library-path", libraries,
+        ], output, maps, 20 * 60, folder=folder)
+        report["typing"][folder] = {"exit": code, "line": typing_line(output / folder)}
     maps.stopped.set()
     report["loaded"] = [{"library": None, "path": path, "programs": sorted(programs)}
                         for path, programs in sorted(maps.loaded.items())]
@@ -316,6 +335,9 @@ def probe(package, args, output, report, failures, session):
     # 1 is a latency budget missed, which a container may well miss; 2 is no measurement.
     if report["latency"] not in (0, 1):
         failures.append(f"browser_latency_check: {report['latency']}")
+    for folder, typed in report["typing"].items():
+        if typed["exit"] != 0:
+            failures.append(f"{folder}: {typed['line'] or typed['exit']}")
     if not report["loaded"]:
         failures.append("no process ran from the package")
     fallback_loaded = sorted({str(Path(entry["path"]).resolve().relative_to(package))
@@ -336,6 +358,8 @@ def probe(package, args, output, report, failures, session):
     (output / "report.json").write_text(json.dumps(report, indent=1))
     lines = [f"{args.label}: {'GPU' if report['gpu'] else 'no GPU'}",
              f"launch check: {report['launch']}, latency check: {report['latency']}"]
+    lines += [f"{folder}: {typed['line'] or 'no typing line (exit ' + str(typed['exit']) + ')'}"
+              for folder, typed in report["typing"].items()]
     counts = {}
     for entry in report["loaded"]:
         counts[entry["class"]] = counts.get(entry["class"], 0) + 1

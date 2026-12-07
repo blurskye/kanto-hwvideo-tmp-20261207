@@ -5,7 +5,7 @@
 //!
 //! Usage: kanto-browser-latency --out DIR [--trace FILE] [--sync-video PATH]
 //!        [--loop-video PATH] [--profile NAME] [--label TEXT] [--no-sites]
-//!        [--client app|web|phone-bridge|viewer] [--cpu NAME=PID ...]
+//!        [--client app|web|phone-bridge|viewer] [--cpu NAME=PID ...] [--only typing]
 //!        [--app-display DIR --app-trace FILE --injector PATH [--app-area X,Y,W,H,WW,WH]]
 //! The daemon is the local one (KANTO_DATA_DIR, KANTO_DAEMON_PORT). --trace names the file
 //! the daemon was started with in KANTO_BROWSER_INPUT_TRACE, for the per-stage breakdown.
@@ -20,6 +20,8 @@
 //! or this tool's own viewer, which is the phone's live pipeline run here (phone-bridge).
 //! --cpu names the process trees ("daemon", "app", "web") whose CPU use each load reports;
 //! this tool's own is always watched. --loop-video is the video the long page plays.
+//! --only typing runs just the typing check: "é ñ ж 日本 ü" into the fixture's field
+//! through live input and through the agent's type action.
 //!
 //! `kanto-browser-latency launch --out DIR --daemon-pid PID ...` instead opens and closes
 //! the browser many ways and checks each launch worked and nothing was left (launch.rs).
@@ -56,6 +58,7 @@ struct Args {
     app_area: Option<[i64; 6]>,
     client: Option<String>,
     cpu: Vec<cpu::Root>,
+    typing_only: bool,
 }
 
 fn args() -> Result<Args> {
@@ -73,6 +76,7 @@ fn args() -> Result<Args> {
         app_area: None,
         client: None,
         cpu: Vec::new(),
+        typing_only: false,
     };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
@@ -93,6 +97,13 @@ fn args() -> Result<Args> {
             "--profile" => args.profile = value()?,
             "--label" => args.label = value()?,
             "--no-sites" => args.sites = false,
+            "--only" => {
+                let part = value()?;
+                if part != "typing" {
+                    bail!("--only {part}: only typing runs alone");
+                }
+                args.typing_only = true;
+            }
             "--app-display" => args.app_display = Some(value()?.into()),
             "--app-trace" => args.app_trace = Some(value()?.into()),
             "--injector" => args.injector = Some(value()?.into()),
@@ -216,6 +227,7 @@ async fn run() -> Result<bool> {
                 pid: std::process::id(),
             }])
             .collect(),
+        typing_only: args.typing_only,
         app,
     };
     let mut suite = checks::Suite::new(&viewer, &fixture, &options, args.label.clone());

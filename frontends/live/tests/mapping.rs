@@ -1,9 +1,10 @@
 //! Pins every input rule the viewers share: what each gesture sends to the live page.
 
-use kanto_contracts::browser::{BrowserInputEvent, MAX_KEY, MAX_SCROLL};
+use kanto_contracts::browser::{BrowserInputEvent, MAX_INPUT_TEXT, MAX_KEY, MAX_SCROLL};
 use kanto_live::input::{
-    button, desktop_key, desktop_key_code, desktop_scroll, hid_code, key, moved, named_key, pan,
-    picture_point, us_key, wheel, DesktopScroll, Fit, System, WheelDelta,
+    button, desktop_key, desktop_key_code, desktop_scroll, desktop_text, hid_code, key, moved,
+    named_key, pan, picture_point, send_text, text_events, typed_key, us_key, us_types, wheel,
+    DesktopScroll, Fit, Held, System, WheelDelta,
 };
 
 const LIMIT: f64 = MAX_SCROLL as f64;
@@ -411,4 +412,153 @@ fn points_map_into_the_picture_drawn_at_the_top_left() {
         picture_point((1.0, 1.0), element, (0.0, 800.0), fit, false),
         None
     );
+}
+
+fn text(text: &str) -> Option<BrowserInputEvent> {
+    Some(BrowserInputEvent::Text { text: text.into() })
+}
+
+fn pressed(code: &str, key: &str) -> Option<BrowserInputEvent> {
+    Some(BrowserInputEvent::Key {
+        code: code.into(),
+        key: key.into(),
+        down: true,
+    })
+}
+
+/// A character another layout types goes as text: the display's US keyboard would type
+/// something else from that key. What the US keyboard types, named keys and shortcuts
+/// stay keys.
+#[test]
+fn characters_the_us_key_does_not_type_go_as_text() {
+    let plain = Held::default();
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    // French é on the 2 key, Spanish ñ and Russian ж on the ; key, German ü on the [ key.
+    assert_eq!(typed_key("Digit2", "é", true, plain), text("é"));
+    assert_eq!(typed_key("Semicolon", "ñ", true, plain), text("ñ"));
+    assert_eq!(typed_key("Semicolon", "ж", true, plain), text("ж"));
+    assert_eq!(typed_key("BracketLeft", "ü", true, plain), text("ü"));
+    // German z sits on the US Y key; French 1 takes Shift on the 1 key.
+    assert_eq!(typed_key("KeyY", "z", true, plain), text("z"));
+    assert_eq!(typed_key("Digit1", "1", true, shift), text("1"));
+    // A German keypad's decimal comma, and a key with no code.
+    assert_eq!(typed_key("NumpadDecimal", ",", true, plain), text(","));
+    assert_eq!(typed_key("Unidentified", "é", true, plain), text("é"));
+    // What the US keyboard types there stays a key, Caps Lock's capitals too.
+    assert_eq!(typed_key("KeyA", "a", true, plain), pressed("KeyA", "a"));
+    assert_eq!(typed_key("KeyA", "A", true, shift), pressed("KeyA", "A"));
+    assert_eq!(typed_key("KeyA", "A", true, plain), pressed("KeyA", "A"));
+    assert_eq!(
+        typed_key("Digit1", "!", true, shift),
+        pressed("Digit1", "!")
+    );
+    assert_eq!(typed_key("Space", " ", true, shift), pressed("Space", " "));
+    assert_eq!(
+        typed_key("Semicolon", ";", true, plain),
+        pressed("Semicolon", ";")
+    );
+    assert_eq!(
+        typed_key("Numpad1", "1", true, plain),
+        pressed("Numpad1", "1")
+    );
+    assert_eq!(
+        typed_key("Numpad1", "End", true, plain),
+        pressed("Numpad1", "End")
+    );
+    assert_eq!(
+        typed_key("Enter", "Enter", true, plain),
+        pressed("Enter", "Enter")
+    );
+    // A shortcut is the key, whatever the layout types: Ctrl+C on a Russian keyboard.
+    let control = Held {
+        control: true,
+        ..Held::default()
+    };
+    assert_eq!(typed_key("KeyC", "с", true, control), pressed("KeyC", "с"));
+    // AltGr (Ctrl and Alt on Windows) and Option on macOS choose a character.
+    let altgr = Held {
+        control: true,
+        alt: true,
+        altgr: true,
+        ..Held::default()
+    };
+    assert_eq!(typed_key("KeyE", "€", true, altgr), text("€"));
+    let option = Held {
+        alt: true,
+        altgr: true,
+        ..Held::default()
+    };
+    assert_eq!(typed_key("KeyQ", "@", true, option), text("@"));
+    // Text goes on key down only; the release of its key sends nothing.
+    assert_eq!(typed_key("Digit2", "é", false, plain), None);
+    assert_eq!(
+        typed_key("KeyA", "a", false, plain),
+        Some(BrowserInputEvent::Key {
+            code: "KeyA".into(),
+            key: "a".into(),
+            down: false
+        })
+    );
+    // Input methods and dead keys compose; paste goes as text over HTTP.
+    assert_eq!(typed_key("KeyA", "Process", true, plain), None);
+    assert_eq!(typed_key("BracketLeft", "Dead", true, plain), None);
+    assert_eq!(typed_key("KeyV", "v", true, control), None);
+    assert!(us_types("Digit2", "@", true));
+    assert!(!us_types("Digit2", "@", false));
+    assert!(!us_types("KeyA", "ab", false));
+}
+
+#[test]
+fn committed_text_goes_in_events_that_fit_the_channel() {
+    assert_eq!(text_events("日本"), text("日本").map(|event| vec![event]));
+    assert_eq!(text_events(""), None);
+    assert_eq!(text_events("a\nb"), None);
+    // Long text splits between characters, each part within the bound.
+    let long = "日".repeat(MAX_INPUT_TEXT);
+    let events = text_events(&long).unwrap();
+    let parts: Vec<String> = events
+        .iter()
+        .map(|event| match event {
+            BrowserInputEvent::Text { text } => text.clone(),
+            other => panic!("not text: {other:?}"),
+        })
+        .collect();
+    assert!(parts.len() > 1);
+    assert!(events.iter().all(|event| event.validate().is_ok()));
+    assert_eq!(parts.concat(), long);
+    let mut sent = Vec::new();
+    let rest = send_text("é ñ ж 日本 ü", |event| {
+        sent.push(event);
+        true
+    });
+    assert_eq!(rest, "");
+    assert_eq!(sent, [text("é ñ ж 日本 ü").unwrap()]);
+    // What did not go comes back for the caller to type another way: all of a text with a
+    // key in it, or the rest from the first event the channel refused.
+    assert_eq!(send_text("a\tb", |_| panic!("sent")), "a\tb");
+    let mut first = true;
+    let rest = send_text(&long, |_| std::mem::replace(&mut first, false));
+    assert_eq!(rest, &long[parts[0].len()..]);
+    assert_eq!(send_text("é", |_| false), "é");
+}
+
+#[test]
+fn desktop_characters_go_to_the_text_input_unless_a_shortcut_is_held() {
+    for system in [System::Linux, System::Windows, System::MacOs] {
+        assert!(desktop_text(Some("é"), false, false, false, system));
+        assert!(!desktop_text(Some("c"), true, false, false, system));
+        assert!(!desktop_text(Some("v"), false, false, true, system));
+        assert!(!desktop_text(None, false, false, false, system));
+        assert!(!desktop_text(Some(""), false, false, false, system));
+        assert!(!desktop_text(Some("\r"), false, false, false, system));
+    }
+    // Windows reports AltGr as Ctrl and Alt.
+    assert!(desktop_text(Some("€"), true, true, false, System::Windows));
+    assert!(!desktop_text(Some("t"), true, true, false, System::Linux));
+    // Option chooses a character on macOS; elsewhere Alt is a shortcut.
+    assert!(desktop_text(Some("œ"), false, true, false, System::MacOs));
+    assert!(!desktop_text(Some("q"), false, true, false, System::Linux));
 }

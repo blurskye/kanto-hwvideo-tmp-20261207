@@ -5860,6 +5860,58 @@ fn wire__crate__api__phone_live_key_name_impl(
         },
     )
 }
+fn wire__crate__api__phone_live_text_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "phone_live_text",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_live = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<PhoneLive>,
+            >>::sse_decode(&mut deserializer);
+            let api_lease = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_text = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_live_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_live, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_live_guard = Some(api_live.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_live_guard = api_live_guard.unwrap();
+                let output_ok = Result::<_, ()>::Ok(crate::api::phone_live_text(
+                    &*api_live_guard,
+                    api_lease,
+                    api_text,
+                ))?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__phone_live_pan_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -19698,6 +19750,7 @@ fn pde_ffi_dispatcher_sync_impl(
         154 => wire__crate__api__phone_live_tap_impl(ptr, rust_vec_len, data_len),
         155 => wire__crate__api__phone_live_texture_impl(ptr, rust_vec_len, data_len),
         156 => wire__crate__api__phone_live_visible_impl(ptr, rust_vec_len, data_len),
+        295 => wire__crate__api__phone_live_text_impl(ptr, rust_vec_len, data_len),
         246 => wire__crate__api__schedule_time_zones_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
