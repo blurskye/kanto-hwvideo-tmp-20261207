@@ -39,13 +39,14 @@ let
     # ${t} ${program}: clang against the compat sysroot (glibc 2.31). See toolchain.nix.
     set -u
     sysroot=''${COMPAT_SYSROOT:?set COMPAT_SYSROOT to a compat sysroot}
-    link=1 shared=0 output= previous= runs_here=0 use_ld=0
+    link=1 shared=0 static=0 output= previous= runs_here=0 use_ld=0
     kept=()
     for arg in "$@"; do
       [[ $previous == -o ]] && output=$arg
       case $arg in
         -c | -S | -E | -M | -MM | -fsyntax-only) link=0 ;;
         -shared) shared=1 ;;
+        -static | -static-pie | -r) static=1 ;;
         -fuse-ld=*) use_ld=1 ;;
         -o?*) output=''${arg#-o} ;;
       esac
@@ -79,8 +80,15 @@ let
         args+=(--ld-path=${llvm.lld}/bin/ld.lld)
       fi
       ${runnable}
-      if ((!runs_here)) && [[ -n ''${COMPAT_RPATH:-} ]]; then
-        args+=("-Wl,-rpath,$COMPAT_RPATH")
+      if ((!runs_here)); then
+        # nixpkgs' clang leaves the program interpreter to its cc-wrapper (purity.patch),
+        # so programs name the standard one here; a caller's own comes later and wins.
+        if ((!shared && !static)); then
+          args+=("-Wl,--dynamic-linker=${arch.loader}")
+        fi
+        if [[ -n ''${COMPAT_RPATH:-} ]]; then
+          args+=("-Wl,-rpath,$COMPAT_RPATH")
+        fi
       fi
     fi
     exec ${clang}/bin/${program} "''${args[@]}" "''${kept[@]}" "''${last[@]}"
