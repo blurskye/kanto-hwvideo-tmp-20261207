@@ -64,6 +64,8 @@ let
     "bin/c++" = firefox.env.HOST_CXX;
     "bin/${wasm.targetPrefix}cc" = "${wasm}/bin/${wasm.targetPrefix}cc";
     "bin/${wasm.targetPrefix}c++" = "${wasm}/bin/${wasm.targetPrefix}c++";
+    # Its linker: clang finds wasm-ld on PATH, and the wrapper brings none.
+    "bin/wasm-ld" = "${c.toolchain.llvm.lld}/bin/wasm-ld";
     sysroot = "${c.debianSysroot}";
     libclang = flag "--with-libclang-path=";
     wasi-sysroot = flag "--with-wasi-sysroot=";

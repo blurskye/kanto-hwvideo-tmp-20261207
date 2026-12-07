@@ -4,9 +4,9 @@
 # (Debian bullseye plus kanto-ffmpeg, libva, libdrm, wayland, xkbcommon and the
 # Vulkan loader). `cargo build --target <triple>` then links against glibc 2.31, with
 # RUNPATH $ORIGIN/lib unless COMPAT_RPATH says otherwise. x86_64 build scripts link
-# the same way and run on the builder through the sysroot's ld.so (toolchain.nix,
-# COMPAT_RUNNABLE), and so does ffmpeg-sys-next's out/check, a program its build script
-# compiles with the host's compiler and runs; proc-macros load into rustc, whose glibc is newer.
+# the same way and run on the builder on nixpkgs' glibc (toolchain.nix, COMPAT_RUNNABLE),
+# and so does ffmpeg-sys-next's out/check, a program its build script compiles with the
+# host's compiler and runs; proc-macros load into rustc, whose glibc is newer.
 { pkgs, compat }:
 let
   inherit (pkgs) lib;

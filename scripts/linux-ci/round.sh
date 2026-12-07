@@ -102,19 +102,6 @@ step() {
   printf '|%s|%s%s|%s|\n' "$name" "$code" "$note" "$(((SECONDS - start) / 60))" >> "$table"
 }
 ok() { grep -qx "STEP $1 EXIT=0" "$steps" 2> /dev/null; }
-# ffmpeg-sys-next's build script runs a program it compiles (out/check) and, when that fails,
-# shows only that it did. After a failed build: each such program's loader, RUNPATH and exit status.
-ffmpeg_check() {
-  local check
-  for check in target/*/release/build/ffmpeg-sys-next-*/out/check; do
-    [[ -f $check ]] || continue
-    echo "$check:"
-    readelf -lW "$check" | grep -i 'interpreter'
-    readelf -dW "$check" | grep -E 'NEEDED|RUNPATH|RPATH'
-    nix develop "$shells/linux-compat" -c "$check" > /dev/null
-    echo "exit status in the compat shell: $?"
-  done 2>&1 | tee -a "$log"
-}
 skip() {
   printf 'STEP %s SKIPPED (%s)\n' "$1" "$2" | tee -a "$log" "$steps"
   printf '|%s|skipped: %s||\n' "$1" "$2" >> "$table"
@@ -226,7 +213,6 @@ case $job in
     step input 60m compat cargo build --locked --release --target "$triple" -p kanto-browser-input
     step hwprobe 60m compat cargo build --locked --release --target "$triple" -p kanto-video \
       --features vaapi,encode --example hwprobe
-    ok hwprobe || ffmpeg_check
     bins=$out/bins-$arch
     mkdir -p "$bins"
     for file in agentfox kanto-browser-latency kanto-browser-input examples/hwprobe; do
@@ -240,7 +226,6 @@ case $job in
     step desktop-runtime 90m nix build --out-link "$out/desktop-runtime-$arch" ".#desktop-runtime-$arch"
     # GPUI turns on the system libwayland, so the app builds on its own.
     step desktop 330m compat cargo build --locked --release --target "$triple" -p kanto-desktop-native
-    ok desktop || ffmpeg_check
     if [[ -f $rel/kanto-desktop-native ]] && ok desktop-runtime; then
       step app 20m compat bash scripts/package-app.sh "$rel/kanto-desktop-native" \
         "$out/desktop-runtime-$arch" "$out/app-$arch"

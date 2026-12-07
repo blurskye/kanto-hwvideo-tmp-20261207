@@ -5,9 +5,11 @@
 #   COMPAT_SYSROOT   the sysroot (required; the compat shells and native.nix set it)
 #   COMPAT_RPATH     RUNPATH for every program and library linked, e.g. '$ORIGIN'
 #   COMPAT_RUNNABLE  colon-separated globs of output names linked to run on this
-#                    builder instead (cargo build scripts, protoc): they get the
-#                    sysroot's ld.so and libraries, so they run without
-#                    /lib64/ld-linux-x86-64.so.2 (NixOS, the Nix sandbox). x86_64 only.
+#                    builder instead (cargo build scripts, protoc): they run on
+#                    nixpkgs' glibc (its ld.so and libc first, then the sysroot's
+#                    other libraries), so they need no /lib64/ld-linux-x86-64.so.2
+#                    (NixOS, the Nix sandbox) and can load nixpkgs' libraries, such
+#                    as the libclang bindgen opens, which glibc 2.31 cannot. x86_64 only.
 #
 # -ffile-prefix-map turns sysroot and compiler header paths in __FILE__ (libstdc++
 # and glibc asserts) into /usr/... so no output names /nix/store.
@@ -25,7 +27,7 @@ let
       for pattern in "''${patterns[@]}"; do
         # shellcheck disable=SC2053 # the pattern is a glob on purpose
         if [[ -n $pattern && ''${output##*/} == $pattern ]]; then
-          args+=("-Wl,--dynamic-linker=$sysroot${arch.loader}" "-Wl,-rpath,$sysroot/lib/${t}:$sysroot/usr/lib/${t}")
+          args+=("-Wl,--dynamic-linker=${pkgs.glibc}/lib/${baseNameOf arch.loader}" "-Wl,-rpath,${pkgs.glibc}/lib:$sysroot/lib/${t}:$sysroot/usr/lib/${t}")
           runs_here=1
           break
         fi
