@@ -42,6 +42,10 @@ agentfox=$work/agentfox
 log=$work/engine-$arch.log
 # builder-engine.sh keeps its source, objdir and mozbuild state under CARGO_TARGET_DIR.
 export CARGO_TARGET_DIR=$work/target
+# Firefox's configure looks for rustc and cargo in $CARGO_HOME/bin before PATH. On GitHub's
+# runners ~/.cargo/bin is rustup's stable, which configure took instead of the engine shell's
+# toolchain (and could not map the host triplet); an empty CARGO_HOME leaves the shell's.
+export CARGO_HOME=$work/cargo
 
 case $action in
   run)

@@ -84,17 +84,6 @@ impl EngineProcess {
         }
     }
 
-    pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        #[cfg(unix)]
-        {
-            self.child.try_wait()
-        }
-        #[cfg(windows)]
-        {
-            self.engine.try_wait()
-        }
-    }
-
     pub(super) async fn wait(&mut self) -> io::Result<ExitStatus> {
         #[cfg(unix)]
         {

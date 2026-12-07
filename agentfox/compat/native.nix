@@ -25,6 +25,15 @@ let
       name = "compat-sysroot-${name}-${arch.name}";
       # The first path wins where two hold the same file: ours over Debian's.
       paths = parts;
+      # pkgconf follows a .pc symlink and counts a package whose real file is
+      # outside the sysroot as not in it, which made its ${pc_sysrootdir} paths
+      # come out with the sysroot twice (wlroots: wayland-protocols' pkgdatadir).
+      # Copies keep every .pc file inside the layer that holds it.
+      postBuild = ''
+        find $out/usr -path '*/pkgconfig/*.pc' -type l | while read -r pc; do
+          cp --remove-destination "$(readlink -f "$pc")" "$pc"
+        done
+      '';
     };
   # Programs these builds run on the builder itself, found by pkg-config there.
   nativePkgConfigPath = lib.concatMapStringsSep ":" (p: "${lib.getDev p}/lib/pkgconfig:${lib.getDev p}/share/pkgconfig") [
@@ -182,6 +191,12 @@ let
     ];
     postPatch = ''
       substituteInPlace scripts/map-to-def --replace-fail '#!/usr/bin/env python' '#!${pkgs.python3}/bin/python3'
+      # The xkeyboard-config paths pkg-config gives are the sysroot's (/nix/store),
+      # so the library would name this builder; the system paths are set below.
+      substituteInPlace meson.build \
+        --replace-fail "dependency(f'xkeyboard-config@v@', required: false)" "dependency('kanto-none', required: false)" \
+        --replace-fail "dependency(f'xkeyboard-config-@v@', required: false)" "dependency('kanto-none', required: false)" \
+        --replace-fail "dependency('xkeyboard-config', required: false)" "dependency('kanto-none', required: false)"
     '';
     licenseFiles = [ "LICENSE" ];
     mesonOptions = [
@@ -401,7 +416,9 @@ let
       pkgs.ninja
       pkgs.python3
     ];
-    COMPAT_RUNNABLE = "cmTC_*";
+    # asm_offset runs during the build and writes gen_defines.asm (x86_64 builds
+    # as for this builder; the aarch64 cross build parses the assembly instead).
+    COMPAT_RUNNABLE = "cmTC_*:asm_offset";
     licenseFiles = [ "LICENSE.txt" ];
     configurePhase = ''
       runHook preConfigure

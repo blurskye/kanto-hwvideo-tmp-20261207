@@ -234,6 +234,8 @@ jobs:
       - name: dart format, flutter test test/browser_test.dart
         working-directory: frontends/native/mobile
         run: |
+          # Every step runs; the job fails at the end when one did.
+          set +e
           report=/af/out/report
           sudo mkdir -p "$report"
           sudo chown -R "$(id -u):$(id -g)" /af

@@ -362,7 +362,7 @@ pub fn filter_list(url: &str) -> Option<BrowserFilterList> {
     let parsed = url::Url::parse(&normalized).ok()?;
     let file = parsed
         .path_segments()
-        .and_then(|segments| segments.filter(|segment| !segment.is_empty()).next_back())
+        .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
         .map(|file| {
             let lower = file.to_ascii_lowercase();
             match [".txt", ".list"].iter().find(|ext| lower.ends_with(**ext)) {

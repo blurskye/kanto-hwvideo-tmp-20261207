@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 async fn fixture(root: &Path, owner: &str, id: &str, account: &str) -> BrowserSessionRegistry {
     let profile_root = root.join("profiles");

@@ -10,14 +10,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-#[cfg(unix)]
+#[cfg(all(test, target_os = "linux"))]
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-#[cfg(unix)]
+#[cfg(all(test, target_os = "linux"))]
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
@@ -990,7 +990,8 @@ pub struct BidiConnection {
 }
 
 impl BidiConnection {
-    #[cfg(unix)]
+    /// A connection over a socket pair; only the scripted test sessions use it.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn new(read: StdUnixStream, write: StdUnixStream) -> Result<Self, String> {
         let open = |stream: StdUnixStream| {
             stream.set_nonblocking(true)?;

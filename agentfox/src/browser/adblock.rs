@@ -813,6 +813,7 @@ impl BrowserSession {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn test_frame() -> Vec<u8> {
         compile_frame(

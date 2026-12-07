@@ -86,7 +86,6 @@ fn child_client() {
     )
     .unwrap();
 }
-use std::path::Path;
 struct ClientProcess(Child);
 impl std::ops::Deref for ClientProcess {
     type Target = Child;
