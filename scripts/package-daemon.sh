@@ -17,6 +17,7 @@
 #                      can (an aarch64 package made on x86_64)
 # ORT_LIB_PATH is the folder with the ONNX Runtime (libonnxruntime.so.1) the daemon was
 # built against; its LICENSE and ThirdPartyNotices.txt are taken from the folder above it.
+# CARGO_BUILD_TARGET, when set, is the target the daemon is built for (the host otherwise).
 set -euo pipefail
 export LC_ALL=C
 usage() {
@@ -49,8 +50,14 @@ else
   exec {bundle_lock}>"$cache/daemon-package.lock"
   python3 -c 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX)' 3>&"$bundle_lock"
   echo "Reusing daemon build cache: $cache" >&2
+  # ort-sys links the ONNX Runtime in ORT_LIB_PATH statically unless told otherwise, and
+  # Microsoft's release has only the shared library.
+  if [[ -n ${ORT_LIB_PATH:-} ]]; then export ORT_PREFER_DYNAMIC_LINK=1; fi
+  # dx builds the server for the host unless @server names the target (CARGO_BUILD_TARGET
+  # does not reach it).
   "$dx" build --package kanto-web --platform web --renderer web --release --profile daemon \
-    --frozen --fullstack true --force-sequential --codesign false --session-cache-dir "$cache/daemon-session" >&2
+    --frozen --fullstack true --force-sequential --codesign false --session-cache-dir "$cache/daemon-session" \
+    @server --platform server --renderer server --target "${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}" >&2
   bundle="$cache/dx/kanto-web/release/web"
 fi
 [[ -f "$bundle/server" && -d "$bundle/public" && ! -L "$bundle/public" ]] ||

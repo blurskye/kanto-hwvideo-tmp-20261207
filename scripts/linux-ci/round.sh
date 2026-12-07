@@ -40,9 +40,15 @@ if [[ ${1:-} == web-bundle ]]; then
   # with CARGO_BUILD_TARGET and ORT_LIB_PATH set: kanto-web's server and its web assets in
   # target/dx/kanto-web/release/web.
   dx=$(python3 -B scripts/dioxus_cli.py) || exit 1
+  # ort-sys links the ONNX Runtime in ORT_LIB_PATH statically unless told otherwise, and
+  # Microsoft's release has only the shared library.
+  export ORT_PREFER_DYNAMIC_LINK=1
+  # dx builds the server for the host unless @server names the target (CARGO_BUILD_TARGET
+  # does not reach it).
   exec "$dx" build --package kanto-web --platform web --renderer web --release --profile daemon \
     --frozen --fullstack true --force-sequential --codesign false \
-    --session-cache-dir "$repo/target/daemon-session"
+    --session-cache-dir "$repo/target/daemon-session" \
+    @server --platform server --renderer server --target "$CARGO_BUILD_TARGET"
 fi
 
 (($# >= 2)) || usage
@@ -240,7 +246,9 @@ case $job in
   daemon)
     shell linux-compat
     if ! grep -Fq -- '--platform web --renderer web --release --profile daemon' scripts/package-daemon.sh ||
-      ! grep -Fq -- '--frozen --fullstack true --force-sequential --codesign false' scripts/package-daemon.sh; then
+      ! grep -Fq -- '--frozen --fullstack true --force-sequential --codesign false' scripts/package-daemon.sh ||
+      ! grep -Fq -- '@server --platform server --renderer server --target' scripts/package-daemon.sh ||
+      ! grep -Fq 'export ORT_PREFER_DYNAMIC_LINK=1' scripts/package-daemon.sh; then
       echo "::warning::package-daemon.sh builds the daemon differently now; bring round.sh web-bundle in step"
     fi
     step onnxruntime 30m nix build --out-link "$out/onnxruntime-$arch" ".#onnxruntime-$arch"
