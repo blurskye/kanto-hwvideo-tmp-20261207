@@ -22,6 +22,10 @@
 # (tests) or linux-compat shell (programs and packages), as on the builder.
 set -uo pipefail
 export LC_ALL=C PYTHONUNBUFFERED=1
+# The Nix install step points TMPDIR at the runner's _temp. nix develop makes its folder under
+# it, and with that prefix the runtime's per-run SSH agent socket in a test's data folder is
+# longer than a socket path may be ("path must be shorter than SUN_LEN"). /tmp, as on the builder.
+export TMPDIR=/tmp
 unset KANTO_DATA_DIR
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 here=$repo/scripts/linux-ci
@@ -190,6 +194,16 @@ case $job in
       *) usage ;;
     esac
     shell linux
+    case $group in
+      ui | browser)
+        # The shared UI's Tailwind sheet is a build output (gitignored; dx writes it in a web
+        # build, and the builder's tree keeps one). kanto-ui's asset! and include_str! and the
+        # layout check read it, so it is made the way dx 0.7 makes it: the shell's Tailwind
+        # (the CLI dx fetches) in the web app's folder, with its Dioxus.toml input and output.
+        step tailwind 10m linux bash -c 'cd frontends/graphical/web &&
+          "$TAILWIND" --input ../shared/input.css --output ../shared/assets/tailwind.css'
+        ;;
+    esac
     "tests_$group"
     ;;
   programs)

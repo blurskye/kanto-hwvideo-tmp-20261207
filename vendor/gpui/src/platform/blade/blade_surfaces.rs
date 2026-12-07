@@ -271,7 +271,7 @@ impl BladeSurfaces {
             self.resized.push(old);
         }
         self.nv12.entry(nv12.key).or_insert_with(|| {
-            let make = |format, width: u32, height: u32| {
+            let mut make = |format, width: u32, height: u32| {
                 let texture = gpu.create_texture(gpu::TextureDesc {
                     name: "nv12 plane",
                     format,
