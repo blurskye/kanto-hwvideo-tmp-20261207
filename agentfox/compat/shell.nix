@@ -42,6 +42,12 @@ let
 in
 lib.foldl' (env: c: env // forArch c) {
   PKG_CONFIG_ALLOW_CROSS = "1";
+  # bindgen asks a clang for the C search paths and adds them to every target's parse
+  # (clang-sys's Clang::find). On PATH it would find nixpkgs' wrapped clang, which adds
+  # nixpkgs' x86_64 glibc headers whatever the target, and aarch64's bindings then fail
+  # on gnu/stubs-32.h. The plain clang 21 lists the sysroot's own for the --target and
+  # --sysroot in BINDGEN_EXTRA_CLANG_ARGS_<target>.
+  CLANG_PATH = "${compat.x86_64.toolchain.llvm.clang-unwrapped}/bin/clang";
   # scripts/package-browser.sh strips the driver with it (either architecture).
   KANTO_LLVM_STRIP = "${compat.x86_64.toolchain}/bin/llvm-strip";
 } (lib.attrValues compat)
