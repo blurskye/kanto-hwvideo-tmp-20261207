@@ -126,13 +126,8 @@ class PhoneBrowserState extends State<PhoneBrowser>
 
   @visibleForTesting
   Future<void>? get frameDecode => _frameDecode;
-  ({
-    Object target,
-    String data,
-    int width,
-    int height,
-    bool replayed,
-  })? _pendingFrame;
+  ({Object target, String data, int width, int height, bool replayed})?
+  _pendingFrame;
   // A decode can finish after the tab, address, viewport or watch changes.
   Object _pictureTarget = Object();
   Object? _frameTarget;
@@ -368,9 +363,9 @@ class PhoneBrowserState extends State<PhoneBrowser>
       final pcm = base64Decode(data);
       if (pcm.isEmpty || pcm.length > 192000 || pcm.length % 4 != 0) return;
       if (!_unmuted) {
-        await const PhoneAudioRoutes(AudioDirection.output).acquire(
-          PhonePreferencesScope.read(context)?.value?.audioOutput,
-        );
+        await const PhoneAudioRoutes(
+          AudioDirection.output,
+        ).acquire(PhonePreferencesScope.read(context)?.value?.audioOutput);
         if (id != _audioId) return;
         _unmuted = true;
       }
@@ -896,12 +891,9 @@ class PhoneBrowserState extends State<PhoneBrowser>
           api.PhoneBrowserAction.reload => "Couldn't open the page.",
           api.PhoneBrowserAction.back => "Couldn't go back.",
           api.PhoneBrowserAction.forward => "Couldn't go forward.",
-          api.PhoneBrowserAction.newTab =>
-            "Couldn't open a new tab.",
-          api.PhoneBrowserAction.selectTab =>
-            "Couldn't switch tabs.",
-          api.PhoneBrowserAction.closeTab =>
-            "Couldn't close the tab.",
+          api.PhoneBrowserAction.newTab => "Couldn't open a new tab.",
+          api.PhoneBrowserAction.selectTab => "Couldn't switch tabs.",
+          api.PhoneBrowserAction.closeTab => "Couldn't close the tab.",
           api.PhoneBrowserAction.type => "Couldn't type that.",
           api.PhoneBrowserAction.press ||
           api.PhoneBrowserAction.click => "Couldn't tap that.",
@@ -912,7 +904,8 @@ class PhoneBrowserState extends State<PhoneBrowser>
       }
       return false;
     } finally {
-      final releaseHidden = tabCommand && _sameBrowser(browser) && !widget.visible;
+      final releaseHidden =
+          tabCommand && _sameBrowser(browser) && !widget.visible;
       if (releaseHidden && usedLease != null) {
         try {
           final released = await bridge.phoneBrowserControl(
@@ -1201,8 +1194,8 @@ class PhoneBrowserState extends State<PhoneBrowser>
   /// the saved profiles and Sandbox.
   Widget _profileRow(KantoColors colors) {
     final choices = [
-      for (final (:id, name: label) in
-          _profiles?.profiles ?? <SavedBrowserProfile>[])
+      for (final (:id, name: label)
+          in _profiles?.profiles ?? <SavedBrowserProfile>[])
         PhoneChoice(id, label),
       if (_profiles != null) const PhoneChoice('sandbox', 'Sandbox'),
     ];
@@ -1558,7 +1551,10 @@ class PhoneBrowserState extends State<PhoneBrowser>
               onPressed: _busy ? null : () => _navigate(url),
               style: TextButton.styleFrom(
                 minimumSize: const Size(0, 54),
-                padding: const EdgeInsets.symmetric(horizontal: 7.2, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7.2,
+                  vertical: 6,
+                ),
                 alignment: Alignment.centerLeft,
               ),
               child: Row(
@@ -1571,7 +1567,10 @@ class PhoneBrowserState extends State<PhoneBrowser>
                       color: colors.raised,
                       borderRadius: BorderRadius.circular(9),
                     ),
-                    child: ToolIcon(ToolGlyph.globe, color: colors.textSecondary),
+                    child: ToolIcon(
+                      ToolGlyph.globe,
+                      color: colors.textSecondary,
+                    ),
                   ),
                   const SizedBox(width: 12.6),
                   Expanded(
@@ -1582,7 +1581,10 @@ class PhoneBrowserState extends State<PhoneBrowser>
                           Uri.parse(url).host,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: toolText(colors.textPrimary, weight: FontWeight.w600),
+                          style: toolText(
+                            colors.textPrimary,
+                            weight: FontWeight.w600,
+                          ),
                         ),
                         if (shownUrl(url) != Uri.parse(url).host)
                           Text(
@@ -1839,7 +1841,8 @@ class PhoneBrowserState extends State<PhoneBrowser>
                                   ? null
                                   : (drag) {
                                       if (!current()) return;
-                                      final velocity = drag.primaryVelocity ?? 0;
+                                      final velocity =
+                                          drag.primaryVelocity ?? 0;
                                       if (_panLive) {
                                         _flingPage(
                                           drag.localPosition,
@@ -1852,7 +1855,9 @@ class PhoneBrowserState extends State<PhoneBrowser>
                                         _act(
                                           velocity > 0
                                               ? api.PhoneBrowserAction.scrollUp
-                                              : api.PhoneBrowserAction.scrollDown,
+                                              : api
+                                                    .PhoneBrowserAction
+                                                    .scrollDown,
                                           text: target,
                                         ),
                                       );

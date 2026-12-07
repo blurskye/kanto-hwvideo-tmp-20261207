@@ -5,7 +5,8 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
-    as frb show Int64List;
+    as frb
+    show Int64List;
 
 import 'rust/api.dart' as api;
 
@@ -309,7 +310,10 @@ abstract interface class KantoBridge {
 
   Future<List<api.ProjectGroup>> listChats(String machineId);
   Future<api.ChatSidebar> chatSidebar(String machineId, {String? after});
-  Future<api.RememberedChatSummary?> rememberedChat(String machineId, int chatId);
+  Future<api.RememberedChatSummary?> rememberedChat(
+    String machineId,
+    int chatId,
+  );
 
   /// The project chat a bot asked: how it is doing and what it answered.
   Future<api.AskedChatView> askedProjectChat(String machineId, int chatId);
@@ -363,7 +367,10 @@ abstract interface class KantoBridge {
   Future<List<String>> addChatBot(String machineId, int chatId, String botId);
 
   /// Previews for each bot's own newest chat and the loaded group chats.
-  Future<List<api.LatestWords>> latestWords(String machineId, List<int> groupChats);
+  Future<List<api.LatestWords>> latestWords(
+    String machineId,
+    List<int> groupChats,
+  );
 
   /// What needs the person on one machine.
   Future<api.AttentionFeed> attentionList(String machineId);
@@ -582,6 +589,7 @@ abstract interface class KantoBridge {
     required String directoryId,
     required bool granted,
   });
+
   /// The chat's context window and cost, or null before it has any.
   Future<api.ContextUsage?> contextUsage(String machineId, int chatId);
 
@@ -977,6 +985,7 @@ abstract interface class KantoBridge {
     String query, {
     required bool meaning,
   });
+
   /// Forgets note [id] at [version], so a newer edit is never forgotten by
   /// accident.
   Future<void> forgetMemory(
@@ -1042,10 +1051,7 @@ abstract interface class KantoBridge {
   Future<api.DiagnosticsView> diagnostics(String machineId);
 
   /// The schedules that are not removed.
-  Future<api.ScheduleListPage> schedulesList(
-    String machineId, {
-    String? after,
-  });
+  Future<api.ScheduleListPage> schedulesList(String machineId, {String? after});
 
   Future<api.ScheduleHistoryPage> scheduleHistory(
     String machineId,
@@ -1129,6 +1135,7 @@ abstract interface class KantoBridge {
   Future<String> machineDefaults(String machineId);
   Future<void> saveMachineDefaults(String machineId, String request);
   Future<String> newScheduleId(String machineId);
+
   /// Saves a schedule; the answer is the schedule as the machine saved it.
   Future<api.ScheduleRow> saveSchedule(String machineId, String request);
   Future<String> resolveScheduleTime(String machineId, String request);
@@ -1308,6 +1315,7 @@ abstract interface class KantoBridge {
   );
 
   Future<api.PhoneCheckout> phoneCheckout(String machineId, int chatId);
+
   /// Neither a branch nor a worktree is Agent picks.
   Future<api.PhoneCheckoutIssue?> phoneSelectCheckout(
     String machineId,
@@ -1400,6 +1408,7 @@ abstract interface class KantoBridge {
     int chatId,
     api.PhoneDesktopAction action,
   );
+
   /// What a chat's background command printed after [afterOffset] (its kept
   /// tail when null), then more until it ends. Cancelling never stops it.
   Stream<api.PhoneJobOutputUpdate> phoneWatchJobOutput(
@@ -1486,12 +1495,9 @@ extension AccessOptions on KantoBridge {
 
 extension BotProjectUpdates on KantoBridge {
   Stream<List<api.ProjectChoice>> watchBotProjects(String machineId) =>
-      _watchDomains(
-        this,
-        machineId,
-        {api.PhoneChangeDomain.sidebar},
-        () => botProjects(machineId),
-      );
+      _watchDomains(this, machineId, {
+        api.PhoneChangeDomain.sidebar,
+      }, () => botProjects(machineId));
 }
 
 class TranscriptionNotStarted implements Exception {
@@ -1511,22 +1517,19 @@ extension ProviderAccountUpdates on KantoBridge {
     String machineId,
     Future<T> Function() read, {
     Set<api.PhoneChangeDomain> also = const {},
-  }) => _watchDomains(
-    this,
-    machineId,
-    {api.PhoneChangeDomain.accounts, api.PhoneChangeDomain.catalog, ...also},
-    read,
-  );
+  }) => _watchDomains(this, machineId, {
+    api.PhoneChangeDomain.accounts,
+    api.PhoneChangeDomain.catalog,
+    ...also,
+  }, read);
 }
 
 extension MachineDetailsUpdates on KantoBridge {
   Stream<api.MachineDetails> watchMachineDetails(String machineId) =>
-      _watchDomains(
-        this,
-        machineId,
-        {api.PhoneChangeDomain.machines, api.PhoneChangeDomain.configuration},
-        () => machineDetails(machineId),
-      );
+      _watchDomains(this, machineId, {
+        api.PhoneChangeDomain.machines,
+        api.PhoneChangeDomain.configuration,
+      }, () => machineDetails(machineId));
 }
 
 Stream<T> _watchDomains<T>(
@@ -1559,26 +1562,28 @@ Stream<T> _watchDomains<T>(
 
   controller = StreamController<T>(
     onListen: () {
-      updates = bridge.watchMachine(machineId).listen(
-        (update) {
-          if (update
-              case api.MachineUpdate_DataChanged(
-                machineId: final changed,
-                :final domain,
-              )
-              when changed == machineId &&
-                  (domain == api.PhoneChangeDomain.all ||
-                      domains.contains(domain))) {
-            pending = true;
-            unawaited(refresh());
-          }
-        },
-        onError: (Object _) {},
-        onDone: () {
-          ended = true;
-          unawaited(refresh());
-        },
-      );
+      updates = bridge
+          .watchMachine(machineId)
+          .listen(
+            (update) {
+              if (update
+                  case api.MachineUpdate_DataChanged(
+                    machineId: final changed,
+                    :final domain,
+                  )
+                  when changed == machineId &&
+                      (domain == api.PhoneChangeDomain.all ||
+                          domains.contains(domain))) {
+                pending = true;
+                unawaited(refresh());
+              }
+            },
+            onError: (Object _) {},
+            onDone: () {
+              ended = true;
+              unawaited(refresh());
+            },
+          );
       // The shared watch may have sent its baseline before we joined.
       pending = true;
       unawaited(refresh());
@@ -1666,8 +1671,7 @@ final class RustKantoBridge implements KantoBridge {
   Future<api.BackupImportOutcome> applyBackupImport(
     String machineId,
     String request,
-  ) =>
-      api.applyBackupImport(machineId: machineId, request: request);
+  ) => api.applyBackupImport(machineId: machineId, request: request);
 
   @override
   Future<String> storageSettings(String machineId) =>
@@ -1691,10 +1695,12 @@ final class RustKantoBridge implements KantoBridge {
 
   @override
   Future<String> saveEditorSettings(String machineId, String configuration) =>
-      _settingsCall(api.saveEditorSettings(
-        machineId: machineId,
-        configuration: configuration,
-      ));
+      _settingsCall(
+        api.saveEditorSettings(
+          machineId: machineId,
+          configuration: configuration,
+        ),
+      );
 
   @override
   Future<String> updateSettings(String machineId) =>
@@ -1804,8 +1810,13 @@ final class RustKantoBridge implements KantoBridge {
       api.addChatBot(machineId: machineId, chatId: chatId, botId: botId);
 
   @override
-  Future<List<api.LatestWords>> latestWords(String machineId, List<int> groupChats) =>
-      api.latestWords(machineId: machineId, groupChats: frb.Int64List.fromList(groupChats));
+  Future<List<api.LatestWords>> latestWords(
+    String machineId,
+    List<int> groupChats,
+  ) => api.latestWords(
+    machineId: machineId,
+    groupChats: frb.Int64List.fromList(groupChats),
+  );
 
   @override
   Future<api.AttentionFeed> attentionList(String machineId) =>
@@ -1892,8 +1903,10 @@ final class RustKantoBridge implements KantoBridge {
       api.chatSidebar(machineId: machineId, after: after);
 
   @override
-  Future<api.RememberedChatSummary?> rememberedChat(String machineId, int chatId) =>
-      api.rememberedChatSummary(machineId: machineId, chatId: chatId);
+  Future<api.RememberedChatSummary?> rememberedChat(
+    String machineId,
+    int chatId,
+  ) => api.rememberedChatSummary(machineId: machineId, chatId: chatId);
 
   @override
   Future<api.AskedChatView> askedProjectChat(String machineId, int chatId) =>
@@ -1941,11 +1954,7 @@ final class RustKantoBridge implements KantoBridge {
     String machineId,
     String id,
     bool expanded,
-  ) => api.attachmentPreview(
-    machineId: machineId,
-    id: id,
-    expanded: expanded,
-  );
+  ) => api.attachmentPreview(machineId: machineId, id: id, expanded: expanded);
 
   @override
   Future<int> createProject(String machineId, String title) =>
@@ -2339,12 +2348,14 @@ final class RustKantoBridge implements KantoBridge {
     String? currentPassword,
     required String password,
     required String repeat,
-  }) => _settingsCall(api.saveOwnerPassword(
-    machineId: machineId,
-    currentPassword: currentPassword,
-    password: password,
-    repeat: repeat,
-  ));
+  }) => _settingsCall(
+    api.saveOwnerPassword(
+      machineId: machineId,
+      currentPassword: currentPassword,
+      password: password,
+      repeat: repeat,
+    ),
+  );
 
   @override
   Future<String> notificationPage(String machineId, BigInt? after) =>
@@ -2703,11 +2714,8 @@ final class RustKantoBridge implements KantoBridge {
     required String machineId,
     required int revision,
     required String id,
-  }) => api.deleteLibraryPrompt(
-    machineId: machineId,
-    revision: revision,
-    id: id,
-  );
+  }) =>
+      api.deleteLibraryPrompt(machineId: machineId, revision: revision, id: id);
 
   @override
   Future<api.PhonePromptStack> promptStack(
@@ -2851,12 +2859,8 @@ final class RustKantoBridge implements KantoBridge {
   ) => api.embeddingSetup(machineId: machineId, operationId: operationId);
 
   @override
-  Future<int> reembedMemory(String machineId, int revision, int chatId) =>
-      api.reembedMemory(
-        machineId: machineId,
-        revision: revision,
-        chatId: chatId,
-      );
+  Future<int> reembedMemory(String machineId, int revision, int chatId) => api
+      .reembedMemory(machineId: machineId, revision: revision, chatId: chatId);
 
   @override
   Future<int?> memoryEmbeddedShare(String machineId, int chatId) =>
@@ -2963,8 +2967,7 @@ final class RustKantoBridge implements KantoBridge {
   Future<api.ScheduleListPage> schedulesList(
     String machineId, {
     String? after,
-  }) =>
-      api.schedulesList(machineId: machineId, after: after);
+  }) => api.schedulesList(machineId: machineId, after: after);
 
   @override
   Future<api.ScheduleHistoryPage> scheduleHistory(
@@ -3622,15 +3625,8 @@ final class RustKantoBridge implements KantoBridge {
     viewingWorkerChat: viewingWorkerChat,
   );
   @override
-  Future<void> stopBackgroundJob(
-    String machineId,
-    int chatId,
-    String jobId,
-  ) => api.stopBackgroundJob(
-    machineId: machineId,
-    chatId: chatId,
-    jobId: jobId,
-  );
+  Future<void> stopBackgroundJob(String machineId, int chatId, String jobId) =>
+      api.stopBackgroundJob(machineId: machineId, chatId: chatId, jobId: jobId);
 
   @override
   Future<List<api.PhoneBackgroundJob>> chatBackgroundJobs(

@@ -94,15 +94,23 @@ class FakeBridge implements KantoBridge {
   Future<List<api.ProjectGroup>> listChats(String machineId) async => groups;
 
   @override
-  Future<api.ChatSidebar> chatSidebar(String machineId, {String? after}) async =>
-      api.ChatSidebar(revision: 0, groups: await listChats(machineId));
+  Future<api.ChatSidebar> chatSidebar(
+    String machineId, {
+    String? after,
+  }) async => api.ChatSidebar(revision: 0, groups: await listChats(machineId));
 
   @override
-  Future<api.RememberedChatSummary?> rememberedChat(String machineId, int chatId) async {
+  Future<api.RememberedChatSummary?> rememberedChat(
+    String machineId,
+    int chatId,
+  ) async {
     for (final group in groups) {
       for (final chat in group.chats) {
         if (chat.id == chatId) {
-          return api.RememberedChatSummary(chat: chat, projectId: group.projectId);
+          return api.RememberedChatSummary(
+            chat: chat,
+            projectId: group.projectId,
+          );
         }
       }
     }
@@ -114,7 +122,10 @@ class FakeBridge implements KantoBridge {
   final askedChatReads = <int>[];
 
   @override
-  Future<api.AskedChatView> askedProjectChat(String machineId, int chatId) async {
+  Future<api.AskedChatView> askedProjectChat(
+    String machineId,
+    int chatId,
+  ) async {
     askedChatReads.add(chatId);
     final views = askedChats[chatId];
     if (views == null || views.isEmpty) throw 'no chat';
@@ -140,6 +151,7 @@ class FakeBridge implements KantoBridge {
     createdBotChats.add(botId);
     return 2;
   }
+
   final List<String> createdProjects = [];
   Object? createProjectError;
   @override
@@ -244,7 +256,8 @@ class FakeBridge implements KantoBridge {
   }) async {
     botStartedReads.add((id, before));
     final all = <api.BotStartedChatRow>[
-      for (final chat in botStartedChatsValue[id] ?? const <api.BotStartedChatRow>[])
+      for (final chat
+          in botStartedChatsValue[id] ?? const <api.BotStartedChatRow>[])
         if (before == null || chat.chatId < before) chat,
     ];
     final page = all.take(botStartedPageSize).toList();
@@ -278,7 +291,6 @@ class FakeBridge implements KantoBridge {
   Future<List<String>> botMadeProjects(String machineId, String id) async =>
       botMadeValue[id] ?? const [];
 
-
   @override
   Future<List<String>> addChatBot(
     String machineId,
@@ -289,12 +301,12 @@ class FakeBridge implements KantoBridge {
   /// What the bot and group rows show under their names.
   List<api.LatestWords> latest = [];
   @override
-  Future<List<api.LatestWords>> latestWords(String machineId, List<int> groupChats) async => latest;
+  Future<List<api.LatestWords>> latestWords(
+    String machineId,
+    List<int> groupChats,
+  ) async => latest;
 
-  api.AttentionFeed attention = const api.AttentionFeed(
-    rows: [],
-    count: 0,
-  );
+  api.AttentionFeed attention = const api.AttentionFeed(rows: [], count: 0);
   @override
   Future<api.AttentionFeed> attentionList(String machineId) async => attention;
 
@@ -375,12 +387,8 @@ class FakeBridge implements KantoBridge {
     String machineId,
     int chatId,
     int messageId,
-  ) async => const api.ChatSummary(
-    id: 22,
-    title: 'Fork',
-    botIds: [],
-    unread: 0,
-  );
+  ) async =>
+      const api.ChatSummary(id: 22, title: 'Fork', botIds: [], unread: 0);
   @override
   Future<Uint8List?> attachmentPreview(
     String machineId,
@@ -402,7 +410,13 @@ class FakeBridge implements KantoBridge {
   @override
   Future<api.ChatHistory> openChat(String machineId, int chatId) async =>
       history ??
-      const api.ChatHistory(writers: [], times: [], rows: [], nextBefore: null, activeRun: null);
+      const api.ChatHistory(
+        writers: [],
+        times: [],
+        rows: [],
+        nextBefore: null,
+        activeRun: null,
+      );
 
   List<api.PhoneUsageAccount> resumeAccounts = [];
   api.PhoneUsageLimit? usageRead;
@@ -452,7 +466,8 @@ class FakeBridge implements KantoBridge {
     String machineId,
     int chatId,
     int before,
-  ) async => const api.EarlierRows(writers: [], times: [], rows: [], nextBefore: null);
+  ) async =>
+      const api.EarlierRows(writers: [], times: [], rows: [], nextBefore: null);
 
   @override
   Future<api.DraftState> loadDraft(String machineId, int chatId) async =>
@@ -965,6 +980,7 @@ class FakeBridge implements KantoBridge {
   int diagnosticsCalls = 0;
   List<api.PoolRow> poolsValue = [];
   List<api.AgentRow> agentsValue = [];
+
   /// The machine's built-in tools; each mock row is named by its first.
   List<String> toolsValue = [
     'command_run',
@@ -1056,7 +1072,8 @@ class FakeBridge implements KantoBridge {
       (runtime?.project?.directoryId != null ||
           groups.any(
             (group) =>
-                group.projectId != null && group.chats.any((chat) => chat.id == chatId),
+                group.projectId != null &&
+                group.chats.any((chat) => chat.id == chatId),
           ));
 
   @override
@@ -1294,7 +1311,6 @@ class FakeBridge implements KantoBridge {
   @override
   Future<List<api.ProviderChoice>> apiKeyProviders() async =>
       apiKeyProvidersValue;
-
 
   @override
   Future<String> newProviderOperationId() async =>
@@ -1560,9 +1576,7 @@ class FakeBridge implements KantoBridge {
   /// The prompt library and every stack share one settings revision, as on
   /// a machine: each save moves it on.
   int promptRevision = 1;
-  List<api.LibraryPromptRow> libraryPrompts = [
-    ..._defaultModelRules().prompts,
-  ];
+  List<api.LibraryPromptRow> libraryPrompts = [..._defaultModelRules().prompts];
   List<api.PhonePromptUse> promptUses = [];
   final promptStacks = <api.PhoneStackOwner, api.PhonePromptStack>{};
   final librarySaves = <api.LibraryPromptRow>[];
@@ -2138,8 +2152,7 @@ class FakeBridge implements KantoBridge {
   Future<api.MediaPreferences> loadMediaPreferences(
     String machineId, {
     bool includeChoices = true,
-  }) async =>
-      mediaPreferences;
+  }) async => mediaPreferences;
 
   @override
   Future<int> saveMediaPreferences(
@@ -2221,8 +2234,7 @@ class FakeBridge implements KantoBridge {
   Future<api.ScheduleListPage> schedulesList(
     String machineId, {
     String? after,
-  }) async =>
-      api.ScheduleListPage(schedules: schedulesValue);
+  }) async => api.ScheduleListPage(schedules: schedulesValue);
 
   api.ScheduleHistoryPage scheduleHistoryValue = const api.ScheduleHistoryPage(
     runs: [],
@@ -2512,6 +2524,7 @@ class FakeBridge implements KantoBridge {
   Future<String> newScheduleId(String machineId) async =>
       '11111111-1111-4111-8111-11111111111${scheduleIdsIssued++}';
   int scheduleIdsIssued = 0;
+
   /// Holds the next schedule save until it completes.
   Completer<void>? scheduleSaveWait;
 
@@ -2542,6 +2555,7 @@ class FakeBridge implements KantoBridge {
         : [for (final row in schedulesValue) row.id == id ? saved : row];
     return saved;
   }
+
   @override
   Future<String> resolveScheduleTime(String machineId, String request) async =>
       '{"at":2000000000}';
@@ -2733,11 +2747,13 @@ class FakeBridge implements KantoBridge {
   }
 
   @override
-  Future<List<api.SecretRow>> botSecrets(String machineId, String botId) async =>
-      [
-        for (final secret in secretsValue)
-          if (_secretOwner(secret) == (kind: 'bot', id: botId)) secret,
-      ];
+  Future<List<api.SecretRow>> botSecrets(
+    String machineId,
+    String botId,
+  ) async => [
+    for (final secret in secretsValue)
+      if (_secretOwner(secret) == (kind: 'bot', id: botId)) secret,
+  ];
 
   String diagnosticsBundleValue =
       '{"runtime_version":"0.1.0","observed_at":1793664000,"checks":[{"name":"Canonical SQLite","state":"available","explanation":"SQLite is available"}],"events":[],"exclusions":["Messages are left out"],"protected_backup_support":"Protected backups are not available"}';
@@ -2885,6 +2901,7 @@ class FakeBridge implements KantoBridge {
   final List<(String, int)> secretRevokes = [];
   final List<(String, int)> secretDeletes = [];
   bool secretSaveFails = false;
+
   /// Saves like the service: the row comes back with the next revision and
   /// replaces the stored one.
   @override
@@ -3057,7 +3074,8 @@ class FakeBridge implements KantoBridge {
   Future<api.PhoneWorkers?> phoneSubagents(
     String machineId,
     int chatId,
-  ) async => api.PhoneWorkers(rootChatId: chatId, workers: workers, more: false);
+  ) async =>
+      api.PhoneWorkers(rootChatId: chatId, workers: workers, more: false);
   @override
   Future<String> phoneBrowserProfiles(String machineId) async => """
     {"revision":0,"default_profile":"default","agent_profile":null,"profiles":[
@@ -3207,6 +3225,7 @@ class FakeBridge implements KantoBridge {
     lives.add(live);
     return live;
   }
+
   @override
   Future<String> phoneBrowserGrant(
     String machineId,
@@ -3498,4 +3517,3 @@ class FakePhoneLive implements PhoneLive {
   @override
   void dispose() => disposed = true;
 }
-

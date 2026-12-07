@@ -231,7 +231,7 @@ jobs:
           flutter-version: 3.41.9
           channel: stable
           cache: true
-      - name: dart format, flutter test test/browser_test.dart
+      - name: dart format (K's files), flutter test test/browser_test.dart
         working-directory: frontends/native/mobile
         run: |
           # Every step runs; the job fails at the end when one did.
@@ -252,11 +252,15 @@ jobs:
           }
           run version flutter --version
           run pub-get flutter pub get
-          run format dart format --set-exit-if-changed lib test
+          # Lane K's hand-written files only: the rest of the app was never formatted with this
+          # Dart, and lib/src/rust/ is generated.
+          files=(lib/src/bridge.dart lib/src/workspace/browser.dart test/browser_test.dart
+            test/support/fake_bridge.dart)
+          run format dart format --set-exit-if-changed "${files[@]}"
           # What dart format changed, as a patch for the branch; the test runs the committed code.
-          git diff --stat -- lib test | tee "$report/dart-format.stat"
-          git diff -- lib test > "$report/dart-format.diff"
-          git checkout -- lib test
+          git diff --stat -- "${files[@]}" | tee "$report/dart-format.stat"
+          git diff -- "${files[@]}" > "$report/dart-format.diff"
+          git checkout -- "${files[@]}"
           run browser-test flutter test test/browser_test.dart
           exit "$failed"
       - *report

@@ -148,16 +148,21 @@ void main() {
     },
   );
 
-  testWidgets('Back and Forward follow only the active remote tab', (tester) async {
+  testWidgets('Back and Forward follow only the active remote tab', (
+    tester,
+  ) async {
     final bridge = await browser(tester);
     Future<void> show({int tab = 1, bool? back, bool? forward}) async {
       bridge.view = historyView(tab: tab, back: back, forward: forward);
       bridge.show();
       await tester.pumpAndSettle();
     }
-    VoidCallback? button(String label) => tester.widget<ToolPress>(
-      find.byWidgetPredicate((w) => w is ToolPress && w.label == label),
-    ).onTap;
+
+    VoidCallback? button(String label) => tester
+        .widget<ToolPress>(
+          find.byWidgetPredicate((w) => w is ToolPress && w.label == label),
+        )
+        .onTap;
 
     await show();
     expect(button('Back'), isNull);
@@ -186,7 +191,11 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(button('Forward'), isNull);
-    expect(bridge.inputs.last, ('default', api.PhoneBrowserAction.forward, '1:1'));
+    expect(bridge.inputs.last, (
+      'default',
+      api.PhoneBrowserAction.forward,
+      '1:1',
+    ));
     forward.complete(historyView(back: true, forward: false));
     await tester.pumpAndSettle();
     expect(button('Back'), isNotNull);
@@ -208,7 +217,9 @@ void main() {
     expect(button('Forward'), isNull);
   });
 
-  testWidgets('Blank tab lists recent pages and opens the chosen address', (tester) async {
+  testWidgets('Blank tab lists recent pages and opens the chosen address', (
+    tester,
+  ) async {
     final bridge = await browser(tester);
     bridge.view = api.PhoneBrowserView(
       session: BigInt.one,
@@ -228,17 +239,25 @@ void main() {
       revision: BigInt.one,
       viewportWidth: 1,
       viewportHeight: 1,
-      url: 'about:blank', title: '', tabs: const [], lease: Uint8List(16), running: true,
+      url: 'about:blank',
+      title: '',
+      tabs: const [],
+      lease: Uint8List(16),
+      running: true,
     );
     bridge.show();
     await tester.pumpAndSettle();
     expect(find.text('Recent'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('example.org')).dy,
-        lessThan(tester.getTopLeft(find.text('example.com').last).dy));
+    expect(
+      tester.getTopLeft(find.text('example.org')).dy,
+      lessThan(tester.getTopLeft(find.text('example.com').last).dy),
+    );
     await tester.tap(find.text('example.org'));
     await tester.pumpAndSettle();
     expect(bridge.inputs.last, (
-      'default', api.PhoneBrowserAction.navigate, 'https://example.org',
+      'default',
+      api.PhoneBrowserAction.navigate,
+      'https://example.org',
     ));
   });
 
@@ -426,9 +445,11 @@ void main() {
         expect(decoded, isNotNull);
         expect(decoded, isNot(same(before)));
         var done = false;
-        unawaited(decoded!.then<void>((_) {
-          done = true;
-        }));
+        unawaited(
+          decoded!.then<void>((_) {
+            done = true;
+          }),
+        );
         final deadline = Stopwatch()..start();
         while (!done) {
           if (deadline.elapsed >= const Duration(seconds: 5)) {
@@ -639,10 +660,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.go);
     await tester.pumpAndSettle();
     expect(bridge.inputs.single.$3, 'https://another.example');
-    expect(
-      tester.widget<TextField>(address).controller!.text,
-      'example.com',
-    );
+    expect(tester.widget<TextField>(address).controller!.text, 'example.com');
     expect(audio, isEmpty);
     final openNotice = find.text("Couldn't open the page.");
     expect(openNotice, findsOneWidget);
@@ -701,20 +719,20 @@ void main() {
       bool held = true,
       api.PhoneBrowserWaiting? waiting,
     }) => api.PhoneBrowserView(
-          session: BigInt.one,
-          revision: BigInt.from(revision),
-          viewportWidth: 1,
-          viewportHeight: 1,
-          url: bridge.view.url,
-          title: bridge.view.title,
-          tabs: bridge.view.tabs,
-          lease: held ? lease : Uint8List(0),
-          agentGrant: 'none',
-          running: true,
-          heldElsewhere: false,
-          agentBusy: agentBusy,
-          waitingForYou: waiting,
-        );
+      session: BigInt.one,
+      revision: BigInt.from(revision),
+      viewportWidth: 1,
+      viewportHeight: 1,
+      url: bridge.view.url,
+      title: bridge.view.title,
+      tabs: bridge.view.tabs,
+      lease: held ? lease : Uint8List(0),
+      agentGrant: 'none',
+      running: true,
+      heldElsewhere: false,
+      agentBusy: agentBusy,
+      waitingForYou: waiting,
+    );
     bridge.view = busy(true, 2);
     bridge.show();
     await tester.pump();
@@ -736,10 +754,7 @@ void main() {
         engine: api.BotEngine.host(),
         askFirst: [],
         secrets: [],
-        projects: api.BotProjects(
-          rows: [],
-          anyProject: false,
-        ),
+        projects: api.BotProjects(rows: [], anyProject: false),
         revision: 1,
       ),
     ];
