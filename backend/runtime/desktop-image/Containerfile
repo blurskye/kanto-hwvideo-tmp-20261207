@@ -1,0 +1,7 @@
+# Build as an operator-supplied image, referenced by KANTO_DESKTOP_IMAGE.
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb xauth x11-utils openbox xterm xdotool ffmpeg fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+COPY desktop /usr/local/bin/kanto-desktop
+RUN chmod 0755 /usr/local/bin/kanto-desktop

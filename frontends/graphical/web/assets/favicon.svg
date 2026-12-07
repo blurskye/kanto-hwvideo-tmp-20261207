@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <style>
+    .mark { fill: #0a0a0a; }
+    @media (prefers-color-scheme: dark) { .mark { fill: #fff; } }
+  </style>
+  <g class="mark">
+    <path d="M16 14C16 10 20 8 24 11L43 23V77L24 89C20 92 16 90 16 86Z"/>
+    <path d="M46 45 80 15C85 11 89 14 89 19V38C89 42 87 44 84 46L61 59Z"/>
+    <path d="M47 56 82 84C87 88 88 92 85 96C82 99 78 97 75 95L45 68C41 64 42 60 47 56Z"/>
+  </g>
+</svg>

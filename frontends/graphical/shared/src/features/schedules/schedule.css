@@ -1,0 +1,163 @@
+/* The schedule modal (new schedules, and a bot's) and a saved schedule's page. */
+.desktop-schedule-overlay { position:fixed; inset:0; z-index:4500; display:grid; place-items:center; padding:24px; }
+.desktop-schedule-overlay[hidden] { display:none; }
+.desktop-schedule-scrim { position:absolute; inset:0; border:0; background:rgb(0 0 0 / .5); }
+.desktop-schedule-editor { position:relative; display:flex; flex-direction:column; width:min(504px,calc(100vw - 48px)); height:min(676px,calc(100dvh - 48px)); overflow:hidden; border:1px solid var(--kanto-border); border-radius:14px; background:var(--kanto-panel); color:var(--kanto-text-primary); }
+.desktop-schedule-head { display:flex; align-items:center; gap:12px; flex:none; padding:14px 14px 10px 18px; }
+.desktop-schedule-head h2 { flex:1; min-width:0; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:15px; font-weight:600; }
+.desktop-schedule-content { display:flex; flex:1; flex-direction:column; min-height:0; overflow:hidden; }
+.desktop-schedule-body { flex:1; min-height:0; padding:16px 18px; overflow-y:auto; }
+.desktop-schedule-foot { display:flex; flex:none; align-items:center; gap:8px; padding:12px 18px; border-top:1px solid var(--kanto-border); }
+.desktop-schedule-editor :is(button,input,textarea,select):focus-visible { outline:2px solid var(--kanto-text-muted); outline-offset:1px; }
+
+.desktop-schedule-head button { min-width: 32px; min-height: 32px; display: grid; place-items: center; color: var(--kanto-text-muted); }
+.desktop-schedule-head button svg { width: 16px; height: 16px; }
+.schedule-editor-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 12px; color: var(--kanto-text-primary); font-size: 13px; }
+.schedule-form-section { display: grid; gap: 8px; }
+.schedule-form { display:grid; gap:24px; min-width:0; margin:0; padding:0; border:0; }
+.schedule-form-section .sk-section-head h2 { margin:0 0 0 2px; color:var(--muted,var(--kanto-text-muted)); font-size:12px; font-weight:500; }
+.desktop-schedule-editor .sk-note { margin:0 0 12px; color:var(--kanto-text-muted); font-size:12.5px; }
+.schedule-form-card { border: 1px solid var(--kanto-border); border-radius: 12px; background: var(--kanto-panel); }
+.schedule-picker-row { width: 100%; }
+.schedule-repeat > .sk-seg { width:100%; }
+.schedule-repeat > .sk-seg > button { flex:1; }
+.schedule-editor-row > div:has(> button[aria-haspopup=listbox]) { width:auto; max-width:75%; margin-inline-start:auto; }
+.schedule-editor-row :is(button[aria-haspopup=listbox],button.mobile-picker-trigger) { padding-inline:0; border-color:transparent; background:transparent; color:var(--kanto-text-muted); }
+.schedule-editor-row button.mobile-picker-trigger { width:auto; max-width:75%; margin-inline-start:auto; }
+.schedule-editor-row :is(button[aria-haspopup=listbox],button.mobile-picker-trigger) svg { rotate:-90deg; }
+.schedule-picker-value { display: inline-flex; align-items: center; gap: 8px; color: var(--kanto-text-muted); }
+.schedule-picker-value svg { width: 16px; height: 16px; }
+.schedule-time { display: grid; gap: 12px; padding: 12px; }
+.schedule-time-wheels { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+.schedule-time-wheel { display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: none; max-height: 144px; scroll-snap-type: y proximity; }
+.schedule-time-wheel button { min-height: 36px; scroll-snap-align: center; color: var(--kanto-text-muted); }
+.schedule-time-wheel button[aria-selected=true] { border-radius: 8px; background: var(--kanto-selected); color: var(--kanto-text-primary); }
+.kanto-app[data-phone=true] .schedule-time-wheel button { min-height: 44px; }
+.schedule-text-row { display: grid; gap: 4px; padding: 8px 12px; color: var(--kanto-text-muted); font-size: 12px; }
+.schedule-text-row textarea { resize:none; }
+.schedule-text-row :is(input,textarea) { width: 100%; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--kanto-text-primary); font-size: 13px; line-height: 1.5; }
+.schedule-editor-row .sk-seg { display: inline-flex; flex: none; border-radius: 8px; background: var(--kanto-raised); padding: 2px; }
+.schedule-editor-row .sk-seg button { min-height: 28px; border-radius: 6px; padding: 0 8px; color: var(--kanto-text-muted); }
+.schedule-editor-row .sk-seg button.on { background: var(--kanto-selected); color: var(--kanto-text-primary); }
+.kanto-app[data-phone=true] .schedule-editor-row .sk-seg button { min-height: 44px; }
+.schedule-form-card > * + * { border-top: 1px solid var(--kanto-border); }
+.desktop-schedule-editor .schedule-actions .grow { flex: 1; }
+.kanto-app[data-phone=true] .desktop-schedule-overlay { align-items: end; padding: 0; }
+.kanto-app[data-phone=true] .desktop-schedule-editor { width: 100%; max-height: 92dvh; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+.kanto-app[data-phone=true] .desktop-schedule-editor { height:90dvh; }
+.kanto-app[data-phone=true] .desktop-schedule-editor .schedule-actions .sk-btn { flex:1; }
+.kanto-app[data-phone=true] .desktop-schedule-head button { min-height: 44px; }
+.kanto-app[data-phone=true] .desktop-schedule-body { padding-inline: 12px; }
+
+.phone-schedules { display:flex; flex:1; flex-direction:column; min-height:0; }
+.phone-schedules .pd-bar { gap:8px; padding:4px 12px; }
+.phone-schedules .pd-bar h1 { flex:1; }
+.phone-schedules-scroll { flex:1; overflow-y:auto; min-height:0; }
+.phone-schedules-inner { padding:16px 12px 32px; }
+/* The list: one hairline card of rows per day, as the settings kit draws them, so the
+   Scheduled page looks the same in the main column, in Settings and on the phone. */
+.schedule-list { display:grid; gap:24px; }
+.schedule-list .sk-section-head { display:flex; align-items:center; gap:12px; margin-bottom:8px; }
+.schedule-list .sk-section-head h2 { margin:0; color:var(--muted,var(--kanto-text-muted)); font-size:12px; font-weight:500; line-height:16px; }
+.schedule-list .sk-section-head .sk-count { margin-left:6px; font-weight:400; font-variant-numeric:tabular-nums; }
+.schedule-list .sk-card { overflow:hidden; border:1px solid var(--line,var(--kanto-border)); border-radius:10px; background:var(--panel,var(--kanto-panel)); }
+.schedule-list .sk-row { display:flex; align-items:center; gap:12px; min-height:44px; padding:7px 12px; border-bottom:1px solid var(--line,var(--kanto-border)); }
+.schedule-list .sk-row:has(.sk-row-meta) { min-height:56px; }
+.schedule-list .sk-card > :last-child, .schedule-list .sk-row:last-child { border-bottom:0; }
+@media (hover:hover) { .schedule-list .sk-row.clickable:hover, .schedule-list .sk-add-row:hover:enabled { background:var(--hover,var(--kanto-hover)); } }
+.schedule-list .sk-row-main { display:flex; flex:1; align-items:center; gap:12px; min-width:0; padding:0; border:0; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.schedule-list .sk-row-icon { display:grid; flex:none; place-items:center; width:16px; height:16px; color:var(--secondary,var(--kanto-text-secondary)); }
+.schedule-list .sk-row-icon svg { width:16px; height:16px; }
+.schedule-list .schedule-mark { overflow:visible; }
+.schedule-list .schedule-mark > .bot-avatar { flex:none; margin:-2px; }
+.schedule-list .sk-row-text { display:grid; flex:1; min-width:0; }
+.schedule-list .sk-row-title { overflow:hidden; color:var(--text,var(--kanto-text-primary)); font-size:14px; font-weight:500; line-height:20px; text-overflow:ellipsis; white-space:nowrap; }
+.schedule-list .sk-row-meta { overflow:hidden; color:var(--muted,var(--kanto-text-muted)); font-size:12.5px; line-height:16px; text-overflow:ellipsis; white-space:nowrap; }
+.schedule-list .sk-row-end { display:flex; flex:none; align-items:center; gap:10px; }
+.schedule-list .sk-chip { display:inline-flex; align-items:center; min-height:20px; padding:0 8px; border-radius:999px; background:var(--raised,var(--kanto-raised)); color:var(--secondary,var(--kanto-text-secondary)); font-size:11.5px; font-weight:500; white-space:nowrap; }
+.schedule-list .schedule-next { color:var(--secondary,var(--kanto-text-secondary)); font-size:12.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.schedule-list .sk-add-row { display:flex; align-items:center; gap:12px; width:100%; min-height:44px; padding:8px 12px; border:0; border-top:1px solid var(--line,var(--kanto-border)); background:none; color:var(--secondary,var(--kanto-text-secondary)); font:inherit; text-align:left; cursor:pointer; }
+.schedule-list .sk-add-row:first-child { border-top:0; }
+.schedule-list .sk-add-row .sk-add-icon { display:grid; flex:none; place-items:center; width:16px; color:var(--muted,var(--kanto-text-muted)); }
+.schedule-list .sk-add-row:disabled { opacity:.6; cursor:default; }
+.schedule-list .sk-empty-line { display:flex; align-items:center; min-height:44px; margin:0; padding:8px 12px 8px 40px; color:var(--muted,var(--kanto-text-muted)); }
+.schedule-list .sk-context-alert { display:flex; align-items:center; gap:12px; }
+.schedule-list .sk-alert { margin:0; color:var(--secondary,var(--kanto-text-secondary)); font-size:12.5px; }
+.kanto-app[data-phone=true] .schedule-list .sk-row { min-height:48px; padding:8px 16px; }
+.kanto-app[data-phone=true] .schedule-list .sk-row:has(.sk-row-meta) { min-height:60px; }
+.kanto-app[data-phone=true] .schedule-list .sk-row-icon { width:28px; height:28px; }
+.kanto-app[data-phone=true] .schedule-list .sk-add-row { min-height:48px; padding:12px 16px; font-size:15px; }
+
+.desktop-schedule-editor .sk-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 1px solid var(--kanto-border); border-radius: 8px; font-size: 13px; }
+.desktop-schedule-editor .sk-btn:hover:not(:disabled) { background: var(--kanto-hover); }
+.kanto-app[data-phone=true] .desktop-schedule-editor .sk-btn { min-height: 44px; }
+.schedule-actions .sk-btn.primary { background: var(--kanto-text-primary); color: var(--kanto-canvas); }
+.schedule-actions .sk-btn.danger { border-color: transparent; color: var(--kanto-danger); }
+.schedule-actions .sk-btn:disabled { opacity: .45; }
+
+/* A saved schedule opens as its own page over the list (mock SchedulePage),
+   under the Scheduled title bar on desktop and over the whole sheet on the phone;
+   a run opens as a page over it. The page keeps the list's column. */
+.desktop-scheduled-view, .phone-schedules { position:relative; }
+.desktop-schedule-overlay:not([hidden]):has(> .schedule-page) { display:contents; }
+/* The page's own box covers the whole view (the phone's bar too), so its pages sit at its top. */
+:is(.desktop-scheduled-view, .phone-schedules) > .desktop-schedule-overlay > .settings-release.schedule-page { position:absolute; inset:0; z-index:5; background:none; }
+.kanto-app[data-phone=false] .desktop-scheduled-view .settings-release.schedule-page .sk-detail { inset:0; }
+.kanto-app[data-phone=false] .desktop-scheduled-view .settings-release.schedule-page .sk-detail-scroll { padding-inline:32px; scrollbar-gutter:auto; scrollbar-width:thin; }
+.kanto-app[data-phone=false] .desktop-scheduled-view .settings-release.schedule-page .sk-detail-body { max-width:1176px; }
+/* The wide list: the page title over the day cards, on the Dashboard's column. */
+.desktop-scheduled-inner.schedule-list { gap:28px; }
+.desktop-scheduled-inner > .sk-page-title { margin:0 0 -4px; color:var(--text,var(--kanto-text-primary)); font-size:20px; font-weight:600; line-height:28px; letter-spacing:-.015em; }
+/* Editor rows: a 14px label, the value as quiet text with its chevron; Repeat's segment at the row's end. */
+.schedule-editor-row > span:first-child { font-size:14px; font-weight:500; }
+.kanto-app[data-phone=false] .settings-release.schedule-page .schedule-editor-row button[aria-haspopup=listbox] { width:auto; padding-inline:0; border-color:transparent; background:transparent; color:var(--kanto-text-secondary); }
+.kanto-app[data-phone=false] .settings-release.schedule-page .schedule-editor-row { padding-left:40px; }
+.schedule-seg-line { flex-wrap:wrap; }
+/* The phone: Repeat and Days fill their own line in the mock's plain segment, over the
+   settings kit's framed fit-content pill (the mock frames it on wide screens only). */
+.kanto-app[data-phone=true] .schedule-form-card .schedule-editor-row:has(> .schedule-days) { flex-wrap:wrap; }
+.kanto-app[data-phone=true] .schedule-form-card .schedule-editor-row > .sk-seg:is(.sk-seg) { display:flex; flex:1 0 100%; width:100%; height:auto; padding:2px; border-radius:8px; background:var(--kanto-raised); box-shadow:none; }
+.kanto-app[data-phone=true] .schedule-form-card .schedule-editor-row > .sk-seg:is(.sk-seg) > button { flex:1 1 0; min-width:0; height:auto; min-height:44px; border-radius:6px; box-shadow:none; font-size:13px; }
+.kanto-app[data-phone=true] .schedule-form-card .schedule-editor-row > .sk-seg:is(.sk-seg) > button.on { background:var(--kanto-selected); color:var(--kanto-text-primary); }
+.settings-release .sk-card.run-report { display:grid; gap:10px; padding:14px 16px; color:var(--secondary); font-size:13px; line-height:1.6; }
+.settings-release .run-report p { margin:0; }
+.kanto-app[data-phone] .settings-release.schedule-page .schedule-time .schedule-editor-row { padding-left: 0; }
+/* Runs with: the composer's agent | model pill at the row's end; its menu opens downward with the composer's look. */
+.schedule-runs-with { display:flex; justify-content:flex-end; min-width:0; max-width:70%; }
+/* The phone's Agent and Model sheets. */
+.schedule-sheet-host { display:contents; }
+.schedule-sheet-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 0 6px 4px; }
+.schedule-sheet-head h2 { margin:0; color:var(--kanto-text-primary); font-size:15px; font-weight:600; }
+.schedule-sheet-host .schedule-time { padding:0 0 4px; }
+.schedule-sheet-host .schedule-time-wheel { max-height:220px; }
+.schedule-sheet-host .schedule-time-wheel button { min-height:44px; font-size:17px; }
+.schedule-sheet-host .schedule-time .schedule-actions .sk-btn { flex:1; min-height:44px; }
+/* A picker row's popover on wide screens: by its row, flipped up when there is no room below. */
+.schedule-pop-scrim { position:fixed; inset:0; z-index:4600; border:0; background:transparent; cursor:default; }
+.schedule-pop { position:fixed; z-index:4601; display:flex; flex-direction:column; max-height:min(420px,var(--se-room,420px)); overflow:auto; padding:6px; border:1px solid var(--kanto-border); border-radius:12px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 8px 24px rgb(0 0 0 / .12); outline:0; }
+.schedule-pop[data-placed=false] { opacity:0; pointer-events:none; }
+.schedule-pop :is(.schedule-time,.schedule-zone) { padding:6px; }
+/* A picker's options (the Day list). */
+.schedule-options { display:flex; flex-direction:column; gap:1px; min-height:0; overflow-y:auto; }
+.schedule-option { display:flex; flex:none; align-items:center; gap:10px; width:100%; min-height:32px; padding:5px 8px; border-radius:6px; color:var(--kanto-text-primary); font-size:13px; text-align:left; }
+@media (hover:hover) { .schedule-option:hover { background:var(--kanto-hover); } }
+.schedule-option:focus-visible { outline:0; background:var(--kanto-hover); }
+.schedule-option-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.schedule-sheet-host .schedule-options { max-height:calc(80dvh - 72px); }
+.schedule-sheet-host .schedule-option { min-height:48px; padding:8px 12px; border-radius:10px; font-size:14px; }
+.schedule-sheet-title { margin:0 0 8px; padding:0 4px; color:var(--kanto-text-primary); font-size:15px; font-weight:600; }
+/* The time zone list inside the time picker. */
+.schedule-zone { display:grid; gap:8px; padding:12px; }
+.schedule-zone-head { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:500; }
+.schedule-zone-back { display:grid; place-items:center; width:32px; height:32px; border-radius:8px; color:var(--kanto-text-muted); }
+.schedule-zone-back:hover { background:var(--kanto-hover); }
+.schedule-zone-search { display:flex; align-items:center; gap:8px; min-height:36px; padding:0 10px; border:1px solid var(--kanto-border); border-radius:8px; color:var(--kanto-text-muted); }
+.schedule-zone-search input { flex:1; min-width:0; border:0; background:transparent; color:var(--kanto-text-primary); font-size:13px; outline:none; }
+.schedule-zone-options { display:grid; max-height:280px; overflow-y:auto; }
+.schedule-zone-option { display:flex; align-items:center; gap:12px; min-height:44px; padding:6px 8px; border-radius:8px; text-align:left; }
+.schedule-zone-option:hover { background:var(--kanto-hover); }
+.schedule-zone-text { display:grid; flex:1; min-width:0; font-size:13px; }
+.schedule-zone-text small { overflow:hidden; color:var(--kanto-text-muted); font-size:11.5px; text-overflow:ellipsis; white-space:nowrap; }
+.schedule-zone-none { margin:0; padding:12px 8px; color:var(--kanto-text-muted); font-size:13px; }
+.kanto-app[data-phone=true] .schedule-zone-back { width:44px; height:44px; }
+.kanto-app[data-phone=true] .schedule-zone-option { min-height:50px; }

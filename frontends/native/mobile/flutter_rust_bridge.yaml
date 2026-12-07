@@ -1,0 +1,4 @@
+# Generates the Rust glue in mobile_bridge and the Dart bindings in lib/src/rust.
+rust_root: ../mobile_bridge/
+rust_input: crate::api
+dart_output: lib/src/rust

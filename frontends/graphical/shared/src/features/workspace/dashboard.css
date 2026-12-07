@@ -1,0 +1,326 @@
+/* Wide dashboard: Needs you and Upkeep, Running beside Scheduled, today as a
+   timeline, then what got done. Sizes, spacing and colours from the crisp
+   mock's dashboard.css and needs.css; lists are cards of the one settings Row
+   (the mock's sk-surface). The kind hues are tokens in desktop-dark.css and
+   desktop-light.css. */
+.dash { --mark: 12px;
+  display: flex; flex-direction: column; height: 100%; min-height: 0; container-type: inline-size; color: var(--text); font-size: var(--text-base, 13px); }
+.dash [data-kind=chat] { --kind: var(--kind-chat); } .dash [data-kind=subagent] { --kind: var(--kind-subagent); } .dash [data-kind=bot] { --kind: var(--kind-bot); } .dash [data-kind=workflow] { --kind: var(--kind-workflow); }
+.dash button { font: inherit; cursor: pointer; }
+.dash :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dash-icon { display: inline-grid; place-items: center; flex: none; width: var(--row); height: var(--row); padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--secondary); }
+.dash-icon:hover { background: var(--hover); color: var(--text); }
+.dash svg.dash-glyph { flex: none; }
+
+.dash-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+/* Sections carry their own bottom space, so one that folds away takes its gap with it. */
+.dash-page { display: flex; flex-direction: column; max-width: 1240px; margin: 0 auto; padding: 24px 32px 16px; }
+.dash-section { min-width: 0; margin-bottom: 32px; }
+.dash-fold > .dash-fold-body > .dash-section { margin-bottom: 0; padding-bottom: 32px; }
+.dash-pair { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: 24px; align-items: start; }
+.dash-notice { margin: -8px 0 20px; color: var(--secondary); font-size: 12px; }
+
+.dash .sk-page-title { margin: 0 0 20px; color: var(--text); font-size: 20px; font-weight: 600; line-height: 28px; letter-spacing: -.015em; }
+.dash-label { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; color: var(--text); font-size: 13px; font-weight: 600; line-height: 20px; }
+.dash-label span { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.dash-none { margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px !important; text-align: left; }
+.dash-none-link:hover { color: var(--text); }
+.dash-partial { margin-bottom: 8px; }
+.dash-history { margin-bottom: 8px; }
+.dash-card { border: 1px solid var(--line); border-radius: var(--radius-panel, 10px); background: var(--content); overflow: visible; }
+
+/* The settings kit, as the mock's desktop settings draw it. */
+.dash .sk-card { border: 1px solid var(--line); border-radius: var(--radius-panel, 10px); background: var(--panel); }
+.dash .sk-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 7px 12px; border-bottom: 1px solid var(--line); box-sizing: border-box; }
+.dash .sk-row:has(.sk-row-meta) { min-height: 56px; }
+.dash .sk-row:first-child { border-radius: 9px 9px 0 0; }
+.dash .sk-row:last-child { border-bottom: 0; border-radius: 0 0 9px 9px; }
+.dash .sk-row:only-child { border-radius: 9px; }
+.dash-rows > .dash-fold:first-child .sk-row { border-top-left-radius: 9px; border-top-right-radius: 9px; }
+.dash-rows > .dash-fold:not(:last-child) .sk-row:only-child { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.dash-rows > .dash-fold:not(:first-child) .sk-row:only-child { border-top-left-radius: 0; border-top-right-radius: 0; }
+@media (hover: hover) { .dash .sk-row.clickable:hover { background: var(--hover); } }
+.dash .sk-row-main { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
+.dash button.sk-row-main:focus-visible { outline: 0; }
+.dash .sk-row:has(button.sk-row-main:focus-visible) { background: var(--hover); }
+.dash .sk-row-icon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--secondary); }
+/* A face is 20px and overflows the 16px slot evenly, so titles keep one column. */
+.dash .sk-row-icon > :is(.bot-avatar, .bot-cluster) { flex: none; margin: -2px; }
+.dash .sk-row-icon > svg { width: 16px; height: 16px; }
+.dash .sk-row-icon > .k-spinner, .dash .sk-row-icon > svg.k-mark { width: var(--mark); height: var(--mark); }
+.dash .sk-row-face { overflow: visible; }
+.dash .sk-row-text { display: grid; flex: 1; gap: 0; min-width: 0; }
+.dash .sk-row-title { overflow: hidden; color: var(--text); font-size: 14px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.dash .sk-row-meta { overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.dash .sk-row-end { display: flex; flex: none; align-items: center; gap: 8px; color: var(--secondary); font-size: var(--text-small); }
+.dash .sk-chevron { display: inline-flex; flex: none; color: var(--muted); }
+.dash .sk-row.clickable:hover .sk-chevron { color: var(--text); }
+.dash .sk-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--row); height: var(--row); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--text); font-size: var(--text-small) !important; font-weight: 500 !important; white-space: nowrap; transition: background .12s ease; }
+@media (hover: hover) { .dash .sk-btn:hover:not(:disabled) { background: var(--hover); } }
+.dash .sk-btn:disabled { opacity: .5; cursor: default; }
+.dash .sk-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 8px; border: 0; border-radius: 999px; background: var(--raised); color: var(--secondary); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.dash .sk-chip.bad { background: color-mix(in srgb, #e5534b 16%, transparent); color: #e5534b; }
+.dash .sk-input { width: 100%; min-width: 0; min-height: var(--row); height: var(--row); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--text); font-size: var(--text-base); }
+.dash .sk-input:focus, .dash .sk-input:focus-visible { outline: 0; border-color: var(--secondary); box-shadow: none; }
+.dash .sk-input::placeholder { color: var(--muted); }
+.dash .sk-more-row { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 40px; padding: 0 14px 0 40px; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; background: none; color: var(--muted); font-size: 13px !important; text-align: left; }
+@media (hover: hover) { .dash .sk-more-row:hover { background: var(--hover); color: var(--text); } }
+.dash .sk-more-chevron { display: inline-grid; }
+
+/* The one working indicator and the ring it closes into, as the mock's spinner.css. */
+.k-spinner { display: inline-block; flex: none; box-sizing: border-box; width: var(--mark, 12px); height: var(--mark, 12px); border: calc(var(--mark, 12px) / 8) solid var(--mark-track, color-mix(in srgb, var(--muted) 40%, transparent)); border-top-color: var(--accent); border-radius: 50%; animation: k-spin .9s linear infinite; }
+@keyframes k-spin { to { transform: rotate(360deg); } }
+.k-mark { flex: none; width: var(--mark, 12px); height: var(--mark, 12px); overflow: visible; fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.k-mark[data-state=failed] { stroke: var(--red); }
+
+/* Rows come and go by folding: open, sliding open, or sliding shut. */
+.dash-fold { display: grid; grid-template-rows: 1fr; min-width: 0; transition: grid-template-rows .22s cubic-bezier(.33, 1, .68, 1); }
+.dash-fold-body { min-width: 0; min-height: 0; }
+.dash-fold:not([data-fold=open]) > .dash-fold-body { overflow: hidden; }
+.dash-fold[data-fold=shut] { grid-template-rows: 0fr; pointer-events: none; }
+.dash-fold[data-fold=enter] { animation: dash-fold-in .22s cubic-bezier(.33, 1, .68, 1); }
+@keyframes dash-fold-in { from { grid-template-rows: 0fr; } }
+/* Now slides sideways in the day row. */
+.dash-fold.dash-now-fold { grid-template-rows: none; grid-template-columns: 1fr; transition-property: grid-template-columns; }
+.dash-fold.dash-now-fold[data-fold=shut] { grid-template-columns: 0fr; }
+.dash-fold.dash-now-fold[data-fold=enter] { animation-name: dash-fold-side; }
+@keyframes dash-fold-side { from { grid-template-columns: 0fr; } }
+
+/* Needs you: one row per request (the mock's NeedsRow). */
+.needs-list { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel, 10px); background: var(--content); }
+.needs-list > .need-item + .need-item > .dash-fold-body { border-top: 1px solid var(--line); }
+.need-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; grid-template-areas: "lead head ago actions" "lead text ago actions" ". answer answer answer"; grid-template-rows: 20px 20px auto; align-items: center; column-gap: 12px; row-gap: 0; min-height: 56px; padding: 8px 14px; box-sizing: border-box; }
+@media (hover: hover) { .need-row:hover { background: var(--hover); } }
+.need-lead { grid-area: lead; display: grid; place-items: center; width: 20px; height: 20px; color: var(--secondary); }
+.need-lead > svg { width: 16px; height: 16px; }
+.need-lead.bad { color: var(--red); }
+.need-head { grid-area: head; display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: 20px; white-space: nowrap; }
+.need-who { flex: none; max-width: 70%; padding: 0; border: 0; background: none; overflow: hidden; color: var(--text); font-size: 14px !important; font-weight: 500 !important; text-align: left; text-overflow: ellipsis; }
+button.need-who:hover { text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+.need-where { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; }
+.need-ago { grid-area: ago; justify-self: end; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 20px; }
+.need-text { grid-area: text; display: flex; gap: 6px; min-width: 0; color: var(--secondary); font-size: 13px; line-height: 20px; }
+.need-text > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.need-text > .need-what { flex: none; }
+.need-text code { padding: 0 5px; border-radius: 5px; background: var(--raised); color: var(--text); font-family: var(--mono-font, ui-monospace, monospace); font-size: 12px; }
+.need-buttons { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 26px; }
+.need-buttons .sk-btn { min-height: 26px; height: 26px; padding: 0 10px; font-size: 12.5px !important; }
+/* What you chose, in the buttons' place, until the row leaves. */
+.need-settled { display: inline-flex; align-items: center; gap: 5px; color: var(--secondary); font-size: 12.5px; white-space: nowrap; animation: need-settled .14s ease-out; }
+@keyframes need-settled { from { opacity: 0; } }
+.need-settled svg { color: var(--green); }
+/* Sign in's dialog sits over the page; its wrapper only lends the settings dialog styles. */
+.need-sign-in-dialog { display: contents; }
+.need-sign-in { margin: 0; color: var(--secondary); font-size: 13px; line-height: 1.5; }
+.need-row.settled :is(.need-head, .need-text, .need-lead, .need-ago) { opacity: .55; transition: opacity .2s; }
+.need-answer { grid-area: answer; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.need-answer .sk-input { flex: 1 1 180px; width: auto; min-height: 30px; height: 30px; }
+.need-answer .sk-btn { min-height: 30px; height: 30px; }
+.need-row.answering { background: var(--hover); }
+/* "Show all N" is the kit MoreRow: its label on the rows' title column. */
+.needs-all .sk-more-row { padding-left: calc(14px + 20px + 12px); }
+
+/* Lists: a card of the one Row. The face fills the 20px icon slot, so titles share the column. */
+.dash-when { color: var(--secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dash-row.stopped .sk-row-title { color: var(--secondary); }
+/* Upkeep: the word on the right says where it gets fixed. */
+.dash .dash-act { min-height: 26px; height: 26px; padding: 0 10px; font-size: 12.5px !important; pointer-events: none; }
+/* Stop sits where the timer is, on hover or focus. */
+.dash .dash-stop { display: none; place-items: center; width: 28px; height: 28px; margin: 0 -6px 0 -4px; padding: 0; border: 0; border-radius: 6px; background: none; }
+.dash-stop i { width: 9px; height: 9px; border-radius: 2px; background: var(--text); }
+.dash .dash-stop:hover:enabled { background: var(--selected); }
+.dash .dash-stop:disabled { opacity: .5; cursor: default; }
+.dash-row:is(:hover, :focus-within) .dash-stop { display: grid; }
+.dash-row:is(:hover, :focus-within) .dash-when:has(+ .dash-stop) { display: none; }
+
+/* A fresh install: one line and where to start. */
+.dash-start { display: grid; justify-items: center; gap: 6px; margin: 8px 0 32px; padding: 44px 24px; border: 1px dashed var(--line-strong, var(--line)); border-radius: var(--radius-panel, 10px); text-align: center; }
+.dash-start h2 { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.dash-start p { margin: 0; color: var(--muted); }
+.dash-start div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+
+/* The day row: step days, Now when away from the clock, zoom. */
+.dash-dayrow { align-items: center; }
+.dash-days { display: inline-flex; align-items: center; gap: 2px; margin-left: -6px; }
+.dash-days h2 { min-width: 64px; margin: 0; color: var(--text); font-size: 13px; font-weight: 600; text-align: center; }
+.dash-days .dash-icon, .dash-zoom .dash-icon { width: 24px; height: 24px; border-radius: 6px; color: var(--muted); }
+.dash-days .dash-icon:first-child svg { transform: rotate(180deg); }
+.dash-days .dash-icon:hover:enabled, .dash-zoom .dash-icon:hover { color: var(--text); }
+.dash-days .dash-icon:disabled { opacity: .3; cursor: default; }
+.dash-days .dash-icon:disabled:hover { background: transparent; }
+.dash-dayrow-end { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.dash-zoom { display: inline-flex; gap: 2px; }
+.dash-now { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px 0 8px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: 11.5px !important; font-weight: 600 !important; white-space: nowrap; }
+.dash-now i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: dash-now 1.8s ease-out infinite; }
+@keyframes dash-now { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent); } 70% { box-shadow: 0 0 0 4px transparent; } }
+.dash-now:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
+/* The day as a timeline card. */
+.dash-timeline { padding: 12px 16px 10px; background: linear-gradient(180deg, color-mix(in srgb, var(--content) 92%, var(--text)) 0, var(--content) 56px); }
+.tl { --label: 132px; --gap: 14px; position: relative; font-size: 12px; }
+.tl-axis, .tl-lane { display: grid; grid-template-columns: var(--label) minmax(0, 1fr); gap: var(--gap); }
+.tl-axis > div { position: relative; height: 22px; }
+.tl-axis small { position: absolute; top: 2px; transform: translateX(-50%); color: var(--muted); font: 500 10.5px var(--mono-font); font-variant-numeric: tabular-nums; letter-spacing: .02em; white-space: nowrap; }
+.tl-axis small.edge { transform: none; }
+.tl-now-tag { position: absolute; top: -1px; left: calc(var(--now) * 100%); display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px 0 6px; border-radius: 9px; background: var(--text); color: var(--bg); font: 600 10.5px var(--mono-font); font-variant-numeric: tabular-nums; transform: translateX(-50%); white-space: nowrap; z-index: 3; }
+.tl-now-tag i { position: relative; width: 6px; height: 6px; border-radius: 50%; background: var(--bg); }
+.tl-now-tag i::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid var(--bg); opacity: 0; animation: tl-pulse 2s ease-out infinite; }
+@keyframes tl-pulse { 0% { transform: scale(.4); opacity: .9; } 100% { transform: scale(1.3); opacity: 0; } }
+.tl-body { position: relative; border-radius: 6px; cursor: grab; outline-offset: 4px; }
+.tl-body.dragging { cursor: grabbing; user-select: none; }
+.tl-body:focus { outline: 0; } .tl-body:focus-visible { outline: 2px solid var(--accent); }
+.tl-clip { position: absolute; inset: 0; overflow: hidden; }
+.tl-lane { padding: 6px 0; border-top: 1px solid var(--line); }
+.tl-lane-label { display: grid; align-content: start; gap: 1px; padding-top: 6px; min-width: 0; }
+.tl-lane-label strong { overflow: hidden; font-size: 12.5px; font-weight: 600; letter-spacing: -.005em; text-overflow: ellipsis; white-space: nowrap; }
+.tl-lane-label small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tl-track { position: relative; min-width: 0; touch-action: pan-y; }
+.tl-grid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+.tl-grid.day { background: var(--line-strong, var(--line)); width: 2px; margin-left: -1px; }
+.tl-axis small.day { color: var(--secondary); font-weight: 600; }
+/* One now line and one shaded future across every lane, placed in track coordinates. */
+.tl-now, .tl-future { position: absolute; top: 0; bottom: 0; left: calc(var(--label) + var(--gap) + (100% - var(--label) - var(--gap)) * var(--now)); pointer-events: none; }
+.tl-now { width: 1px; background: var(--text); opacity: .85; z-index: 2; }
+.tl-now::before { content: ''; position: absolute; top: -2px; bottom: -2px; left: -2px; width: 5px; border-radius: 3px; background: var(--text); opacity: .18; filter: blur(2px); }
+.tl-now::after { content: ''; position: absolute; top: 0; bottom: 0; right: 1px; width: 56px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 5%, transparent)); }
+.tl-future { right: 0; background: repeating-linear-gradient(-55deg, transparent 0 7px, var(--line) 7px 8px); opacity: var(--tl-future-opacity, .7); z-index: 0; }
+.tl-future.all { left: calc(var(--label) + var(--gap)); }
+
+/* Bars: the kind's colour with a lit top edge; live ones glow and keep growing. A short bar's title sits after it. */
+.tl-bar { position: absolute; display: flex; align-items: center; gap: 7px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--text); font-size: 11.5px !important; font-weight: 500 !important; white-space: nowrap; text-align: left; z-index: 1; }
+.tl-fill { position: relative; display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 8px 0 7px; border-radius: 7px; overflow: hidden; font-style: normal; color: #fff;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--kind) 88%, white), color-mix(in srgb, var(--kind) 86%, black));
+  box-shadow: var(--tl-fill-shadow, inset 0 1px 0 rgb(255 255 255 / .28), inset 0 -1px 0 rgb(0 0 0 / .18), 0 1px 2px rgb(0 0 0 / .25));
+  transition: box-shadow .18s, filter .18s, width .4s linear; }
+.tl-body.dragging .tl-fill { transition: none; }
+.tl-fill span { overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgb(0 0 0 / .25); }
+.tl-fill > svg { flex: none; width: 11px; height: 11px; color: #fff; }
+.tl-fill > .bot-avatar { flex: none; }
+.tl-after { min-width:0; overflow:hidden; text-overflow:ellipsis; color: var(--secondary); font-size: 11.5px; transition: color .15s; }
+.tl-bar:hover .tl-after, .tl-bar:focus-visible .tl-after { color: var(--text); }
+.tl-bar:hover .tl-fill, .tl-bar:focus-visible .tl-fill { z-index: 4; filter: brightness(1.1) saturate(1.05); box-shadow: inset 0 1px 0 rgb(255 255 255 / .3), 0 4px 16px color-mix(in srgb, var(--kind) 45%, transparent); }
+.tl-bar:hover, .tl-bar:focus-visible { z-index: 4; }
+.tl-bar.live .tl-fill { box-shadow: inset 0 1px 0 rgb(255 255 255 / .32), 0 0 0 1px color-mix(in srgb, var(--kind) 35%, transparent), 0 2px 18px color-mix(in srgb, var(--kind) 55%, transparent), 0 0 4px color-mix(in srgb, var(--kind) 60%, transparent); }
+.tl-bar.live .tl-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 25%, rgb(255 255 255 / .28) 50%, transparent 75%); background-size: 250% 100%; animation: tl-sheen 2.8s ease-in-out infinite; pointer-events: none; }
+.tl-bar.live .tl-fill::before { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 3px; background: #fff; opacity: .9; box-shadow: 0 0 10px 2px #fff; }
+@keyframes tl-sheen { 0% { background-position: 250% 0; } 55%, 100% { background-position: -250% 0; } }
+.tl-bar.cut .tl-fill { border-radius: 0 7px 7px 0; }
+.tl-bar.cut .tl-fill::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 12px; background: linear-gradient(90deg, var(--content), transparent); opacity: .5; pointer-events: none; }
+.tl-bar.live.cut .tl-fill::after { background: linear-gradient(100deg, transparent 25%, rgb(255 255 255 / .28) 50%, transparent 75%); background-size: 250% 100%; width: auto; left: 0; right: 0; opacity: 1; }
+.tl-bar.stopped .tl-fill { background: transparent; color: var(--secondary); text-shadow: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kind) 55%, transparent), inset 3px 0 0 var(--kind); }
+.tl-bar.stopped .tl-fill span { text-shadow: none; }
+.tl-bar.stopped .tl-fill::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(-55deg, transparent 0 5px, color-mix(in srgb, var(--kind) 18%, transparent) 5px 6px); pointer-events: none; }
+.dash .tl-bar.failed { --kind: var(--red); }
+.tl-bar.failed .tl-fill { background: linear-gradient(180deg, color-mix(in srgb, var(--red) 70%, var(--content)), color-mix(in srgb, var(--red) 55%, var(--content))); }
+/* A scheduled run past now: a dashed outline where it will start. */
+.tl-ghost { position: absolute; display: flex; align-items: center; gap: 5px; max-width: 46%; padding: 0 8px 0 6px; border: 1px dashed var(--line-strong, var(--line)); border-radius: 5px; background: none; color: var(--secondary); font-size: 11.5px !important; white-space: nowrap; z-index: 1; transition: color .15s, border-color .15s; }
+.tl-ghost::before { content: ''; position: absolute; top: -3px; bottom: -3px; left: -1px; width: 2px; border-radius: 1px; background: var(--secondary); }
+.tl-ghost.flip { transform: translateX(-100%); } .tl-ghost.flip::before { left: auto; right: -1px; }
+.tl-ghost span { overflow: hidden; text-overflow: ellipsis; }
+.tl-ghost:hover { color: var(--text); border-color: var(--secondary); }
+/* A ghost whose label gave way: its marker only. */
+.tl-ghost-mark { position: absolute; width: 10px; margin-left: -5px; padding: 0; border: 0; background: none; z-index: 1; }
+.tl-ghost-mark::before { content: ''; position: absolute; top: -3px; bottom: -3px; left: 4px; width: 2px; border-radius: 1px; background: var(--secondary); transition: background .15s; }
+.tl-ghost-mark:hover::before { background: var(--text); }
+.tl-tip { position: absolute; z-index: 6; display: grid; gap: 3px; width: max-content; max-width: min(320px, 60cqw); padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised, var(--panel)); box-shadow: var(--shadow); color: var(--secondary); font-size: 11.5px; line-height: 1.45; pointer-events: none; animation: tl-tip .14s ease-out; }
+.tl-tip.flip { transform: translateX(-100%); }
+.tl-tip strong { color: var(--text); font-size: 12.5px; font-weight: 600; }
+.tl-tip-result { color: var(--text); } .tl-tip-result[data-result=failed] { color: var(--red); } .tl-tip-result[data-result=stopped] { color: var(--muted); } .tl-tip-result[data-result=live] { color: var(--green); }
+@keyframes tl-tip { from { opacity: 0; translate: 0 -3px; } }
+.tl-quiet { margin: 0; padding: 26px 0 18px; color: var(--muted); text-align: center; }
+.tl-later { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+.tl-later button { padding: 0; border: 0; background: none; color: var(--secondary); font-size: 11.5px !important; font-variant-numeric: tabular-nums; } .tl-later button:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+/* While a drag moves: a sheet over the page that keeps the pointer. */
+.tl-capture { position: fixed; inset: 0; z-index: 90; cursor: grabbing; }
+
+/* Usage: what each account has left, then what was used. */
+.dash-usage { display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 12px; align-items: stretch; }
+.dash-usage.alone { grid-template-columns: minmax(0, 1fr); }
+.dash-left { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dash-accounts { display: flex; flex: 1; flex-wrap: wrap; gap: 12px; }
+.dash-account, .dash-used { display: flex; flex-direction: column; align-items: stretch; padding: 14px 16px 14px; text-align: left; transition: border-color .15s, background .15s; }
+.dash-account { flex: 1 1 208px; min-width: 0; }
+@media (hover: hover) { :is(.dash-account, .dash-used):hover { border-color: var(--line-strong, var(--line)); background: color-mix(in srgb, var(--text) 2.5%, var(--content)); } }
+/* Pay as you go: no limit that resets, just what is left, so these share one strip. */
+.dash-prepaid { display: flex; flex-wrap: wrap; padding: 4px; }
+.dash-pay { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; padding: 10px 12px 12px; border-radius: 7px; text-align: left; }
+@media (hover: hover) { .dash-pay:hover { background: var(--hover); } }
+.dash-figure.small { margin-top: 8px; }
+.dash-figure.small b { font-size: 17px; line-height: 22px; letter-spacing: -.02em; }
+.dash-pay .dash-meter { margin-top: 8px; }
+.dash-account-head { display: flex; align-items: center; gap: 7px; min-width: 0; height: 20px; }
+.dash-account-head .settings-provider-mark { width: 16px; height: 16px; color: var(--text); }
+.dash-account-head .provider-mask { width: 15px; height: 15px; }
+.dash-account-head strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.dash-account-sub { overflow: hidden; margin-top: 1px; color: var(--muted); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+/* The one big number on a tile: proportional figures, so "121" doesn't sit loose. */
+.dash-figure { display: flex; align-items: baseline; gap: 6px; margin-top: 14px; white-space: nowrap; }
+.dash-figure b { color: var(--text); font-size: 28px; font-weight: 600; line-height: 30px; letter-spacing: -.03em; }
+.dash-figure i { color: var(--muted); font-size: 12px; font-style: normal; }
+/* The meter drains: its fill is what is left. Colour only once a limit is close (the accent) or used up (red). */
+.dash-meter { display: block; height: 6px; margin-top: 10px; border-radius: 3px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
+.dash-meter i { display: block; height: 100%; min-width: 3px; border-radius: 3px; background: color-mix(in srgb, var(--text) 70%, transparent); transition: width .4s cubic-bezier(.2, .7, .2, 1); }
+.dash-meter.thin { height: 3px; margin: 0; }
+.dash-account-note { overflow: hidden; margin-top: 8px; color: var(--secondary); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dash-window { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dash-window > span:last-child { color: var(--secondary); }
+[data-level=low] > .dash-figure b, .dash-window[data-level=low] > span:last-child { color: var(--accent); }
+[data-level=low] > .dash-meter i, .dash-window[data-level=low] .dash-meter i { background: var(--accent); }
+[data-level=out] > .dash-figure b, .dash-window[data-level=out] > span:last-child { color: var(--red); }
+[data-level=out] > .dash-meter, .dash-window[data-level=out] .dash-meter { background: color-mix(in srgb, var(--red) 30%, transparent); }
+[data-level=out] > .dash-meter i, .dash-window[data-level=out] .dash-meter i { min-width: 0; }
+.dash-connect { display: inline-flex; border: 0; background: none; cursor: pointer; align-items: center; gap: 4px; padding: 0; color: var(--secondary); font-size: 12px; }
+.dash-connect:hover { color: var(--text); }
+
+/* Used: the day's figure, the week as bars split by provider with the usual day as a line, and who used it. */
+.dash-used-title { height: 20px; color: var(--text); font-weight: 600; line-height: 20px; }
+.dash-used .dash-figure { margin-top: 15px; }
+.dash-bars { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: 1; min-height: 104px; max-height: 190px; margin-top: 14px; }
+.dash-bar { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; min-width: 0; }
+.dash-stack { display: flex; flex-direction: column-reverse; gap: 2px; width: min(22px, 62%); border-radius: 4px 4px 0 0; overflow: hidden; opacity: .5; transition: opacity .15s, height .4s cubic-bezier(.2, .7, .2, 1); }
+.dash-stack i { display: block; flex-basis: 0; min-height: 1px; }
+.dash-bar.on .dash-stack { opacity: 1; }
+.dash-bar small { height: 18px; padding-top: 4px; color: var(--muted); font-size: 11.5px; line-height: 14px; }
+.dash-bar.on small { color: var(--text); font-weight: 600; }
+/* A usual day: one hairline across the week, named once at its end. */
+.dash-usual { position: absolute; left: 0; right: 0; height: 1px; background: var(--line-strong, var(--line)); pointer-events: none; }
+.dash-usual i { position: absolute; right: 0; bottom: 3px; color: var(--muted); font-size: 11.5px; font-style: normal; line-height: 13px; }
+.dash-legend { display: grid; gap: 5px; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); }
+.dash-legend > span { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 8px; color: var(--secondary); font-size: 12px; line-height: 16px; }
+.dash-legend i { width: 8px; height: 8px; border-radius: 2px; }
+.dash-legend span span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-legend b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.dash-account, .dash-used, .dash-pay { color: var(--text); font: inherit; cursor: pointer; }
+.dash-pay { border: 0; background: none; }
+.dash-account-head .settings-provider-mark svg { width: 15px; height: 15px; }
+
+/* Narrower panels: Used drops under the accounts as a wide card. */
+@container (max-width: 900px) {
+  .dash-usage { grid-template-columns: minmax(0, 1fr); }
+  .dash-used { display: grid; grid-template-columns: minmax(150px, auto) minmax(0, 1fr) minmax(170px, auto); grid-template-areas: "title bars legend" "figure bars legend" "note bars legend" ". bars legend"; column-gap: 28px; align-items: start; }
+  .dash-used-title { grid-area: title; } .dash-used .dash-figure { grid-area: figure; } .dash-used .dash-account-note { grid-area: note; }
+  .dash-used .dash-bars { grid-area: bars; height: 120px; margin-top: 0; }
+  .dash-used .dash-legend { grid-area: legend; align-self: center; margin-top: 0; padding-top: 0; border-top: 0; }
+}
+@container (max-width: 820px) {
+  .dash-page { padding: 20px 20px 8px; }
+  .dash-pair { grid-template-columns: minmax(0, 1fr); }
+  .tl { --label: 96px; --gap: 10px; }
+}
+@container (max-width: 620px) {
+  .dash-used { display: flex; }
+  .dash-used .dash-bars { height: auto; margin-top: 14px; }
+  .dash-used .dash-legend { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); }
+  .tl { --label: 72px; --gap: 8px; }
+}
+/* Reduced motion: things appear and go at once. */
+.kanto-main-track[data-reduced=true] :is(.dash-fold, .need-settled, .k-spinner, .dash-now i, .dash .sk-btn, .need-row.settled :is(.need-head, .need-text, .need-lead, .need-ago)) { transition: none; animation: none; }
+.kanto-main-track[data-reduced=true] :is(.dash-meter i, .dash-stack, .dash-account, .dash-used) { transition: none; }
+.kanto-main-track[data-reduced=true] .k-spinner { border-style: dotted; border-color: var(--accent); }
+/* The page tabs' views stack over the chat; only the tab in front shows. */
+.kanto-main-views { display:contents; }
+.kanto-main-track { position:relative; display:flex; flex:1; min-height:0; min-width:0; overflow:clip; }
+.kanto-main-panel { position:absolute; inset:0; display:flex; flex-direction:column; min-width:0; overflow:hidden; }
+.kanto-main-dashboard { overflow:clip; }
+.kanto-main-panel:is(.kanto-main-dashboard, .kanto-main-scheduled)[hidden] { display:none; }
+.kanto-main-chat[data-dashboard-focused=true], .kanto-main-track[data-view=scheduled] .kanto-main-chat { visibility:hidden; }

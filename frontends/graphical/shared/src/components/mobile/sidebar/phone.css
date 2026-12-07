@@ -1,0 +1,160 @@
+/* The phone drawer: the desktop sidebar sized for a thumb, after the design
+   mock's phone-sidebar.css. The mock draws the phone at 90 %, so its plain px
+   appear here at 0.9x; its zoom-divided sizes (rows, the switcher, the search
+   bar, gutters) stay whole device px through --ui-scale. */
+.mobile-drawer {
+  --pb-row: calc(44px / var(--ui-scale, 1));
+  --pb-gutter: calc(16px / var(--ui-scale, 1));
+  --pb-text: 13.5px;
+  --pb-pad: 10.8px;
+  --pb-icon: 19.8px;
+  --icon-stroke: 1.65;
+  color: var(--kanto-text-primary);
+}
+.mobile-drawer .ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mobile-drawer .lucide-icon { flex: none; width: var(--pb-icon); height: var(--pb-icon); }
+.mobile-drawer .mobile-drawer-body,
+.mobile-drawer .mobile-sidebar-retained-track { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.mobile-drawer .mobile-sidebar-retained-track[hidden] { display: none; }
+
+/* Search: a rounded field; the magnifier turns into Back while searching. */
+.mobile-drawer .mobile-search-header { flex: none; padding: 7.2px var(--pb-gutter); }
+.mobile-drawer .mobile-search-bar { display: flex; align-items: center; height: calc(48px / var(--ui-scale, 1)); padding: 1.8px; border-radius: calc(24px / var(--ui-scale, 1)); border: 1px solid var(--kanto-border); background: var(--kanto-panel); transition: background-color 200ms ease; }
+.mobile-drawer.search-mode .mobile-search-bar { background: var(--kanto-raised); }
+.mobile-drawer .mobile-search-bar:focus-within { outline: 1.8px solid var(--kanto-text-primary); outline-offset: 1.8px; }
+.kanto-app[data-focus-rings=off] .mobile-drawer .mobile-search-bar:focus-within { outline: none; }
+.mobile-drawer .phone-icon-button { position: relative; display: grid; place-items: center; flex: none; width: var(--pb-row); height: var(--pb-row); min-width: 0; min-height: 0; padding: 0; border-radius: 50%; color: var(--kanto-text-secondary); }
+.mobile-drawer .phone-icon-button:active { background: var(--kanto-selected); }
+.mobile-drawer .phone-search-symbol { display: grid; place-items: center; grid-area: 1 / 1; transition: opacity 250ms ease, transform 250ms ease; }
+.mobile-drawer .phone-search-symbol[data-symbol=back] { opacity: 0; transform: rotate(90deg) scale(.7); }
+.mobile-drawer.search-mode .phone-search-symbol[data-symbol=search] { opacity: 0; transform: rotate(-90deg) scale(.7); }
+.mobile-drawer.search-mode .phone-search-symbol[data-symbol=back] { opacity: 1; transform: none; }
+.mobile-drawer .mobile-search-text-btn { flex: 1; min-width: 0; height: 100%; min-height: 0; padding: 0 0 0 3.6px; color: var(--kanto-text-secondary); font-size: var(--pb-text); font-weight: 450; text-align: left; }
+.mobile-drawer .mobile-search-input { flex: 1; width: 0; min-width: 0; height: 100%; padding: 0 7.2px; border: 0; border-radius: 0; outline: none; background: transparent; box-shadow: none; color: var(--kanto-text-primary); font-size: var(--pb-text); }
+.mobile-drawer .mobile-search-input::placeholder { color: var(--kanto-text-muted); }
+.mobile-drawer .mobile-search-input::-webkit-search-cancel-button { display: none; }
+.mobile-drawer .mobile-search-header[data-list=true] .mobile-search-icon-btn { display: none; }
+.mobile-drawer .mobile-search-header[data-list=true] .mobile-search-input { padding-inline: 14.4px; }
+
+/* A page over the lists (all projects, one project): Back and its name. */
+.mobile-drawer .phone-browse-heading { display: flex; flex: none; align-items: center; gap: 7.2px; height: calc(56px / var(--ui-scale, 1)); padding: 0 calc(12px / var(--ui-scale, 1)); }
+.mobile-drawer .phone-browse-heading h2 { min-width: 0; margin: 0; font-size: calc(20px / var(--ui-scale, 1)); font-weight: 600; overflow-wrap: anywhere; }
+
+/* New chat, then Scheduled: two full-width rows with the same anatomy. */
+.mobile-drawer .mobile-sidebar-nav { display: flex; flex: none; flex-direction: column; gap: 1.8px; padding: 3.6px var(--pb-gutter) 7.2px; }
+.mobile-drawer .mobile-sidebar-nav[hidden] { display: none; }
+.mobile-drawer .nav-row { display: flex; align-items: center; justify-content: flex-start; gap: 10.8px; width: 100%; height: var(--pb-row); min-height: var(--pb-row); padding: 0 7.2px; border-radius: 9px; color: var(--kanto-text-primary); font-size: var(--pb-text); font-weight: 400; text-align: left; }
+.mobile-drawer .nav-row > .lucide-icon { width: 16.2px; height: 16.2px; color: inherit; }
+.mobile-drawer .nav-row:active { background: var(--kanto-hover); }
+
+/* Bots | Projects | Chats: an outlined track on the drawer with a raised tab that slides; 44px tabs inside 3px of padding. */
+.mobile-drawer .sidebar-segments { position: relative; display: flex; flex: none; height: calc(52px / var(--ui-scale, 1)); margin: 4px var(--pb-gutter) 10px; padding: 3px; border: 1px solid var(--kanto-border); border-radius: 12px; background: transparent; }
+.mobile-drawer .sidebar-tab-indicator { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 3); border-radius: 9px; background: var(--phone-segment-active); box-shadow: inset 0 0 0 1px var(--kanto-border); transition: transform .34s cubic-bezier(.22, 1, .36, 1); pointer-events: none; }
+.mobile-drawer .sidebar-segments button { position: relative; flex: 1; height: 100%; min-width: 0; min-height: 0; padding: 0 5.4px; border-radius: 9px; color: var(--kanto-text-secondary); font-size: 14.4px; font-weight: 500; transition: color .22s ease; }
+/* The tab is 44px tall inside its track; its touch area reaches the track's edge. */
+.mobile-drawer .sidebar-segments button::after { content: ""; position: absolute; inset: -4px 0; }
+.mobile-drawer .sidebar-segments button.active { color: var(--kanto-text-primary); }
+
+/* Lists run to the drawer's gutter; their actions are quiet rows at the end. */
+.mobile-drawer .sidebar-pane-scroll { flex: 1; min-height: 0; padding: 0 var(--pb-gutter) 10.8px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+/* New bot, New project and the Show all rows: quiet rows in the muted colour. */
+.mobile-drawer :is(.new-project-row, .drawer-end-row) { display: flex; align-items: center; gap: 10.8px; width: 100%; min-height: var(--pb-row); padding: 0 7.2px; border-radius: 9px; color: var(--kanto-text-muted); font-size: var(--pb-text); text-align: left; }
+.mobile-drawer :is(.new-project-row, .drawer-end-row) > .lucide-icon { width: 14.4px; height: 14.4px; }
+.mobile-drawer :is(.new-project-row, .drawer-end-row):active { background: var(--kanto-hover); }
+.mobile-drawer :is(.sidebar-empty, .sidebar-empty-note) { margin: 0; padding: 9px var(--pb-pad); color: var(--kanto-text-muted); font-size: var(--pb-text); }
+
+/* Projects: a bold name beside its folder, its count while folded and a chevron; one + at the end of the row. Its
+   first chats hang off a rail, then Show all opens the full list. */
+.mobile-drawer .project-branch { margin-bottom: 1.8px; }
+.mobile-drawer .project-row { position: relative; }
+.mobile-drawer .project-branch-heading { display: flex; align-items: center; gap: 10.8px; width: 100%; min-height: var(--pb-row); padding: 0 var(--pb-row) 0 7.2px; border-radius: 9px; color: var(--kanto-text-primary); font-size: var(--pb-text); font-weight: 600; text-align: left; }
+.mobile-drawer .project-branch-heading > .lucide-icon { width: 16.2px; height: 16.2px; color: var(--kanto-text-secondary); }
+.mobile-drawer .project-branch-heading:active { background: var(--kanto-hover); }
+.mobile-drawer .project-count { margin-left: auto; color: var(--kanto-text-muted); font-size: 11.7px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.mobile-drawer .project-chevron { display: grid; flex: none; color: var(--kanto-text-muted); }
+.mobile-drawer .project-chevron > .lucide-icon { width: 14.4px; height: 14.4px; }
+.mobile-drawer .project-branch-heading .ellipsis + .project-chevron { margin-left: auto; }
+.mobile-drawer .project-add { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: var(--pb-row); height: var(--pb-row); padding: 0; border-radius: 9px; color: var(--kanto-text-muted); }
+.mobile-drawer .project-add > .lucide-icon { width: 14.4px; height: 14.4px; }
+.mobile-drawer .project-add:active { background: var(--kanto-hover); }
+.mobile-drawer .project-tree { --rail: color-mix(in srgb, var(--kanto-text-muted) 38%, var(--kanto-sidebar)); position: relative; margin: 0 0 5.4px 18px; }
+/* The rail stops where the last elbow's curve starts, so its end is a clean corner. */
+.mobile-drawer .project-tree::before { content: ''; position: absolute; left: 0; top: 0; bottom: calc(var(--pb-row) / 2 + 7.2px); width: 1px; background: var(--rail); }
+.mobile-drawer .project-tree .chat-row.nested { position: relative; min-height: var(--pb-row); margin: 0 0 0 12.6px; padding-left: 7.2px; padding-right: 14.4px; }
+.mobile-drawer .project-tree .chat-row.nested::before { content: ''; position: absolute; left: -12.6px; top: 0; width: 10.8px; height: calc(var(--pb-row) / 2); border-bottom: 1px solid var(--rail); border-left: 1px solid var(--rail); border-bottom-left-radius: 7.2px; pointer-events: none; }
+.mobile-drawer .more-row { width: calc(100% - 12.6px); color: var(--kanto-text-muted); font-size: var(--pb-text); text-align: left; }
+.mobile-drawer :is(.more-row, .drawer-end-row) > .end-chevron { display: grid; margin-left: auto; color: var(--kanto-text-muted); }
+.mobile-drawer :is(.more-row, .drawer-end-row) > .end-chevron > .lucide-icon { width: 13.5px; height: 13.5px; }
+
+/* Chat rows: the title, and a spinner while it runs; hold one for its sheet. */
+.mobile-drawer .sidebar-reorder-list { display: flex; flex-direction: column; gap: .9px; }
+.mobile-drawer .chat-row { display: flex; align-items: center; height: var(--pb-row); min-height: var(--pb-row); margin: 0; padding: 0 var(--pb-pad); border-radius: 7.2px; color: var(--kanto-text-secondary); font-size: var(--pb-text); line-height: 19.8px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; transition: background-color 140ms ease-out; }
+.mobile-drawer .chat-row:not(.selected):active { background: var(--kanto-hover); }
+.mobile-drawer .chat-row.selected { background: var(--kanto-selected); color: var(--kanto-text-primary); }
+.mobile-drawer .chat-link { display: flex; flex: 1; align-items: center; gap: 7.2px; height: 100%; min-width: 0; min-height: 0; padding: 0; font-weight: 450; text-align: left; white-space: nowrap; }
+.mobile-drawer .chat-link .ellipsis { flex: 1; min-width: 0; }
+
+/* Bot and group rows, like a messenger's: a big face, the name and time, then the last words and the unread count.
+   A tap makes the face react; the open one is a card. */
+.mobile-drawer .phone-bot-row { --face-ring: var(--kanto-sidebar); --face-badge: var(--kanto-raised); --pill-height: 18px; --pill-text: 10.35px; position: relative; display: flex; align-items: center; width: 100%; min-height: calc(72px / var(--ui-scale, 1)); margin-bottom: calc(2px / var(--ui-scale, 1)); padding: 0; border: 1px solid transparent; border-radius: calc(10px / var(--ui-scale, 1)); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* A row that changes place slides there (the mock's flip, 200 ms); one moving up rides over the rows it passes. */
+.mobile-drawer .phone-bot-row.rise-a { animation: phone-bot-rise-a 200ms cubic-bezier(.33, 1, .68, 1); }
+.mobile-drawer .phone-bot-row.rise-b { animation: phone-bot-rise-b 200ms cubic-bezier(.33, 1, .68, 1); }
+.mobile-drawer .phone-bot-row.rising { z-index: 1; }
+.mobile-drawer .phone-bot-row.rising:not(.selected) { background: var(--kanto-sidebar); }
+@keyframes phone-bot-rise-a { from { transform: translateY(calc(var(--rise-rows) * 74px / var(--ui-scale, 1))); } }
+@keyframes phone-bot-rise-b { from { transform: translateY(calc(var(--rise-rows) * 74px / var(--ui-scale, 1))); } }
+.mobile-drawer .phone-bot-row.selected { --face-ring: var(--kanto-selected); background: var(--kanto-selected); border-color: var(--kanto-border); }
+.mobile-drawer .phone-bot-row:not(.selected):active { background: var(--kanto-hover); }
+.mobile-drawer .phone-bot-row .sidebar-bot-open { display: flex; flex: 1; align-self: stretch; align-items: center; gap: calc(12px / var(--ui-scale, 1)); min-width: 0; min-height: calc(70px / var(--ui-scale, 1)); padding: calc(9px / var(--ui-scale, 1)) calc(11px / var(--ui-scale, 1)); text-align: left; }
+.mobile-drawer .phone-bot-text { display: flex; flex: 1; flex-direction: column; gap: 1.8px; min-width: 0; }
+.mobile-drawer .phone-bot-line { display: flex; align-items: center; min-width: 0; }
+.mobile-drawer :is(.phone-bot-title, .phone-bot-who) { display: flex; flex: 0 1 auto; align-items: center; min-width: 0; height: 19.8px; }
+.mobile-drawer .phone-bot-name { flex: 0 1 auto; min-width: 0; color: var(--kanto-text-primary); font-size: 14.4px; font-weight: 550; line-height: 19.8px; }
+.mobile-drawer .phone-bot-time { flex: none; margin-left: auto; padding-left: 7.2px; color: var(--kanto-text-muted); font-size: 10.8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mobile-drawer .phone-bot-detail { flex: 1; min-width: 0; color: var(--kanto-text-secondary); font-size: 12.6px; line-height: 18px; }
+.mobile-drawer .phone-bot-row.unread .phone-bot-name { font-weight: 650; }
+.mobile-drawer .phone-bot-row.unread .phone-bot-time { color: var(--kanto-accent); }
+.mobile-drawer .phone-bot-row.unread .phone-bot-detail { color: var(--kanto-text-primary); }
+/* Needs you: a blue dot that glows, with a ring that keeps swelling out of it. */
+.mobile-drawer .phone-bot-needs { position: relative; flex: none; width: 7.2px; height: 7.2px; margin-left: 5.4px; border-radius: 50%; background: var(--needs); box-shadow: 0 0 6px color-mix(in srgb, var(--needs) 55%, transparent); }
+.mobile-drawer .phone-bot-needs::after { content: ''; position: absolute; inset: 0; border-radius: inherit; animation: phone-bot-needs 1.7s ease-out infinite; }
+@keyframes phone-bot-needs { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--needs) 45%, transparent); } to { box-shadow: 0 0 0 4.5px color-mix(in srgb, var(--needs) 0%, transparent); } }
+
+/* One footer row like the desktop's: the machine switcher filling the left,
+   then Dashboard (with its count), Usage and Settings. No divider. */
+.mobile-drawer .phone-drawer-actions { display: flex; flex: none; align-items: center; gap: 3.6px; padding: 7.2px var(--pb-gutter) calc(7.2px + env(safe-area-inset-bottom, 0px)); }
+.mobile-drawer .phone-machine { position: relative; display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; height: var(--pb-row); min-height: 0; padding: 0 7.2px; border-radius: 10.8px; color: var(--kanto-text-secondary); font-size: var(--pb-text); text-align: left; }
+.mobile-drawer .phone-machine > .lucide-icon { width: 16.2px; height: 16.2px; color: inherit; }
+.mobile-drawer .phone-machine > .lucide-icon:last-child { width: 14.4px; height: 14.4px; color: var(--kanto-text-muted); }
+.mobile-drawer .phone-machine > .ellipsis { flex: 1; min-width: 0; }
+.mobile-drawer .phone-machine .sidebar-machine-offline { position: absolute; left: 19px; top: 11px; width: 7px; height: 7px; border-radius: 50%; background: var(--kanto-text-muted); box-shadow: 0 0 0 2px var(--kanto-sidebar); }
+.mobile-drawer .phone-machine:active { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.mobile-drawer .phone-tool { position: relative; display: grid; place-items: center; flex: none; width: var(--pb-row); height: var(--pb-row); min-width: 0; min-height: 0; padding: 0; border-radius: 10.8px; color: var(--kanto-text-secondary); }
+.mobile-drawer .phone-tool > .lucide-icon { width: 18px; height: 18px; }
+.mobile-drawer .phone-tool:active { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.mobile-drawer .phone-tool > .phone-bot-needs { position: absolute; top: 8.1px; right: 8.1px; margin: 0; box-shadow: 0 0 0 2px var(--kanto-sidebar), 0 0 6px color-mix(in srgb, var(--needs) 55%, transparent); }
+
+/* Search results and list pages over the lists. */
+.mobile-drawer .phone-results { display: flex; flex-direction: column; min-height: 100%; }
+.mobile-drawer .phone-results-actions { display: flex; justify-content: flex-end; padding: 0 7.2px; }
+.mobile-drawer .phone-text-button { min-height: var(--pb-row); padding: 6.3px 8.1px; border-radius: 5.4px; color: var(--kanto-text-secondary); font-size: 10.8px; }
+.mobile-drawer .phone-text-button:active { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.mobile-drawer .phone-section { padding: 12.6px 3.6px 7.2px; color: var(--kanto-text-muted); font-size: 10.8px; font-weight: 740; letter-spacing: .02em; }
+.mobile-drawer .phone-status { display: flex; align-items: center; justify-content: center; min-height: 86.4px; margin: 0; padding: 36px 18px; color: var(--kanto-text-muted); font-size: 13.5px; text-align: center; }
+.mobile-drawer .phone-project { display: flex; align-items: center; gap: 9px; width: 100%; min-height: max(44px, calc(44px / var(--ui-scale, 1))); padding: 0 10.8px; border-radius: 12.6px; color: var(--kanto-text-secondary); font-size: 12.6px; font-weight: 560; text-align: left; }
+.mobile-drawer .phone-project:active { background: var(--kanto-hover); }
+.mobile-drawer .phone-project > .lucide-icon { width: 16.2px; height: 16.2px; color: var(--kanto-text-muted); }
+.mobile-drawer .phone-project > .ellipsis { flex: 1; min-width: 0; }
+.mobile-drawer .phone-more { width: 100%; min-height: max(44px, calc(44px / var(--ui-scale, 1))); border-radius: 10.8px; color: var(--kanto-text-muted); font-size: 10.8px; font-weight: 600; text-align: center; }
+.mobile-drawer .phone-more:active { background: var(--kanto-hover); }
+.mobile-drawer .phone-project-page { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.mobile-drawer .phone-project-edit { display: flex; justify-content: flex-end; padding: 0 8px; }
+.mobile-drawer .phone-project-edit-button { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--kanto-accent); font-size: 15px; }
+
+/* Bot options in the shared bottom sheet (components/mobile/sheet.css). */
+.chat-actions-overlay[data-sheet=true] .chat-actions-option { gap: 12.6px; min-height: calc(56px / var(--ui-scale, 1)); padding: 9px 12.6px; border-radius: 10.8px; font-size: 12.6px; }
+.chat-actions-overlay[data-sheet=true] .chat-actions-option svg { width: 19.8px; height: 19.8px; }
+.chat-actions-overlay[data-sheet=true] .chat-actions-option:active:enabled { background: var(--kanto-selected); }
+.chat-actions-overlay[data-sheet=true] h2 { margin: 7.2px 12.6px; font-size: 14.4px; font-weight: 600; overflow-wrap: anywhere; }
+.chat-actions-overlay[data-sheet=true] .sheet-danger { color: var(--kanto-danger); }

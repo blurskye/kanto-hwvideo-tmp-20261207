@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=AgentFox
+GenericName=Web Browser
+Exec=@AGENTFOX_ENGINE_EXEC@ %u
+Icon=agentfox
+Type=Application
+Terminal=false
+StartupNotify=true
+StartupWMClass=agentfox
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;

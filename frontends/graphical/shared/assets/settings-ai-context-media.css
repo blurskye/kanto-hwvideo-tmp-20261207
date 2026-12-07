@@ -1,0 +1,15 @@
+/* Media & voice page, from the crisp mock (MediaPanel). */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  .sk-form { display: grid; gap: 12px; }
+
+  /* A field with its unit inside: Speed [ 100  % ]. */
+
+  /* A control that can't be used yet stays in place, dimmed. */
+  .sk-off { opacity: .5; }
+
+  /* A problem line with its fix beside it. */
+  .sk-media-alert { display: flex; align-items: center; gap: 12px; }
+  .sk-media-alert > .sk-alert { flex: 1; }
+  .sk-media-note { margin-top: 8px; }
+
+}

@@ -1,0 +1,19 @@
+[
+  {"kind":"scroll","x":760,"y":350,"lines":12},
+  {"kind":"scroll","x":760,"y":350,"lines":12},
+  {"kind":"scroll","x":760,"y":350,"lines":12},
+  {"kind":"scroll","x":760,"y":350,"lines":12},
+  {"kind":"click","x":550,"y":710},
+  {"kind":"type","text":"Draft beside the actual transcript. Composer growth must leave the transcript above its own toolbar. Every rendered message belongs to the same shared components. Composer growth must leave the transcript above its own toolbar. Every rendered message belongs to the same shared components. Composer growth must leave the transcript above its own toolbar. Every rendered message belongs to the same shared components. Composer growth must leave the transcript above its own toolbar. Every rendered message belongs to the same shared components."},
+  {"kind":"expect-fixture","state":{"draft_length":543,"message_count":32}},
+  {"kind":"key","text":"F6"},
+  {"kind":"expect-fixture","state":{"message_count":33}},
+  {"kind":"key","text":"F7"},
+  {"kind":"resize","width":640,"height":720},
+  {"kind":"expect-fixture","state":{"viewport_width":640,"draft_length":543}},
+  {"kind":"click","x":180,"y":620},
+  {"kind":"key","text":"F8"},
+  {"kind":"expect-fixture","state":{"message_count":0,"draft_length":543}},
+  {"kind":"key","text":"F8"},
+  {"kind":"expect-fixture","state":{"message_count":32,"draft_length":543}}
+]

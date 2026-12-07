@@ -1,0 +1,1577 @@
+diff --git a/gfx/layers/apz/public/AgentFoxScroll.h b/gfx/layers/apz/public/AgentFoxScroll.h
+index 79da18b..6e40f82 100644
+--- a/gfx/layers/apz/public/AgentFoxScroll.h
++++ b/gfx/layers/apz/public/AgentFoxScroll.h
+@@ -42,8 +42,21 @@ struct ScrollStamp {
+   float mMinY = 0.0f;
+   float mMaxX = 0.0f;
+   float mMaxY = 0.0f;
++  // Which scroll frame: Gecko's scroll id and layers id, and whether it is a
++  // root page.
++  uint64_t mScrollId = 0;
++  uint64_t mLayersId = 0;
++  bool mRoot = false;
++  // The part of the page Gecko painted (its displayport), CSS pixels.
++  float mPortX = 0.0f;
++  float mPortY = 0.0f;
++  float mPortWidth = 0.0f;
++  float mPortHeight = 0.0f;
+ };
+ 
++/** Scroll frames listed for one frame, at most. */
++constexpr size_t kMaxScrolls = 32;
++
+ /** Device pixels, relative to the root page's viewport. */
+ struct Box {
+   int32_t mX = 0;
+@@ -88,9 +101,12 @@ struct Verdict {
+ /** Whether a host reads the live picture. Any thread. */
+ bool Enabled();
+ 
+-/** The stamp of the frame WebRender generated for aVsyncId. Sampler thread. */
++/**
++ * The stamp of the frame WebRender generated for aVsyncId, and every scroll
++ * frame in it. Sampler thread.
++ */
+ void RecordStamp(uint64_t aWindowId, uint64_t aVsyncId,
+-                 const ScrollStamp& aStamp);
++                 const ScrollStamp& aStamp, nsTArray<ScrollStamp>&& aScrolls);
+ 
+ /**
+  * The stamp of the frame rendered for aVsyncId, or of the newest one before
+@@ -98,6 +114,9 @@ void RecordStamp(uint64_t aWindowId, uint64_t aVsyncId,
+  */
+ ScrollStamp StampFor(uint64_t aWindowId, uint64_t aVsyncId);
+ 
++/** Every scroll frame of that same frame. Render thread. */
++nsTArray<ScrollStamp> ScrollsFor(uint64_t aWindowId, uint64_t aVsyncId);
++
+ using VerdictListener = void (*)(const Verdict& aVerdict);
+ void SetVerdictListener(VerdictListener aListener);
+ 
+diff --git a/gfx/layers/apz/src/APZCTreeManager.cpp b/gfx/layers/apz/src/APZCTreeManager.cpp
+index c4afc3c..e979fac 100644
+--- a/gfx/layers/apz/src/APZCTreeManager.cpp
++++ b/gfx/layers/apz/src/APZCTreeManager.cpp
+@@ -790,7 +790,8 @@ void APZCTreeManager::UpdateFocusState(LayersId aRootLayerTreeId,
+ void APZCTreeManager::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+                                          wr::TransactionWrapper& aTxn,
+                                          const SampleTime& aSampleTime,
+-                                         agentfox::ScrollStamp* aStamp) {
++                                         agentfox::ScrollStamp* aStamp,
++                                         nsTArray<agentfox::ScrollStamp>* aScrolls) {
+   AssertOnSamplerThread();
+   MutexAutoLock lock(mMapLock);
+ 
+@@ -824,6 +825,13 @@ void APZCTreeManager::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+       apzc->AgentFoxFillStamp(*aStamp);
+       aStamp->mRemote = apzc->GetGuid().mLayersId != mRootLayersId;
+     }
++    // AgentFox: every scroll frame, so a host compositing the page's layers
++    // moves each one inside its own range.
++    if (aScrolls && aScrolls->Length() < agentfox::kMaxScrolls) {
++      agentfox::ScrollStamp& scroll = *aScrolls->AppendElement();
++      apzc->AgentFoxFillStamp(scroll);
++      scroll.mRemote = apzc->GetGuid().mLayersId != mRootLayersId;
++    }
+ 
+     if (Maybe<CompositionPayload> payload = apzc->NotifyScrollSampling()) {
+       if (wrBridgeParent && aVsyncId) {
+@@ -1602,6 +1610,9 @@ APZEventResult APZCTreeManager::ReceiveInputEvent(
+       mouseInput.mHandledByAPZ = true;
+ 
+       SetCurrentMousePosition(mouseInput.mOrigin);
++      if (agentfoxRefresh.mWanted) {
++        mAgentFoxPointer = mouseInput.mOrigin;
++      }
+ 
+       bool startsDrag = DragTracker::StartsDrag(mouseInput);
+       if (startsDrag) {
+@@ -1704,6 +1715,7 @@ APZEventResult APZCTreeManager::ReceiveInputEvent(
+       state.mHit = GetTargetAPZC(wheelInput.mOrigin);
+       if (agentfoxRefresh.mWanted) {
+         mAgentFoxLastWheel = Some(wheelInput);
++        mAgentFoxPointer = wheelInput.mOrigin;
+       }
+ 
+       wheelInput.mHandledByAPZ = WillHandleInput(wheelInput);
+@@ -1767,6 +1779,9 @@ APZEventResult APZCTreeManager::ReceiveInputEvent(
+                  (int)panInput.mType, ToString(panInput.mPanStartPoint).c_str(),
+                  ToString(panInput.mPanDisplacement).c_str());
+       state.mHit = GetTargetAPZC(panInput.mPanStartPoint);
++      if (agentfoxRefresh.mWanted) {
++        mAgentFoxPointer = panInput.mPanStartPoint;
++      }
+ 
+       panInput.mHandledByAPZ = WillHandleInput(panInput);
+       if (!panInput.mHandledByAPZ) {
+@@ -2695,7 +2710,7 @@ void APZCTreeManager::AgentFoxRefreshVerdict() {
+   }
+ 
+   agentfox::Verdict verdict;
+-  const ScreenPoint pointer = GetCurrentMousePosition();
++  const ScreenPoint pointer = mAgentFoxPointer;
+   verdict.mPointerX = pointer.x;
+   verdict.mPointerY = pointer.y;
+ 
+diff --git a/gfx/layers/apz/src/APZCTreeManager.h b/gfx/layers/apz/src/APZCTreeManager.h
+index f3aabf6..f2f2e26 100644
+--- a/gfx/layers/apz/src/APZCTreeManager.h
++++ b/gfx/layers/apz/src/APZCTreeManager.h
+@@ -209,7 +209,8 @@ class APZCTreeManager : public IAPZCTreeManager, public APZInputBridge {
+   void SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+                           wr::TransactionWrapper& aTxn,
+                           const SampleTime& aSampleTime,
+-                          agentfox::ScrollStamp* aStamp = nullptr);
++                          agentfox::ScrollStamp* aStamp = nullptr,
++                          nsTArray<agentfox::ScrollStamp>* aScrolls = nullptr);
+ 
+   /**
+    * AgentFox: tell an embedding host whether a wheel at the pointer moves
+@@ -900,6 +901,11 @@ class APZCTreeManager : public IAPZCTreeManager, public APZInputBridge {
+   /* AgentFox: the last wheel APZ received, so the host learns how far one
+    * unit of wheel delta scrolls. Controller thread only. */
+   Maybe<ScrollWheelInput> mAgentFoxLastWheel;
++  /* AgentFox: where the last mouse move or wheel APZ received was. A host's
++   * synthesized pointer moves reach content without passing APZ, so the spot
++   * of its last wheel is often the only pointer position APZ knows.
++   * Controller thread only. */
++  ScreenPoint mAgentFoxPointer;
+   /* Pointer to the APZUpdater instance that is bound to this APZCTreeManager.
+    * The updater has a RefPtr to this class, and this non-owning raw pointer
+    * back to the APZUpdater is nulled out in the updater's destructor, so this
+diff --git a/gfx/layers/apz/src/APZSampler.cpp b/gfx/layers/apz/src/APZSampler.cpp
+index 0777455..03965b4 100644
+--- a/gfx/layers/apz/src/APZSampler.cpp
++++ b/gfx/layers/apz/src/APZSampler.cpp
+@@ -99,16 +99,18 @@ void APZSampler::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+   // AgentFox: remember exactly where the root page is in this frame, for a
+   // host that slides the live picture ahead of the page.
+   agentfox::ScrollStamp stamp;
++  nsTArray<agentfox::ScrollStamp> scrolls;
+   Maybe<wr::WrWindowId> windowId;
+   if (aVsyncId && agentfox::Enabled()) {
+     StaticMutexAutoLock lock(sWindowIdLock);
+     windowId = mWindowId;
+   }
+   mApz->SampleForWebRender(aVsyncId, aTxn, sampleTime,
+-                           windowId ? &stamp : nullptr);
++                           windowId ? &stamp : nullptr,
++                           windowId ? &scrolls : nullptr);
+   if (windowId) {
+     agentfox::RecordStamp(wr::AsUint64(*windowId), uint64_t(aVsyncId->mId),
+-                          stamp);
++                          stamp, std::move(scrolls));
+   }
+ }
+ 
+diff --git a/gfx/layers/apz/src/AgentFoxScroll.cpp b/gfx/layers/apz/src/AgentFoxScroll.cpp
+index f21b1d1..9a276dc 100644
+--- a/gfx/layers/apz/src/AgentFoxScroll.cpp
++++ b/gfx/layers/apz/src/AgentFoxScroll.cpp
+@@ -19,6 +19,7 @@ struct Entry {
+   uint64_t mWindow = 0;
+   uint64_t mVsync = 0;
+   ScrollStamp mStamp;
++  nsTArray<ScrollStamp> mScrolls;
+ };
+ 
+ // A few frames are generated ahead of the one being rendered.
+@@ -68,15 +69,41 @@ bool Enabled() {
+ }
+ 
+ void RecordStamp(uint64_t aWindowId, uint64_t aVsyncId,
+-                 const ScrollStamp& aStamp) {
++                 const ScrollStamp& aStamp, nsTArray<ScrollStamp>&& aScrolls) {
+   StaticMutexAutoLock lock(sMutex);
+   Entry& entry = sEntries[sNext % kEntries];
+   entry.mWindow = aWindowId;
+   entry.mVsync = aVsyncId;
+   entry.mStamp = aStamp;
++  entry.mScrolls = std::move(aScrolls);
+   sNext++;
+ }
+ 
++namespace {
++
++const Entry* FindLocked(uint64_t aWindowId, uint64_t aVsyncId)
++    MOZ_REQUIRES(sMutex) {
++  const Entry* best = nullptr;
++  for (const Entry& entry : sEntries) {
++    if (entry.mWindow != aWindowId || entry.mVsync == 0 ||
++        (aVsyncId != 0 && entry.mVsync > aVsyncId)) {
++      continue;
++    }
++    if (!best || entry.mVsync > best->mVsync) {
++      best = &entry;
++    }
++  }
++  return best;
++}
++
++}  // namespace
++
++nsTArray<ScrollStamp> ScrollsFor(uint64_t aWindowId, uint64_t aVsyncId) {
++  StaticMutexAutoLock lock(sMutex);
++  const Entry* best = FindLocked(aWindowId, aVsyncId);
++  return best ? best->mScrolls.Clone() : nsTArray<ScrollStamp>();
++}
++
+ ScrollStamp StampFor(uint64_t aWindowId, uint64_t aVsyncId) {
+   StaticMutexAutoLock lock(sMutex);
+   const Entry* best = nullptr;
+diff --git a/gfx/layers/apz/src/AsyncPanZoomController.cpp b/gfx/layers/apz/src/AsyncPanZoomController.cpp
+index 53112b2..3fa618d 100644
+--- a/gfx/layers/apz/src/AsyncPanZoomController.cpp
++++ b/gfx/layers/apz/src/AsyncPanZoomController.cpp
+@@ -2403,6 +2403,25 @@ void AsyncPanZoomController::AgentFoxFillStamp(
+       mScrollMetadata.GetOverflow().mOverflowX == StyleOverflow::Hidden;
+   aStamp.mHiddenY =
+       mScrollMetadata.GetOverflow().mOverflowY == StyleOverflow::Hidden;
++  aStamp.mScrollId = uint64_t(Metrics().GetScrollId());
++  aStamp.mLayersId = uint64_t(GetGuid().mLayersId.mId);
++  aStamp.mRoot = IsRootContent();
++  // The displayport Gecko painted for the last repaint APZ asked for.
++  const RepaintRequest& painted = mLastPaintRequestMetrics;
++  CSSRect port(painted.GetVisualScrollOffset(),
++               painted.CalculateCompositedSizeInCssPixels());
++  const CSSToScreenScale2D scale = painted.DisplayportPixelsPerCSSPixel();
++  if (scale.xScale > 0.0f && scale.yScale > 0.0f) {
++    const ScreenMargin& margins = painted.GetDisplayPortMargins();
++    port.Inflate(CSSMargin(margins.top.value / scale.yScale,
++                           margins.right.value / scale.xScale,
++                           margins.bottom.value / scale.yScale,
++                           margins.left.value / scale.xScale));
++  }
++  aStamp.mPortX = port.X();
++  aStamp.mPortY = port.Y();
++  aStamp.mPortWidth = port.Width();
++  aStamp.mPortHeight = port.Height();
+ }
+ 
+ bool AsyncPanZoomController::AllowOneTouchPinch() const {
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 3e305dc..1463184 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -24,7 +24,10 @@
+ #include "mozilla/Logging.h"
+ #include "mozilla/Mutex.h"
+ #include "mozilla/StaticMutex.h"
++#include "mozilla/StaticPrefs_gfx.h"
+ #include "mozilla/TaskQueue.h"
++#include "mozilla/Atomics.h"
++#include "mozilla/Compression.h"
+ #include "mozilla/gfx/2D.h"
+ #include "mozilla/webrender/RenderCompositor.h"
+ #include "prthread.h"
+@@ -56,7 +59,34 @@ constexpr uint8_t kFrame = 'F';   // u8 key, u16 w, u16 h, u64 captured, u64
+                                   // of the scroll block, the block, AVCC NALs
+ constexpr uint8_t kError = 'E';   // short reason
+ constexpr uint8_t kVerdict = 'V';  // what a wheel at the pointer does
+-constexpr uint8_t kVersion = 2;
++constexpr uint8_t kVersion = 3;
++
++// Layers: a host that composites WebRender's tiles itself. Host command:
++constexpr uint8_t kLayers = 'R';  // u8 1 on, 0 off
++// Engine messages, in order: forget every surface; a surface (u64 id, i32
++// tile width, height, u8 flags); a surface or a tile gone; a tile's changed
++// rows; the surfaces and scroll frames of a composited frame.
++constexpr uint8_t kLayerReset = 'W';
++constexpr uint8_t kLayerSurface = 'G';
++constexpr uint8_t kLayerSurfaceGone = 'D';
++constexpr uint8_t kLayerTileGone = 'X';
++constexpr uint8_t kLayerTile = 'T';
++// Raw bytes of one tile message at most; base64 of its LZ4 worst case stays
++// well under a viewer's 4 MiB event.
++constexpr size_t kMaxTileBand = 1024 * 1024;
++constexpr uint8_t kLayerFrame = 'L';
++constexpr uint8_t kSurfaceOpaque = 1;
++constexpr uint8_t kSurfaceExternal = 2;
++// A tile's dirty rows: an LZ4 block of tight BGRA premultiplied rows.
++constexpr uint8_t kCodecLz4 = 1;
++// Scroll frame flags of a layer frame.
++constexpr uint8_t kScrollRoot = 1;
++constexpr uint8_t kScrollAnimating = 2;
++constexpr uint8_t kScrollSnap = 4;
++constexpr uint8_t kScrollHiddenX = 8;
++constexpr uint8_t kScrollHiddenY = 16;
++// Past this much unsent layer data, the host gets a full copy instead.
++constexpr size_t kMaxLayerBytes = 64 * 1024 * 1024;
+ 
+ // Scroll block flags.
+ constexpr uint8_t kStampValid = 1;
+@@ -75,6 +105,10 @@ constexpr uint32_t kDefaultBitrate = 12000000;
+ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+ constexpr size_t kMaxEncoderName = 64;
+ 
++// The vsync of the frame being rendered, for the layer frame's scroll data.
++// Render thread.
++Atomic<uint64_t, Relaxed> sLayerVsync(0);
++
+ uint64_t MonotonicMicros() {
+   struct timespec now;
+   clock_gettime(CLOCK_MONOTONIC, &now);
+@@ -218,7 +252,22 @@ class Stream final {
+   void Forget(wr::WindowId aWindowId);
+   void SendVerdict(const layers::agentfox::Verdict& aVerdict);
+ 
++  // Layers. Render thread.
++  bool LayersWatching(wr::WindowId aWindowId);
++  bool LayersTakeResync(wr::WindowId aWindowId);
++  void LayerMessage(nsTArray<uint8_t>&& aMessage);
++  void LayerTile(uint64_t aSurface, int32_t aX, int32_t aY,
++                 const int32_t* aValid, const int32_t* aDirty,
++                 const uint8_t* aData, int32_t aStride, int32_t aWidth,
++                 int32_t aHeight);
++  void LayerFrame(wr::WindowId aWindowId, const AgentFoxLayer* aLayers,
++                  size_t aCount);
++
+  private:
++  bool LayerTileBand(uint64_t aSurface, int32_t aX, int32_t aY,
++                     const int32_t* aValid, const uint8_t* aData,
++                     int32_t aStride, int32_t aX0, int32_t aY0, int32_t aX1,
++                     int32_t aY1);
+   explicit Stream(const char* aPath);
+   ~Stream() = default;
+ 
+@@ -230,6 +279,8 @@ class Stream final {
+   void Queue(nsTArray<uint8_t>&& aMessage, bool aDroppable);
+   void Wake();
+   void Disconnected();
++  void QueueLayer(nsTArray<uint8_t>&& aMessage);
++  void LayerOverflowLocked() MOZ_REQUIRES(mMutex);
+ 
+   // Encoder task queue only.
+   void EncodeNext();
+@@ -268,6 +319,18 @@ class Stream final {
+   nsTArray<nsTArray<uint8_t>> mOutgoing MOZ_GUARDED_BY(mMutex);
+   size_t mOutgoingBytes MOZ_GUARDED_BY(mMutex) = 0;
+ 
++  // Layers: whether the host watches them, needs a full copy, or is behind
++  // (layer messages are dropped until that copy), and the window it watches.
++  bool mLayers MOZ_GUARDED_BY(mMutex) = false;
++  bool mLayerResync MOZ_GUARDED_BY(mMutex) = false;
++  bool mLayerOverflow MOZ_GUARDED_BY(mMutex) = false;
++  Maybe<wr::WindowId> mLayerTarget MOZ_GUARDED_BY(mMutex);
++  // Compresses tiles and queues layer messages in the order they were made.
++  RefPtr<TaskQueue> mLayerQueue;
++  Atomic<size_t> mLayerPending{0};
++  // Render thread only.
++  uint64_t mLayerFrame = 0;
++
+   // Encoder task queue only.
+ #if defined(XP_MACOSX) || defined(XP_WIN)
+   RefPtr<PEMFactory> mFactory;
+@@ -329,6 +392,8 @@ Stream::Stream(const char* aPath) : mPath(aPath) {
+   }
+   mQueue = TaskQueue::Create(
+       GetMediaThreadPool(MediaThreadType::PLATFORM_ENCODER), "AgentFoxVideo");
++  mLayerQueue = TaskQueue::Create(
++      GetMediaThreadPool(MediaThreadType::PLATFORM_ENCODER), "AgentFoxLayers");
+ }
+ 
+ void Stream::IoMain(void* aArg) {
+@@ -381,7 +446,7 @@ void Stream::Io() {
+     Maybe<wr::WindowId> repaint;
+     {
+       MutexAutoLock lock(mMutex);
+-      if (mRepaint && mActive) {
++      if (mRepaint && (mActive || mLayers)) {
+         mRepaint = false;
+         repaint = TargetLocked();
+       }
+@@ -443,6 +508,7 @@ void Stream::Io() {
+             case kStop: case kKeyframe: need = 1; break;
+             case kCrop: need = 17; break;
+             case kScale: need = 2; break;
++            case kLayers: need = 2; break;
+             default: need = 0; break;
+           }
+           if (!need) {
+@@ -456,7 +522,8 @@ void Stream::Io() {
+           // A new encoder after 'K' starts a fresh decoder that needs the
+           // wheel answer again, the same as after 'S'.
+           started = started || input[used] == kStart ||
+-                    input[used] == kKeyframe;
++                    input[used] == kKeyframe ||
++                    (input[used] == kLayers && input[used + 1]);
+           used += need;
+         }
+         input.RemoveElementsAt(0, std::min(used, input.Length()));
+@@ -509,6 +576,10 @@ void Stream::Disconnected() {
+   mNext.reset();
+   mGeneration++;
+   mRestart = true;
++  mLayers = false;
++  mLayerResync = false;
++  mLayerOverflow = false;
++  mLayerTarget.reset();
+   VLOG("AgentFoxVideo: disconnected");
+ }
+ 
+@@ -548,6 +619,29 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
+       }
+       break;
+     }
++    case kLayers:
++      if (aCommand[1]) {
++        if (!mLayers) {
++          mLayers = true;
++          // The engine's version first, so the host reads the layer messages.
++          nsTArray<uint8_t> hello = Message(kHello);
++          hello.AppendElement(kVersion);
++          hello.AppendElement(0);  // flags: no encoder
++          static const char kName[] = "layers";
++          hello.AppendElements(reinterpret_cast<const uint8_t*>(kName),
++                               sizeof(kName) - 1);
++          Seal(hello);
++          mOutgoingBytes += hello.Length();
++          mOutgoing.AppendElement(std::move(hello));
++        }
++        mLayerResync = true;
++        mLayerOverflow = false;
++        mRepaint = true;
++      } else {
++        mLayers = false;
++        mLayerTarget.reset();
++      }
++      break;
+     case kScale: {
+       uint32_t scale = std::clamp<uint32_t>(aCommand[1], 10, 100);
+       if (scale != mScale) {
+@@ -668,13 +762,237 @@ void Stream::Submit(Picture&& aPicture) {
+ void Stream::SendVerdict(const layers::agentfox::Verdict& aVerdict) {
+   {
+     MutexAutoLock lock(mMutex);
+-    if (!mActive) {
++    // A host watching video or layers moves its picture by the answer.
++    if (!mActive && !mLayers) {
+       return;
+     }
+   }
+   Queue(VerdictMessage(aVerdict), false);
+ }
+ 
++bool Stream::LayersWatching(wr::WindowId aWindowId) {
++  MutexAutoLock lock(mMutex);
++  if (!mConnected || !mLayers) {
++    return false;
++  }
++  // The browser window is the largest one, as for pictures.
++  const Window* largest = nullptr;
++  uint64_t largestArea = 0;
++  for (const auto& window : mWindows) {
++    uint64_t area =
++        uint64_t(std::max(window.mSize.width, 0)) * uint64_t(std::max(window.mSize.height, 0));
++    if (!largest || area > largestArea ||
++        (mLayerTarget && window.mId == *mLayerTarget && area == largestArea)) {
++      largest = &window;
++      largestArea = area;
++    }
++  }
++  if (!largest) {
++    return false;
++  }
++  if (!mLayerTarget || *mLayerTarget != largest->mId) {
++    mLayerTarget = Some(largest->mId);
++    mLayerResync = true;
++    mRepaint = true;
++    Wake();
++  }
++  return largest->mId == aWindowId;
++}
++
++bool Stream::LayersTakeResync(wr::WindowId aWindowId) {
++  MutexAutoLock lock(mMutex);
++  if (!mLayerResync || !mLayerTarget || *mLayerTarget != aWindowId) {
++    return false;
++  }
++  mLayerResync = false;
++  return true;
++}
++
++void Stream::LayerMessage(nsTArray<uint8_t>&& aMessage) {
++  RefPtr<Stream> self = this;
++  (void)mLayerQueue->Dispatch(NS_NewRunnableFunction(
++      "AgentFoxLayers::Message",
++      [self, message = std::move(aMessage)]() mutable {
++        self->QueueLayer(std::move(message));
++      }));
++}
++
++void Stream::LayerTile(uint64_t aSurface, int32_t aX, int32_t aY,
++                       const int32_t* aValid, const int32_t* aDirty,
++                       const uint8_t* aData, int32_t aStride, int32_t aWidth,
++                       int32_t aHeight) {
++  // The buffer starts at the valid rect's top left.
++  int32_t x0 = std::max(aDirty[0], aValid[0]);
++  int32_t y0 = std::max(aDirty[1], aValid[1]);
++  int32_t x1 = std::min({aDirty[2], aValid[2], aValid[0] + aWidth});
++  int32_t y1 = std::min({aDirty[3], aValid[3], aValid[1] + aHeight});
++  if (!aData || x1 <= x0 || y1 <= y0 || aStride < aWidth * 4) {
++    return;
++  }
++  // Bands of rows small enough to stay one message on every hop to the viewer.
++  size_t rowBytes = size_t(x1 - x0) * 4;
++  int32_t band = int32_t(std::max<size_t>(1, kMaxTileBand / rowBytes));
++  for (int32_t top = y0; top < y1; top += band) {
++    if (!LayerTileBand(aSurface, aX, aY, aValid, aData, aStride, x0, top, x1,
++                       std::min(y1, top + band))) {
++      return;
++    }
++  }
++}
++
++bool Stream::LayerTileBand(uint64_t aSurface, int32_t aX, int32_t aY,
++                           const int32_t* aValid, const uint8_t* aData,
++                           int32_t aStride, int32_t aX0, int32_t aY0,
++                           int32_t aX1, int32_t aY1) {
++  size_t rowBytes = size_t(aX1 - aX0) * 4;
++  size_t rows = size_t(aY1 - aY0);
++  size_t rawLength = rowBytes * rows;
++  nsTArray<uint8_t> raw;
++  if (mLayerPending + rawLength > kMaxLayerBytes ||
++      !raw.SetLength(rawLength, fallible)) {
++    MutexAutoLock lock(mMutex);
++    LayerOverflowLocked();
++    return false;
++  }
++  // Copied now: WebRender draws into this buffer again on a later frame.
++  for (size_t row = 0; row < rows; row++) {
++    memcpy(raw.Elements() + row * rowBytes,
++           aData + size_t(aY0 - aValid[1] + int32_t(row)) * size_t(aStride) +
++               size_t(aX0 - aValid[0]) * 4,
++           rowBytes);
++  }
++  nsTArray<uint8_t> message = Message(kLayerTile);
++  PutU64(message, aSurface);
++  PutU32(message, uint32_t(aX));
++  PutU32(message, uint32_t(aY));
++  for (int i = 0; i < 4; i++) {
++    PutU32(message, uint32_t(aValid[i]));
++  }
++  for (int32_t value : {aX0, aY0, aX1, aY1}) {
++    PutU32(message, uint32_t(value));
++  }
++  message.AppendElement(kCodecLz4);
++  PutU32(message, uint32_t(rawLength));
++  mLayerPending += rawLength;
++  RefPtr<Stream> self = this;
++  (void)mLayerQueue->Dispatch(NS_NewRunnableFunction(
++      "AgentFoxLayers::Tile",
++      [self, message = std::move(message), raw = std::move(raw)]() mutable {
++        size_t start = message.Length();
++        size_t bound = Compression::LZ4::maxCompressedSize(raw.Length());
++        bool packed = message.SetLength(start + bound, fallible);
++        if (packed) {
++          size_t length = Compression::LZ4::compress(
++              reinterpret_cast<const char*>(raw.Elements()), raw.Length(),
++              reinterpret_cast<char*>(message.Elements() + start));
++          message.SetLength(start + length);
++        }
++        self->mLayerPending -= raw.Length();
++        if (packed) {
++          self->QueueLayer(std::move(message));
++        } else {
++          MutexAutoLock lock(self->mMutex);
++          self->LayerOverflowLocked();
++        }
++      }));
++  return true;
++}
++
++void Stream::LayerFrame(wr::WindowId aWindowId, const AgentFoxLayer* aLayers,
++                        size_t aCount) {
++  gfx::IntRect crop;
++  {
++    MutexAutoLock lock(mMutex);
++    for (const auto& window : mWindows) {
++      if (window.mId == aWindowId) {
++        crop = gfx::IntRect(gfx::IntPoint(), window.mSize);
++      }
++    }
++    if (!mCrop.IsEmpty()) {
++      crop = mCrop.Intersect(crop);
++    }
++  }
++  uint64_t window = wr::AsUint64(aWindowId);
++  uint64_t vsync = sLayerVsync;
++  Picture root;
++  root.mStamp = layers::agentfox::StampFor(window, vsync);
++  root.mSource = crop;
++  nsTArray<layers::agentfox::ScrollStamp> scrolls =
++      layers::agentfox::ScrollsFor(window, vsync);
++
++  nsTArray<uint8_t> message = Message(kLayerFrame);
++  PutU64(message, mLayerFrame++);
++  PutU64(message, MonotonicMicros());
++  for (int32_t value : {crop.x, crop.y, crop.width, crop.height}) {
++    PutU32(message, uint32_t(value));
++  }
++  PutStamp(message, root);
++  size_t count = std::min<size_t>(aCount, 0xffff);
++  PutU16(message, uint32_t(count));
++  for (size_t i = 0; i < count; i++) {
++    const AgentFoxLayer& layer = aLayers[i];
++    PutU64(message, layer.id);
++    for (float value : {layer.sx, layer.sy, layer.tx, layer.ty}) {
++      PutF32(message, value);
++    }
++    for (int32_t value : layer.clip) {
++      PutU32(message, uint32_t(value));
++    }
++    message.AppendElement(layer.kind);
++    PutU64(message, layer.scroll_id);
++    PutU64(message, layer.pipeline);
++  }
++  PutU16(message, uint32_t(scrolls.Length()));
++  for (const layers::agentfox::ScrollStamp& scroll : scrolls) {
++    PutU64(message, scroll.mScrollId);
++    PutU64(message, scroll.mLayersId);
++    message.AppendElement(uint8_t((scroll.mRoot ? kScrollRoot : 0) |
++                                  (scroll.mAnimating ? kScrollAnimating : 0) |
++                                  (scroll.mSnap ? kScrollSnap : 0) |
++                                  (scroll.mHiddenX ? kScrollHiddenX : 0) |
++                                  (scroll.mHiddenY ? kScrollHiddenY : 0)));
++    for (float value :
++         {scroll.mZoom, scroll.mX, scroll.mY, scroll.mDestX, scroll.mDestY,
++          scroll.mMinX, scroll.mMinY, scroll.mMaxX, scroll.mMaxY,
++          scroll.mPortX, scroll.mPortY, scroll.mPortWidth,
++          scroll.mPortHeight}) {
++      PutF32(message, value);
++    }
++  }
++  LayerMessage(std::move(message));
++}
++
++void Stream::QueueLayer(nsTArray<uint8_t>&& aMessage) {
++  Seal(aMessage);
++  {
++    MutexAutoLock lock(mMutex);
++    if (!mConnected || !mLayers) {
++      return;
++    }
++    if (aMessage[4] == kLayerReset) {
++      mLayerOverflow = false;
++    } else if (mLayerOverflow) {
++      return;
++    }
++    if (mOutgoingBytes + aMessage.Length() > kMaxLayerBytes) {
++      LayerOverflowLocked();
++      return;
++    }
++    mOutgoingBytes += aMessage.Length();
++    mOutgoing.AppendElement(std::move(aMessage));
++  }
++  Wake();
++}
++
++void Stream::LayerOverflowLocked() {
++  // The host is not reading fast enough. Drop layer messages until a full
++  // copy, which the next composite sends.
++  mLayerOverflow = true;
++  mLayerResync = true;
++  mRepaint = true;
++  Wake();
++}
++
+ void Stream::Queue(nsTArray<uint8_t>&& aMessage, bool aDroppable) {
+   Seal(aMessage);
+   {
+@@ -956,6 +1274,11 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+   stream->Grabbed(aRenderer->GetWindowId());
+ }
+ 
++void VideoStreamGrabber::SetVsync(uint64_t aVsync) {
++  mVsync = aVsync;
++  sLayerVsync = aVsync;
++}
++
+ void VideoStreamGrabber::MaybeProcess(RendererOGL* aRenderer) {
+   Process(aRenderer, false);
+   mFrame++;
+@@ -1021,5 +1344,97 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
+   mPending.Clear();
+ }
+ 
++// The layer sink WebRender's software compositor calls (see
++// webrender::remote_layers), for each window. Render thread.
++namespace {
++
++wr::WindowId LayerWindow(uint64_t aWindow) {
++  wr::WindowId id;
++  id.mHandle = aWindow;
++  return id;
++}
++
++Stream* LayerStream(uint64_t aWindow) {
++  Stream* stream = Stream::Get();
++  return stream && stream->LayersWatching(LayerWindow(aWindow)) ? stream
++                                                                 : nullptr;
++}
++
++}  // namespace
++
++extern "C" {
++
++bool agentfox_layers_wanted() {
++  return StaticPrefs::gfx_webrender_agentfox_layers_AtStartup() &&
++         Stream::Get();
++}
++
++bool agentfox_layers_watching(uint64_t aWindow) {
++  return LayerStream(aWindow) != nullptr;
++}
++
++bool agentfox_layers_take_resync(uint64_t aWindow) {
++  Stream* stream = Stream::Get();
++  return stream && stream->LayersTakeResync(LayerWindow(aWindow));
++}
++
++void agentfox_layers_reset(uint64_t aWindow) {
++  if (Stream* stream = LayerStream(aWindow)) {
++    stream->LayerMessage(Message(kLayerReset));
++  }
++}
++
++void agentfox_layers_surface(uint64_t aWindow, uint64_t aId,
++                             int32_t aTileWidth, int32_t aTileHeight,
++                             bool aOpaque, bool aExternal) {
++  if (Stream* stream = LayerStream(aWindow)) {
++    nsTArray<uint8_t> message = Message(kLayerSurface);
++    PutU64(message, aId);
++    PutU32(message, uint32_t(aTileWidth));
++    PutU32(message, uint32_t(aTileHeight));
++    message.AppendElement(uint8_t((aOpaque ? kSurfaceOpaque : 0) |
++                                  (aExternal ? kSurfaceExternal : 0)));
++    stream->LayerMessage(std::move(message));
++  }
++}
++
++void agentfox_layers_surface_gone(uint64_t aWindow, uint64_t aId) {
++  if (Stream* stream = LayerStream(aWindow)) {
++    nsTArray<uint8_t> message = Message(kLayerSurfaceGone);
++    PutU64(message, aId);
++    stream->LayerMessage(std::move(message));
++  }
++}
++
++void agentfox_layers_tile_gone(uint64_t aWindow, uint64_t aSurface,
++                               int32_t aX, int32_t aY) {
++  if (Stream* stream = LayerStream(aWindow)) {
++    nsTArray<uint8_t> message = Message(kLayerTileGone);
++    PutU64(message, aSurface);
++    PutU32(message, uint32_t(aX));
++    PutU32(message, uint32_t(aY));
++    stream->LayerMessage(std::move(message));
++  }
++}
++
++void agentfox_layers_tile(uint64_t aWindow, uint64_t aSurface, int32_t aX,
++                          int32_t aY, const int32_t* aValid,
++                          const int32_t* aDirty, const uint8_t* aData,
++                          int32_t aStride, int32_t aWidth, int32_t aHeight) {
++  if (Stream* stream = LayerStream(aWindow)) {
++    stream->LayerTile(aSurface, aX, aY, aValid, aDirty, aData, aStride, aWidth,
++                      aHeight);
++  }
++}
++
++void agentfox_layers_frame(uint64_t aWindow, const AgentFoxLayer* aLayers,
++                           size_t aCount) {
++  if (Stream* stream = LayerStream(aWindow)) {
++    stream->LayerFrame(LayerWindow(aWindow), aLayers, aCount);
++  }
++}
++
++}  // extern "C"
++
+ }  // namespace wr
+ }  // namespace mozilla
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
+index da5adea..e04d550 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.h
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
+@@ -17,6 +17,10 @@ namespace wr {
+ 
+ class RendererOGL;
+ 
++// AgentFoxLayer, one layer of a composited frame as WebRender's software
++// compositor hands it over, comes from the Rust side through
++// webrender_ffi_generated.h.
++
+ /**
+  * AgentFox's live picture of one window, for an embedding host that watches
+  * the browser. Only active when the host started the browser with
+@@ -41,7 +45,7 @@ class VideoStreamGrabber final {
+   void Flush(RendererOGL* aRenderer);
+   void Destroy(RendererOGL* aRenderer);
+   /** The vsync of the frame about to be rendered, for its scroll stamp. */
+-  void SetVsync(uint64_t aVsync) { mVsync = aVsync; }
++  void SetVsync(uint64_t aVsync);
+ 
+  private:
+   struct Pending {
+diff --git a/gfx/webrender_bindings/RenderCompositor.cpp b/gfx/webrender_bindings/RenderCompositor.cpp
+index e1c9861..942da15 100644
+--- a/gfx/webrender_bindings/RenderCompositor.cpp
++++ b/gfx/webrender_bindings/RenderCompositor.cpp
+@@ -201,6 +201,11 @@ void wr_partial_present_compositor_set_buffer_damage_region(
+ UniquePtr<RenderCompositor> RenderCompositor::Create(
+     const RefPtr<widget::CompositorWidget>& aWidget, nsACString& aError) {
+   if (aWidget->GetCompositorOptions().UseSoftwareWebRender()) {
++    // AgentFox: an embedding host composites the tiles itself, so they stay in
++    // WebRender's own memory on every OS, and the window still presents as usual.
++    if (StaticPrefs::gfx_webrender_agentfox_layers_AtStartup()) {
++      return RenderCompositorSWGL::Create(aWidget, aError);
++    }
+ #ifdef XP_DARWIN
+     // Mac uses NativeLayerCA
+     if (!gfxPlatform::IsHeadless()) {
+diff --git a/gfx/webrender_bindings/src/bindings.rs b/gfx/webrender_bindings/src/bindings.rs
+index 2280364..dc15226 100644
+--- a/gfx/webrender_bindings/src/bindings.rs
++++ b/gfx/webrender_bindings/src/bindings.rs
+@@ -47,6 +47,126 @@ use webrender::{
+ };
+ use wr_malloc_size_of::MallocSizeOfOps;
+ 
++/// AgentFox: one layer of a composited frame, as the embedding stream takes it.
++#[repr(C)]
++#[allow(dead_code)]
++struct AgentFoxLayer {
++    id: u64,
++    sx: f32,
++    sy: f32,
++    tx: f32,
++    ty: f32,
++    clip: [i32; 4],
++    kind: u8,
++    scroll_id: u64,
++    pipeline: u64,
++}
++
++extern "C" {
++    fn agentfox_layers_wanted() -> bool;
++    fn agentfox_layers_watching(window: u64) -> bool;
++    fn agentfox_layers_take_resync(window: u64) -> bool;
++    fn agentfox_layers_reset(window: u64);
++    fn agentfox_layers_surface(window: u64, id: u64, tile_width: i32, tile_height: i32, opaque: bool, external: bool);
++    fn agentfox_layers_surface_gone(window: u64, id: u64);
++    fn agentfox_layers_tile_gone(window: u64, surface: u64, x: i32, y: i32);
++    fn agentfox_layers_tile(
++        window: u64,
++        surface: u64,
++        x: i32,
++        y: i32,
++        valid: *const i32,
++        dirty: *const i32,
++        data: *const u8,
++        stride: i32,
++        width: i32,
++        height: i32,
++    );
++    fn agentfox_layers_frame(window: u64, layers: *const AgentFoxLayer, count: usize);
++}
++
++/// AgentFox: hands this window's tiles and layers to the embedding stream.
++struct GeckoLayerSink {
++    window: u64,
++    layers: Vec<AgentFoxLayer>,
++}
++
++fn agentfox_rect(rect: &DeviceIntRect) -> [i32; 4] {
++    [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
++}
++
++impl webrender::remote_layers::RemoteLayerSink for GeckoLayerSink {
++    fn watching(&mut self) -> bool {
++        unsafe { agentfox_layers_watching(self.window) }
++    }
++
++    fn take_resync(&mut self) -> bool {
++        unsafe { agentfox_layers_take_resync(self.window) }
++    }
++
++    fn reset(&mut self) {
++        unsafe { agentfox_layers_reset(self.window) }
++    }
++
++    fn surface(&mut self, id: NativeSurfaceId, tile_size: DeviceIntSize, is_opaque: bool, is_external: bool) {
++        unsafe {
++            agentfox_layers_surface(self.window, id.0, tile_size.width, tile_size.height, is_opaque, is_external)
++        }
++    }
++
++    fn surface_gone(&mut self, id: NativeSurfaceId) {
++        unsafe { agentfox_layers_surface_gone(self.window, id.0) }
++    }
++
++    fn tile_gone(&mut self, id: NativeTileId) {
++        unsafe { agentfox_layers_tile_gone(self.window, id.surface_id.0, id.x, id.y) }
++    }
++
++    fn tile(
++        &mut self,
++        id: NativeTileId,
++        valid: DeviceIntRect,
++        dirty: DeviceIntRect,
++        data: *const u8,
++        stride: i32,
++        width: i32,
++        height: i32,
++    ) {
++        let valid = agentfox_rect(&valid);
++        let dirty = agentfox_rect(&dirty);
++        unsafe {
++            agentfox_layers_tile(
++                self.window,
++                id.surface_id.0,
++                id.x,
++                id.y,
++                valid.as_ptr(),
++                dirty.as_ptr(),
++                data,
++                stride,
++                width,
++                height,
++            )
++        }
++    }
++
++    fn frame(&mut self, surfaces: &[webrender::remote_layers::RemoteSurface]) {
++        self.layers.clear();
++        self.layers.extend(surfaces.iter().map(|surface| AgentFoxLayer {
++            id: surface.id.0,
++            sx: surface.transform.scale.x,
++            sy: surface.transform.scale.y,
++            tx: surface.transform.offset.x,
++            ty: surface.transform.offset.y,
++            clip: agentfox_rect(&surface.clip),
++            kind: surface.role.kind,
++            scroll_id: surface.role.scroll_id,
++            pipeline: surface.role.pipeline,
++        }));
++        unsafe { agentfox_layers_frame(self.window, self.layers.as_ptr(), self.layers.len()) }
++    }
++}
++
+ extern "C" {
+     #[cfg(target_os = "android")]
+     fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+@@ -2059,12 +2179,18 @@ pub extern "C" fn wr_window_new(
+     };
+ 
+     let compositor_config = if software {
++        let mut sw_compositor =
++            SwCompositor::new(sw_gl.unwrap(), Box::new(WrCompositor(compositor)), use_native_compositor);
++        // AgentFox: an embedding host composites this window's tiles itself.
++        if unsafe { agentfox_layers_wanted() } {
++            sw_compositor.set_remote(Box::new(GeckoLayerSink {
++                window: window_id.0,
++                layers: Vec::new(),
++            }));
++            webrender::remote_layers::set_active();
++        }
+         CompositorConfig::Native {
+-            compositor: Box::new(SwCompositor::new(
+-                sw_gl.unwrap(),
+-                Box::new(WrCompositor(compositor)),
+-                use_native_compositor,
+-            )),
++            compositor: Box::new(sw_compositor),
+         }
+     } else if use_layer_compositor {
+         CompositorConfig::Layer {
+diff --git a/gfx/wr/webrender/src/compositor/mod.rs b/gfx/wr/webrender/src/compositor/mod.rs
+index e517f22..56b9255 100644
+--- a/gfx/wr/webrender/src/compositor/mod.rs
++++ b/gfx/wr/webrender/src/compositor/mod.rs
+@@ -4,3 +4,4 @@
+ 
+ #[cfg(feature = "sw_compositor")]
+ pub mod sw_compositor;
++pub mod remote;
+diff --git a/gfx/wr/webrender/src/compositor/remote.rs b/gfx/wr/webrender/src/compositor/remote.rs
+new file mode 100644
+index 0000000..414d1be
+--- /dev/null
++++ b/gfx/wr/webrender/src/compositor/remote.rs
+@@ -0,0 +1,186 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++//! AgentFox: picture-cache tiles and the layers they make, for an embedding host
++//! that composites the page itself.
++//!
++//! The software compositor keeps every tile in memory; a sink installed on it
++//! sees each tile WebRender draws, each surface it creates or drops, and the list
++//! of surfaces (transform, clip, z-order) of each composited frame. Each surface
++//! is tagged with the scroll frame it moves with, so the host can move the right
++//! layer on its own when a wheel turns, and leave fixed and sticky layers put.
++//!
++//! While active, tiles past the screen are drawn too (WebRender only draws what
++//! Gecko built, so the displayport bounds this), and video stays in the tiles
++//! rather than going to compositor surfaces the host would not see. Nothing a
++//! page can observe changes: this is all after layout and painting.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Mutex;
++
++use api::units::*;
++use crate::composite::{CompositorSurfaceTransform, NativeSurfaceId, NativeTileId};
++use crate::spatial_node::SpatialNodeType;
++use crate::spatial_tree::{SpatialNodeIndex, SpatialTree};
++
++/// A surface that moves with no scroll frame: the window's own chrome and fixed content.
++pub const ROLE_STILL: u8 = 0;
++/// A surface that moves with its scroll frame.
++pub const ROLE_SCROLL: u8 = 1;
++/// A sticky box: it moves with its scroll frame until it sticks to an edge.
++pub const ROLE_STICKY: u8 = 2;
++/// A slice holding content that moves with different scroll frames (WebRender
++/// merges slices past its budget): the host must not move it on its own.
++pub const ROLE_MIXED: u8 = 3;
++
++/// Screens of rows drawn past the top and bottom of the screen, and widths past its sides.
++const PREFETCH_SCREENS_Y: f32 = 1.0;
++const PREFETCH_SCREENS_X: f32 = 0.25;
++
++/// What a surface moves with. `scroll_id` and `pipeline` name the scroll frame
++/// (Gecko's ViewID and layers id); for a sticky box, the scroll frame it sticks in.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct SurfaceRole {
++    pub kind: u8,
++    pub scroll_id: u64,
++    pub pipeline: u64,
++}
++
++/// One surface of a composited frame, bottom first.
++#[derive(Clone, Copy, Debug)]
++pub struct RemoteSurface {
++    pub id: NativeSurfaceId,
++    pub transform: CompositorSurfaceTransform,
++    pub clip: DeviceIntRect,
++    pub role: SurfaceRole,
++}
++
++/// Where the tiles and layers go. Render thread only.
++pub trait RemoteLayerSink {
++    /// Whether the host is watching layers now; nothing is read for it otherwise.
++    fn watching(&mut self) -> bool;
++    /// Whether the host needs every surface and tile again (it just started watching).
++    fn take_resync(&mut self) -> bool;
++    /// The host should forget every surface: a full copy follows.
++    fn reset(&mut self);
++    fn surface(&mut self, id: NativeSurfaceId, tile_size: DeviceIntSize, is_opaque: bool, is_external: bool);
++    fn surface_gone(&mut self, id: NativeSurfaceId);
++    fn tile_gone(&mut self, id: NativeTileId);
++    /// `dirty` of the tile changed, inside `valid` (both in tile pixels). `data` is the
++    /// tile's BGRA premultiplied buffer: `width` x `height` pixels starting at `valid`'s
++    /// top left, `stride` bytes a row.
++    fn tile(
++        &mut self,
++        id: NativeTileId,
++        valid: DeviceIntRect,
++        dirty: DeviceIntRect,
++        data: *const u8,
++        stride: i32,
++        width: i32,
++        height: i32,
++    );
++    fn frame(&mut self, surfaces: &[RemoteSurface]);
++}
++
++static ACTIVE: AtomicBool = AtomicBool::new(false);
++static ROLES: Mutex<Option<HashMap<u64, SurfaceRole>>> = Mutex::new(None);
++
++/// Turns the layer path on for the rest of the process.
++pub fn set_active() {
++    ACTIVE.store(true, Ordering::Relaxed);
++}
++
++pub fn active() -> bool {
++    ACTIVE.load(Ordering::Relaxed)
++}
++
++/// The world rect tiles are drawn for: the screen, or more of the page around it
++/// while a host composites the tiles.
++pub fn prefetch_world_rect(screen: WorldRect) -> WorldRect {
++    if !active() {
++        return screen;
++    }
++    let size = screen.size();
++    screen.inflate(size.width * PREFETCH_SCREENS_X, size.height * PREFETCH_SCREENS_Y)
++}
++
++/// Whether a primitive at `prim` moves differently from the slice rooted at `slice`
++/// when a scroll frame scrolls: it sits outside the slice's subtree, or the slice
++/// moves with no scroll frame while the primitive sits in one that can scroll. A
++/// scroll frame with no range (each document's implicit root, the scrollbar's
++/// container, a strip that does not overflow) never moves, so it mixes nothing.
++pub fn mixes(tree: &SpatialTree, slice: SpatialNodeIndex, prim: SpatialNodeIndex) -> bool {
++    let still = matches!(
++        tree.get_spatial_node(slice).node_type,
++        SpatialNodeType::ReferenceFrame(..)
++    );
++    let mut at = Some(prim);
++    while let Some(index) = at {
++        if index == slice {
++            return false;
++        }
++        let node = tree.get_spatial_node(index);
++        if still {
++            if let SpatialNodeType::ScrollFrame(ref info) = node.node_type {
++                if info.scrollable_size.width > 0.0 || info.scrollable_size.height > 0.0 {
++                    return true;
++                }
++            }
++        }
++        at = node.parent;
++    }
++    true
++}
++
++/// The scroll frame a picture cache slice rooted at `index` moves with.
++pub fn role_of(tree: &SpatialTree, index: SpatialNodeIndex) -> SurfaceRole {
++    let scroll = |node_index: SpatialNodeIndex, kind: u8| -> Option<SurfaceRole> {
++        match tree.get_spatial_node(node_index).node_type {
++            SpatialNodeType::ScrollFrame(ref info) => {
++                let pipeline = info.external_id.1;
++                Some(SurfaceRole {
++                    kind,
++                    scroll_id: info.external_id.0,
++                    pipeline: (u64::from(pipeline.0) << 32) | u64::from(pipeline.1),
++                })
++            }
++            _ => None,
++        }
++    };
++    let node = tree.get_spatial_node(index);
++    match node.node_type {
++        SpatialNodeType::ScrollFrame(..) => scroll(index, ROLE_SCROLL).unwrap_or_default(),
++        SpatialNodeType::StickyFrame(..) => {
++            let mut parent = node.parent;
++            while let Some(above) = parent {
++                if let Some(role) = scroll(above, ROLE_STICKY) {
++                    return role;
++                }
++                parent = tree.get_spatial_node(above).parent;
++            }
++            SurfaceRole { kind: ROLE_STICKY, ..SurfaceRole::default() }
++        }
++        SpatialNodeType::ReferenceFrame(..) => SurfaceRole::default(),
++    }
++}
++
++/// Frame builder: what this surface moves with now.
++pub fn tag(id: NativeSurfaceId, role: SurfaceRole) {
++    let mut roles = ROLES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    roles.get_or_insert_with(HashMap::new).insert(id.0, role);
++}
++
++/// Compositor: what a surface moves with; still until tagged.
++pub fn role(id: NativeSurfaceId) -> SurfaceRole {
++    let roles = ROLES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    roles.as_ref().and_then(|roles| roles.get(&id.0)).copied().unwrap_or_default()
++}
++
++pub fn forget(id: NativeSurfaceId) {
++    let mut roles = ROLES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    if let Some(roles) = roles.as_mut() {
++        roles.remove(&id.0);
++    }
++}
+diff --git a/gfx/wr/webrender/src/compositor/sw_compositor.rs b/gfx/wr/webrender/src/compositor/sw_compositor.rs
+index 60a82f4..a80ed89 100644
+--- a/gfx/wr/webrender/src/compositor/sw_compositor.rs
++++ b/gfx/wr/webrender/src/compositor/sw_compositor.rs
+@@ -16,6 +16,7 @@ use crate::{
+     profiler, MappableCompositor, SWGLCompositeSurfaceInfo, WindowVisibility,
+     device::Device, ClipRadius
+ };
++use crate::compositor::remote::{self, RemoteLayerSink, RemoteSurface};
+ 
+ // Size (in pixels) of the indirection buffer used for applying rounded rect alpha masks as required
+ const INDIRECT_BUFFER_WIDTH: i32 = 64;
+@@ -1186,6 +1187,11 @@ pub struct SwCompositor {
+     composite_context: Option<Arc<SwCompositeContext>>,
+     /// Whether we are currently in the middle of compositing
+     is_compositing: bool,
++    /// AgentFox: an embedding host that composites the tiles itself, the dirty
++    /// rect of the tile being drawn and the surfaces of the frame being composited.
++    remote: Option<Box<dyn RemoteLayerSink>>,
++    remote_dirty: DeviceIntRect,
++    remote_frame: Vec<RemoteSurface>,
+ }
+ 
+ impl SwCompositor {
+@@ -1227,9 +1233,17 @@ impl SwCompositor {
+             locked_framebuffer: None,
+             composite_context,
+             is_compositing: false,
++            remote: None,
++            remote_dirty: DeviceIntRect::zero(),
++            remote_frame: Vec::new(),
+         }
+     }
+ 
++    /// AgentFox: also hands every tile and frame to `sink`.
++    pub fn set_remote(&mut self, sink: Box<dyn RemoteLayerSink>) {
++        self.remote = Some(sink);
++    }
++
+     fn deinit_tile(&self, tile: &SwTile) {
+         self.gl.delete_framebuffers(&[tile.fbo_id]);
+         self.gl.delete_textures(&[tile.color_id]);
+@@ -1620,6 +1634,28 @@ impl SwCompositor {
+     }
+ }
+ 
++/// AgentFox: hands the changed part of a drawn tile to the host.
++fn send_tile(
++    gl: &swgl::Context,
++    remote: &mut dyn RemoteLayerSink,
++    id: NativeTileId,
++    tile: &SwTile,
++    dirty: DeviceIntRect,
++) {
++    if tile.valid_rect.is_empty() || tile.color_id == 0 {
++        return;
++    }
++    let Some(dirty) = dirty.intersection(&tile.valid_rect) else {
++        return;
++    };
++    if let Some(locked) = gl.lock_texture(tile.color_id) {
++        let (data, width, height, stride) = locked.get_buffer();
++        if !data.is_null() {
++            remote.tile(id, tile.valid_rect, dirty, data as *const u8, stride, width, height);
++        }
++    }
++}
++
+ impl Compositor for SwCompositor {
+     fn create_surface(
+         &mut self,
+@@ -1640,6 +1676,9 @@ impl Compositor for SwCompositor {
+             self.depth_id = Some(self.gl.gen_textures(1)[0]);
+         }
+         self.surfaces.insert(id, SwSurface::new(tile_size, is_opaque));
++        if let Some(remote) = self.remote.as_mut() {
++            remote.surface(id, tile_size, is_opaque, false);
++        }
+     }
+ 
+     fn create_external_surface(&mut self, device: &mut Device, id: NativeSurfaceId, is_opaque: bool) {
+@@ -1648,6 +1687,9 @@ impl Compositor for SwCompositor {
+         }
+         self.surfaces
+             .insert(id, SwSurface::new(DeviceIntSize::zero(), is_opaque));
++        if let Some(remote) = self.remote.as_mut() {
++            remote.surface(id, DeviceIntSize::zero(), is_opaque, true);
++        }
+     }
+ 
+     fn create_backdrop_surface(&mut self, _device: &mut Device, _id: NativeSurfaceId, _color: ColorF) {
+@@ -1658,6 +1700,10 @@ impl Compositor for SwCompositor {
+         if let Some(surface) = self.surfaces.remove(&id) {
+             self.deinit_surface(&surface);
+         }
++        if let Some(remote) = self.remote.as_mut() {
++            remote.surface_gone(id);
++            remote::forget(id);
++        }
+         if self.use_native_compositor {
+             self.compositor.destroy_surface(device, id);
+         }
+@@ -1731,6 +1777,9 @@ impl Compositor for SwCompositor {
+                 self.deinit_tile(&tile);
+             }
+         }
++        if let Some(remote) = self.remote.as_mut() {
++            remote.tile_gone(id);
++        }
+         if self.use_native_compositor {
+             self.compositor.destroy_tile(device, id);
+         }
+@@ -1770,6 +1819,7 @@ impl Compositor for SwCompositor {
+         };
+ 
+         self.cur_tile = id;
++        self.remote_dirty = dirty_rect;
+ 
+         if let Some(surface) = self.surfaces.get_mut(&id.surface_id) {
+             if let Some(tile) = surface.tiles.iter_mut().find(|t| t.x == id.x && t.y == id.y) {
+@@ -1843,6 +1893,12 @@ impl Compositor for SwCompositor {
+                 // Force any delayed clears to be resolved.
+                 self.gl.resolve_framebuffer(tile.fbo_id);
+ 
++                if let Some(remote) = self.remote.as_mut() {
++                    if remote.watching() {
++                        send_tile(&self.gl, remote.as_mut(), id, tile, self.remote_dirty);
++                    }
++                }
++
+                 if self.use_native_compositor {
+                     self.compositor.unmap_tile(device);
+                 } else {
+@@ -1873,6 +1929,15 @@ impl Compositor for SwCompositor {
+         rounded_clip_rect: DeviceIntRect,
+         rounded_clip_radii: ClipRadius,
+     ) {
++        if self.remote.is_some() {
++            self.remote_frame.push(RemoteSurface {
++                id,
++                transform,
++                clip: clip_rect,
++                role: remote::role(id),
++            });
++        }
++
+         // Update the rounded clip on the surface
+         let surface = self.surfaces.get_mut(&id).expect("bug: unknown surface");
+         surface.rounded_clip = RoundedClip {
+@@ -2021,6 +2086,29 @@ impl Compositor for SwCompositor {
+         self.late_surfaces.clear();
+ 
+         self.reset_overlaps();
++
++        if let Some(remote) = self.remote.as_mut() {
++            if remote.watching() {
++                if remote.take_resync() {
++                    // Every tile is in memory: a host that just started watching gets
++                    // a full copy before the first frame that uses it.
++                    remote.reset();
++                    for (id, surface) in &self.surfaces {
++                        let external = surface.tile_size.is_empty();
++                        remote.surface(*id, surface.tile_size, surface.is_opaque, external);
++                        if external {
++                            continue;
++                        }
++                        for tile in &surface.tiles {
++                            let tile_id = NativeTileId { surface_id: *id, x: tile.x, y: tile.y };
++                            send_tile(&self.gl, remote.as_mut(), tile_id, tile, tile.valid_rect);
++                        }
++                    }
++                }
++                remote.frame(&self.remote_frame);
++            }
++        }
++        self.remote_frame.clear();
+     }
+ 
+     fn enable_native_compositor(&mut self, device: &mut Device, enable: bool) {
+diff --git a/gfx/wr/webrender/src/lib.rs b/gfx/wr/webrender/src/lib.rs
+index 3588e3a..40c06f1 100644
+--- a/gfx/wr/webrender/src/lib.rs
++++ b/gfx/wr/webrender/src/lib.rs
+@@ -204,6 +204,7 @@ pub use bump_allocator::ChunkPool;
+ 
+ #[cfg(feature = "sw_compositor")]
+ pub use crate::compositor::sw_compositor;
++pub use crate::compositor::remote as remote_layers;
+ 
+ #[cfg(feature = "debugger")]
+ mod debugger;
+diff --git a/gfx/wr/webrender/src/picture.rs b/gfx/wr/webrender/src/picture.rs
+index 89c5fd3..20f27e6 100644
+--- a/gfx/wr/webrender/src/picture.rs
++++ b/gfx/wr/webrender/src/picture.rs
+@@ -1680,7 +1680,11 @@ fn prepare_tiled_picture_surface(
+                         }
+                     }
+                     None => {
+-                        tile.is_visible = false;
++                        // AgentFox: a host compositing the tiles scrolls them into the clip
++                        // itself, so tiles past it are still drawn.
++                        if !crate::compositor::remote::active() {
++                            tile.is_visible = false;
++                        }
+                     }
+                 }
+ 
+@@ -1829,6 +1833,18 @@ fn prepare_tiled_picture_surface(
+                                         opaque,
+                                         alpha,
+                                     });
++
++                                    if crate::compositor::remote::active() {
++                                        let mut role = crate::compositor::remote::role_of(
++                                            frame_context.spatial_tree,
++                                            tile_cache.spatial_node_index,
++                                        );
++                                        if tile_cache.remote_mixed {
++                                            role.kind = crate::compositor::remote::ROLE_MIXED;
++                                        }
++                                        crate::compositor::remote::tag(opaque, role);
++                                        crate::compositor::remote::tag(alpha, role);
++                                    }
+                                 }
+ 
+                                 // Create the tile identifier and allocate it.
+diff --git a/gfx/wr/webrender/src/tile_cache/mod.rs b/gfx/wr/webrender/src/tile_cache/mod.rs
+index ece802f..ebc2795 100644
+--- a/gfx/wr/webrender/src/tile_cache/mod.rs
++++ b/gfx/wr/webrender/src/tile_cache/mod.rs
+@@ -792,6 +792,8 @@ pub struct TileCacheInstance {
+     /// The currently considered tile size override. Used to check if we should
+     /// re-evaluate tile size, even if the frame timer hasn't expired.
+     tile_size_override: Option<DeviceIntSize>,
++    /// AgentFox: this slice holds content of more than one scroll frame this scene.
++    pub remote_mixed: bool,
+     /// A cache of compositor surfaces that are retained between frames
+     pub external_native_surface_cache: FastHashMap<ExternalNativeSurfaceKey, ExternalNativeSurface>,
+     /// Current frame ID of this tile cache instance. Used for book-keeping / garbage collecting
+@@ -873,6 +875,7 @@ impl TileCacheInstance {
+             ),
+             compare_cache: FastHashMap::default(),
+             tile_size_override: None,
++            remote_mixed: false,
+             external_native_surface_cache: FastHashMap::default(),
+             frame_id: FrameId::INVALID,
+             transform_index: CompositorTransformIndex::INVALID,
+@@ -963,6 +966,8 @@ impl TileCacheInstance {
+         // updated during pre/post_update.
+         self.slice_flags = params.slice_flags;
+         self.spatial_node_index = params.spatial_node_index;
++        // A new scene may split what this slice merged; content seen next frame says.
++        self.remote_mixed = false;
+         self.background_color = params.background_color;
+         self.shared_clip_leaf_id = params.shared_clip_leaf_id;
+         self.shared_clip_node_id = params.shared_clip_node_id;
+@@ -1059,6 +1064,12 @@ impl TileCacheInstance {
+         self.screen_rect_in_pic_space = pic_to_world_mapper
+             .unmap(&frame_context.global_screen_world_rect)
+             .expect("unable to unmap screen rect");
++        // AgentFox: while a host composites the tiles, draw past the screen too.
++        let prefetch_world_rect =
++            crate::compositor::remote::prefetch_world_rect(frame_context.global_screen_world_rect);
++        let prefetch_rect_in_pic_space = pic_to_world_mapper
++            .unmap(&prefetch_world_rect)
++            .unwrap_or(self.screen_rect_in_pic_space);
+ 
+         let pic_to_vis_mapper = SpaceMapper::new_with_target(
+             // TODO: use the raster node instead of the root node.
+@@ -1322,7 +1333,7 @@ impl TileCacheInstance {
+         // but have just recently gone off-screen. This means that we avoid re-drawing
+         // tiles if the user is scrolling up and down small amounts, at the cost of
+         // a bit of extra texture memory.
+-        let desired_rect_in_pic_space = self.screen_rect_in_pic_space
++        let desired_rect_in_pic_space = prefetch_rect_in_pic_space
+             .inflate(0.0, 1.0 * self.tile_size.height);
+ 
+         let needed_rect_in_pic_space = desired_rect_in_pic_space
+@@ -1432,12 +1443,25 @@ impl TileCacheInstance {
+         self.tile_bounds_p1 = TileOffset::new(x1, y1);
+         self.tile_rect = new_tile_rect;
+ 
++        if crate::compositor::remote::active() {
++            let mut role = crate::compositor::remote::role_of(frame_context.spatial_tree, self.spatial_node_index);
++            if self.remote_mixed {
++                role.kind = crate::compositor::remote::ROLE_MIXED;
++            }
++            for sub_slice in &self.sub_slices {
++                if let Some(native_surface) = sub_slice.native_surface.as_ref() {
++                    crate::compositor::remote::tag(native_surface.opaque, role);
++                    crate::compositor::remote::tag(native_surface.alpha, role);
++                }
++            }
++        }
++
+         let mut world_culling_rect = WorldRect::zero();
+ 
+         let mut ctx = TilePreUpdateContext {
+             pic_to_world_mapper,
+             background_color: self.background_color,
+-            global_screen_world_rect: frame_context.global_screen_world_rect,
++            global_screen_world_rect: prefetch_world_rect,
+             tile_size: self.tile_size,
+             frame_id: self.frame_id,
+             local_to_raster: self.local_to_raster,
+@@ -1530,6 +1554,12 @@ impl TileCacheInstance {
+     ) -> Result<CompositorSurfaceKind, SurfacePromotionFailure> {
+         use SurfacePromotionFailure::*;
+ 
++        // AgentFox: a host compositing the tiles sees no compositor surfaces, so
++        // video and canvas stay in the tiles.
++        if crate::compositor::remote::active() {
++            return Err(RemoteLayers);
++        }
++
+         // Each strategy has different restrictions on whether we can promote
+         match surface_kind {
+             CompositorSurfaceKind::Overlay => {
+@@ -2172,6 +2202,16 @@ impl TileCacheInstance {
+ 
+         // This primitive exists on the last element on the current surface stack.
+         profile_scope!("update_prim_dependencies");
++        if crate::compositor::remote::active()
++            && !self.remote_mixed
++            && crate::compositor::remote::mixes(
++                frame_context.spatial_tree,
++                self.spatial_node_index,
++                prim_spatial_node_index,
++            )
++        {
++            self.remote_mixed = true;
++        }
+         let prim_surface_index = surface_stack.last().unwrap().1;
+         let prim_clip_chain = scratch.frame.draws[prim_instance_index.0 as usize].clip_chain;
+         let prim_clip_chain = &prim_clip_chain;
+@@ -2955,6 +2995,19 @@ impl TileCacheInstance {
+     ) {
+         assert!(self.current_surface_traversal_depth == 0);
+ 
++        // AgentFox: tag again now every primitive was seen, so a slice that
++        // just took content of another scroll frame is marked before it composites.
++        if crate::compositor::remote::active() && self.remote_mixed {
++            let mut role = crate::compositor::remote::role_of(frame_context.spatial_tree, self.spatial_node_index);
++            role.kind = crate::compositor::remote::ROLE_MIXED;
++            for sub_slice in &self.sub_slices {
++                if let Some(native_surface) = sub_slice.native_surface.as_ref() {
++                    crate::compositor::remote::tag(native_surface.opaque, role);
++                    crate::compositor::remote::tag(native_surface.alpha, role);
++                }
++            }
++        }
++
+         // TODO: Switch from the root node ot raster space.
+         let visibility_node = frame_context.spatial_tree.root_reference_frame_index();
+ 
+@@ -3263,6 +3316,7 @@ enum SurfacePromotionFailure {
+     ComplexTransform,
+     SliceAtomic,
+     SizeTooLarge,
++    RemoteLayers,
+ }
+ 
+ impl Display for SurfacePromotionFailure {
+@@ -3283,6 +3337,7 @@ impl Display for SurfacePromotionFailure {
+                 SurfacePromotionFailure::ComplexTransform => "has a complex transform",
+                 SurfacePromotionFailure::SliceAtomic => "slice is atomic",
+                 SurfacePromotionFailure::SizeTooLarge => "surface is too large for compositor",
++                SurfacePromotionFailure::RemoteLayers => "a host composites the tiles",
+             }.to_owned()
+         )
+     }
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index b1df5be..70f6b96 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -8433,6 +8433,13 @@
+   value: false
+   mirror: once
+ 
++# AgentFox: hand the software backend's tiles and layers to an embedding host
++# that composites the page itself (AGENTFOX_VIDEO_SOCKET only).
++- name: gfx.webrender.agentfox.layers
++  type: bool
++  value: false
++  mirror: once
++
+ #ifdef XP_WIN
+ # Whether to use the D3D11 RenderCompositor when using WebRender software backend
+ - name: gfx.webrender.software.d3d11

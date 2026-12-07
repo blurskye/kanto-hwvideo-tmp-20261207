@@ -1,0 +1,80 @@
+/* Settings › Bots on the wide layout, from the crisp mock (desktop/BotsPanel, BotDetail,
+   settings/ConnectorsPanel, ConnectorSetup, kit.css, desktop/settings.css). */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  .conn-tab { display: contents; }
+  .sk-bot-face { display: inline-grid; flex: none; place-items: center; }
+  .bot-problem { margin: 8px 2px 0; }
+  .bot-add { margin-top: 8px; }
+  .bot-runs-with { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 420px; }
+  .bot-runs-with > * { flex: 0 1 auto; min-width: 0; max-width: 180px; }
+
+  .sk-modal-close { display: grid; flex: none; place-items: center; width: var(--row); height: var(--row); min-height: 0; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); }
+  .sk-modal-close:hover { background: var(--hover); color: var(--text); }
+  :is(.sk-detail-foot, .settings-modal-foot) .grow { flex: 1; }
+
+
+  .sk-service-mark { width: 30px; height: 30px; }
+  .conn-add, .conn-more { margin-top: 8px; }
+  .conn-chat > .sk-divider { margin: 0 0 12px; }
+  .conn-chat-foot { justify-content: space-between; margin-top: 8px; }
+  .conn-chat-foot .sk-inline { flex: 1; margin-right: 12px; }
+
+  /* Add connection */
+  .sk-steps { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+  .sk-steps > li { display: grid; gap: 8px; grid-template-columns: 24px minmax(0, 1fr); }
+  .sk-step-n { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--raised); color: var(--muted); font-size: 12px; }
+  .sk-step-text { font-size: 13px; line-height: 24px; }
+  .cs-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; line-height: 24px; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+  .cs-link:hover { text-decoration-color: var(--text); }
+  .sk-choices { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-choice { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: transparent; color: var(--text); text-align: left; }
+  .sk-choice:hover:not(:disabled) { background: var(--hover); }
+  .sk-choice:disabled { opacity: .45; cursor: default; }
+  .sk-choice.on { border-color: var(--text); }
+  .sk-choice strong { font-size: 13px; font-weight: 500; }
+  .sk-choice small { color: var(--muted); font-size: 12px; }
+}
+
+/* A bot's grants (mock grants/grants.css): an ordinary row with one access
+   chip at its end, its popover on the wide layout and its sheet on the phone. */
+.settings-release {
+  .bot-page-keys { display: contents; }
+  .bd-tag { cursor: pointer; }
+  .grant-row .sk-row-title.mono { font-family: var(--mono-font, ui-monospace, monospace); font-size: 13px; font-weight: 400; }
+  .grant-row .sk-row-end { gap: 8px; }
+  .grant-access-wrap { position: relative; display: inline-flex; }
+  button.sk-chip.grant-access { display: inline-flex; align-items: center; gap: 4px; border: 0; cursor: pointer; }
+  button.sk-chip.grant-access > svg { flex: none; width: 11px; height: 11px; opacity: .7; }
+  button.sk-chip.grant-access.off { color: var(--muted); }
+  .grant-pop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; width: 280px; padding: 4px; }
+  .grant-pop-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 0 8px; color: var(--text); font-size: 13px; }
+  .grant-pop-fixed { color: var(--muted); font-size: 12.5px; }
+  .grant-note { margin: 8px 2px 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .grant-note strong { color: var(--text); font-weight: 500; }
+  .grant-lead { --badge-ring: var(--panel); }
+  .sk-section-head h2 > .sk-count { margin-left: 8px; color: var(--muted); font-weight: 500; }
+}
+.settings-release[data-compact="true"] {
+  button.sk-chip.grant-access { position: relative; z-index: 1; }
+  button.sk-chip.grant-access::after { content: ""; position: absolute; inset: -13px -8px; }
+}
+/* The phone's access sheet. */
+.chat-actions-overlay[data-variant="grant"] {
+  .gs-head { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 12px 8px; }
+  .gs-lead { --badge-ring: var(--kanto-raised); display: grid; flex: none; place-items: center; width: 32px; height: 32px; color: var(--kanto-text-secondary, var(--secondary)); }
+  .gs-name { display: grid; flex: 1; gap: 2px; min-width: 0; }
+  .gs-name b { overflow: hidden; font-size: 16px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .gs-name b.mono { font-family: var(--mono-font, ui-monospace, monospace); font-size: 15px; font-weight: 500; }
+  .gs-name small { overflow: hidden; color: var(--kanto-text-muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .gs-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--kanto-text-primary, inherit); font-size: 15px; text-align: left; }
+  button.gs-row:active { background: var(--kanto-hover, var(--hover)); }
+  .gs-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+  .gs-text small { color: var(--kanto-text-muted); font-size: 13px; }
+  .gs-check { display: grid; flex: none; place-items: center; width: 20px; color: var(--kanto-accent, var(--accent)); }
+  .gs-divider { height: 1px; margin: 6px 12px; background: var(--kanto-border); }
+  .gs-fixed { opacity: .6; }
+  .gs-remove, .gs-remove svg { color: var(--kanto-danger, #e5534b); }
+}
+/* The phone's bot page covers the app, the open navigation drawer included. */
+.native-modal-presentation:has(> .kanto-bot-page) { z-index: 3390; }
+.settings-release.kanto-bot-page { position: fixed; inset: 0; z-index: 60; background: var(--kanto-canvas); }

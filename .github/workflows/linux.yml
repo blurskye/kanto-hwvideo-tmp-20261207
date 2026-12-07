@@ -1,0 +1,749 @@
+name: linux
+
+# Kanto's Linux round on GitHub's runners: the builder's release round split into jobs that
+# fit in 6 hours, then the package's proofs.
+#   nix         builds every Nix shell and package the round uses, once, and hands the store
+#               paths it made to the other jobs (an artifact used as a binary cache)
+#   engine-*    the AgentFox engines through agentfox/engine/scripts/builder-engine.sh:
+#               x86_64 with the builder's smokes, aarch64 cross-built on x86_64; each in up to
+#               three phases that keep the source and objdir as artifacts
+#   lock        settles Cargo.lock; every cargo job uses the settled one
+#   tests       the release round's cargo tests and checks, and the Python tests
+#   programs-*  agentfox, the latency tool, the input tool and hwprobe for glibc 2.31
+#   desktop-*   the desktop app and its folder (package-app.sh)
+#   daemon-*    kanto-web's server and web assets, built as package-daemon.sh builds them
+#   package-*   the daemon packages with browser/ inside (package-daemon.sh); the x86_64
+#               package's daemon writes the aarch64 package's bundle.json
+#   proof-*     scripts/tests/bundle_check.sh in clean containers (Debian stable, Ubuntu
+#               22.04, Arch on x86_64 only, and Debian stable with no Mesa at all); GitHub's
+#               runners have no /dev/dri, so these are the runs without a GPU
+#   host-*      the launch check, the video probe, the latency viewer and the desktop app's
+#               latency run on the runner itself, with every browser session's processes
+#               counted
+#   reports     every job's reports in one artifact, and the counts
+# resume_run_id builds the engines on from an earlier run's objdirs, engine_run_id skips the
+# engine builds and packages that run's engines, nix_run_id takes that run's Nix store export.
+# A push to linux-ci only registers the workflow; it runs from workflow_dispatch.
+on:
+  push:
+    branches: [linux-ci]
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Only these architectures, comma-separated (x86_64, aarch64); empty for both
+        required: false
+        default: ""
+      tests:
+        description: Run the cargo and Python tests
+        type: boolean
+        default: true
+      resume_run_id:
+        description: Build the engines on from this run's objdirs
+        required: false
+        default: ""
+      engine_run_id:
+        description: Skip the engine builds and package this run's engines
+        required: false
+        default: ""
+      nix_run_id:
+        description: Use this run's Nix store export instead of making one
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: "1"
+  NIX_EXPORT: /af/nix-ci
+  OUT: /af/out
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The architectures this run covers: both, or the ones named in "targets".
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.pick.outputs.targets }}
+    steps:
+      - id: pick
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          targets=$(jq -cn --arg only "$TARGETS" '
+            ["x86_64", "aarch64"] as $all
+            | ($only | gsub(" "; "") | split(",") | map(select(. != ""))) as $names
+            | ($names - $all) as $unknown
+            | if ($unknown | length) > 0 then error("unknown targets: \($unknown | join(", "))")
+              elif ($names | length) == 0 then $all
+              else $all | map(select(. as $t | $names | index($t))) end')
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "targets: $targets"
+          if [[ $targets == '["aarch64"]' ]]; then
+            echo "::warning::the aarch64 package needs the x86_64 one (its daemon writes bundle.json); this run makes no aarch64 package"
+          fi
+
+  nix:
+    needs: plan
+    if: inputs.nix_run_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      # Room for the store, the engine's objdir and cargo's target: the SDKs the round never
+      # uses go, and the checkout and /af move to the runner's second disk when it has more
+      # room (the same paths in every job). The engine smokes (unshare), the engine's
+      # sandbox and rootless podman need unprivileged user namespaces.
+      - &room
+        name: Room on the runner
+        run: &room-script |
+          for dir in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
+            /usr/local/share/powershell /opt/microsoft /opt/az; do
+            if [[ -e $dir ]]; then sudo rm -rf "$dir" & fi
+          done
+          wait
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          room() { df --output=avail -B1G "$1" | tail -n 1 | tr -d ' '; }
+          sudo mkdir -p /af
+          if mountpoint -q /mnt && (( $(room /mnt) > $(room /) )); then
+            sudo mkdir -p /mnt/af /mnt/workspace
+            sudo mount --bind /mnt/af /af
+            sudo mount --bind /mnt/workspace "$GITHUB_WORKSPACE"
+          fi
+          sudo chown "$(id -u):$(id -g)" /af "$GITHUB_WORKSPACE"
+          df -h / /mnt 2> /dev/null || df -h /
+      - &checkout
+        uses: actions/checkout@v4
+      - &install-nix
+        name: Nix
+        uses: cachix/install-nix-action@v31
+        with: &nix-with
+          github_access_token: ${{ github.token }}
+          extra_nix_config: |
+            max-jobs = auto
+            cores = 0
+            download-buffer-size = 268435456
+      - name: Build the shells and packages
+        run: bash scripts/linux-ci/nix-store.sh realize "$RUNNER_TEMP/roots"
+      - name: Export what this runner made
+        if: ${{ !cancelled() }}
+        run: bash scripts/linux-ci/nix-store.sh export "$RUNNER_TEMP/roots" "$NIX_EXPORT"
+      - name: Upload it
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nix-store
+          path: /af/nix-ci
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+
+  lock:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      REPORT: lock
+    steps:
+      - *room
+      - *checkout
+      - *install-nix
+      - name: Settle Cargo.lock
+        run: bash scripts/linux-ci/round.sh lock "$OUT"
+      - name: Upload it
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: /af/out/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+      - &report
+        name: Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ env.REPORT }}
+          path: /af/out/report
+          if-no-files-found: ignore
+          retention-days: 14
+
+  tests:
+    needs: [plan, lock]
+    if: inputs.tests
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, runtime, server, browser, ui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      REPORT: tests-${{ matrix.group }}
+    steps:
+      - *room
+      - *checkout
+      - *install-nix
+      - &lock-get
+        name: The settled Cargo.lock
+        uses: actions/download-artifact@v4
+        with:
+          name: cargo-lock
+          path: /af/lock
+      - &lock-use
+        name: Use it
+        run: cp /af/lock/Cargo.lock Cargo.lock
+      # The cache keys on the shell's own toolchain.
+      - name: The shell's cargo for the cache
+        run: |
+          # shellcheck disable=SC2016 # the shell's bash expands it
+          nix develop .#linux -c bash -c 'dirname "$(command -v cargo)"' | tail -n 1 >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-linux-ci
+          shared-key: tests-${{ matrix.group }}
+          cache-on-failure: true
+      - name: Tests (${{ matrix.group }})
+        env:
+          GROUP: ${{ matrix.group }}
+        run: bash scripts/linux-ci/round.sh tests "$GROUP" "$OUT"
+      - *report
+
+  engine-x86_64:
+    needs: [plan, nix]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.engine_run_id == '' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    env:
+      ARCH: x86_64
+      PHASE: "1"
+      PREVIOUS: ""
+      REPORT: engine-x86_64-p1
+    steps: &engine-steps
+      - name: The earlier phase's state
+        if: env.PHASE != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-state-${{ env.ARCH }}-p${{ env.PREVIOUS }}
+          path: ${{ runner.temp }}/previous
+      - name: The earlier run's states
+        if: env.PHASE == '1' && inputs.resume_run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: engine-state-${{ env.ARCH }}-p*
+          path: ${{ runner.temp }}/earlier
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
+      - name: Phase
+        id: go
+        env:
+          RESUME_RUN: ${{ inputs.resume_run_id }}
+        run: |
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+          run=no from='' from_run=$GITHUB_RUN_ID
+          if [[ $PHASE == 1 ]]; then
+            run=yes
+            if [[ -n $RESUME_RUN ]]; then
+              # The newest source and objdir that run kept.
+              for phase in 3 2 1; do
+                if [[ -f $RUNNER_TEMP/earlier/engine-state-$ARCH-p$phase/state ]]; then
+                  from=objdir-$ARCH-p$phase from_run=$RESUME_RUN
+                  break
+                fi
+              done
+              if [[ -z $from ]]; then
+                echo "::warning::run $RESUME_RUN kept no $ARCH engine objdir; building from the start"
+              fi
+            fi
+          elif [[ $(cat "$RUNNER_TEMP/previous/state" 2> /dev/null) == resume ]]; then
+            run=yes from=objdir-$ARCH-p$PREVIOUS
+          fi
+          { echo "run=$run"; echo "from=$from"; echo "from-run=$from_run"; } >> "$GITHUB_OUTPUT"
+          echo "engine $ARCH, phase $PHASE: run=$run, building on: ${from:-nothing}"
+      - name: Room on the runner
+        if: steps.go.outputs.run == 'yes'
+        run: *room-script
+      - name: Checkout
+        if: steps.go.outputs.run == 'yes'
+        uses: actions/checkout@v4
+      - name: Nix
+        if: steps.go.outputs.run == 'yes'
+        uses: cachix/install-nix-action@v31
+        with: *nix-with
+      - name: The run's Nix store export
+        if: steps.go.outputs.run == 'yes'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: &nix-export-with
+          name: nix-store
+          path: /af/nix-ci
+          run-id: ${{ inputs.nix_run_id != '' && inputs.nix_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Use it
+        if: steps.go.outputs.run == 'yes'
+        run: bash scripts/linux-ci/nix-store.sh use "$NIX_EXPORT"
+      - name: The objdir to build on
+        if: steps.go.outputs.run == 'yes' && steps.go.outputs.from != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.go.outputs.from }}
+          path: /af/incoming
+          run-id: ${{ steps.go.outputs.from-run }}
+          github-token: ${{ github.token }}
+      - name: Unpack it
+        if: steps.go.outputs.run == 'yes' && steps.go.outputs.from != ''
+        run: bash scripts/linux-ci/engine.sh "$ARCH" /af/work unpack /af/incoming/source.tar.zst
+      # Stops by minute 290 of the job, leaving time to pack and upload.
+      - name: builder-engine.sh
+        id: build
+        if: steps.go.outputs.run == 'yes'
+        run: |
+          minutes=$(( 290 - ($(date +%s) - JOB_START) / 60 ))
+          bash scripts/linux-ci/engine.sh "$ARCH" /af/work run "$minutes"
+          state=$(cat /af/work/state)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "- engine $ARCH, phase $PHASE: $state after $(( ($(date +%s) - JOB_START) / 60 )) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: The engine archive
+        id: collect
+        if: steps.build.outputs.state == 'done'
+        run: bash scripts/linux-ci/engine.sh "$ARCH" /af/work collect /af/engine-out
+      - name: Upload it
+        if: steps.collect.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ env.ARCH }}
+          path: /af/engine-out
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      # Kept also when the build finished or failed, so resume_run_id rebuilds only changes.
+      - name: Pack source and objdir
+        id: pack
+        if: ${{ !cancelled() && steps.build.outputs.state != '' }}
+        run: |
+          bash scripts/linux-ci/engine.sh "$ARCH" /af/work pack /af/outgoing/source.tar.zst
+          mkdir -p "$RUNNER_TEMP/state"
+          cp /af/work/state "$RUNNER_TEMP/state/state"
+      - name: Upload them
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: objdir-${{ env.ARCH }}-p${{ env.PHASE }}
+          path: /af/outgoing/source.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload the phase's state
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-state-${{ env.ARCH }}-p${{ env.PHASE }}
+          path: ${{ runner.temp }}/state
+          if-no-files-found: error
+          retention-days: 3
+      - name: The engine log
+        if: ${{ always() && steps.go.outputs.run == 'yes' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ env.REPORT }}
+          path: /af/work/engine-${{ env.ARCH }}.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Result
+        if: steps.go.outputs.run == 'yes'
+        run: bash scripts/linux-ci/engine.sh "$ARCH" /af/work verdict
+
+  engine-x86_64-p2:
+    needs: [plan, engine-x86_64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.engine_run_id == '' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    env:
+      ARCH: x86_64
+      PHASE: "2"
+      PREVIOUS: "1"
+      REPORT: engine-x86_64-p2
+    steps: *engine-steps
+
+  engine-x86_64-p3:
+    needs: [plan, engine-x86_64-p2]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.engine_run_id == '' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    env:
+      ARCH: x86_64
+      PHASE: "3"
+      PREVIOUS: "2"
+      REPORT: engine-x86_64-p3
+    steps: *engine-steps
+
+  engine-aarch64:
+    needs: [plan, nix]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.engine_run_id == '' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    env:
+      ARCH: aarch64
+      PHASE: "1"
+      PREVIOUS: ""
+      REPORT: engine-aarch64-p1
+    steps: *engine-steps
+
+  engine-aarch64-p2:
+    needs: [plan, engine-aarch64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.engine_run_id == '' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    env:
+      ARCH: aarch64
+      PHASE: "2"
+      PREVIOUS: "1"
+      REPORT: engine-aarch64-p2
+    steps: *engine-steps
+
+  engine-aarch64-p3:
+    needs: [plan, engine-aarch64-p2]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.engine_run_id == '' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    env:
+      ARCH: aarch64
+      PHASE: "3"
+      PREVIOUS: "2"
+      REPORT: engine-aarch64-p3
+    steps: *engine-steps
+
+  programs-x86_64:
+    needs: [plan, nix, lock]
+    if: ${{ !cancelled() && needs.lock.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ARCH: x86_64
+      REPORT: programs-x86_64
+    steps: &programs-steps
+      - *room
+      - *checkout
+      - *install-nix
+      - &nix-export-get
+        name: The run's Nix store export
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: *nix-export-with
+      - &nix-export-use
+        name: Use it
+        run: bash scripts/linux-ci/nix-store.sh use "$NIX_EXPORT"
+      - *lock-get
+      - *lock-use
+      - name: agentfox, the latency tool, the input tool and hwprobe
+        run: bash scripts/linux-ci/round.sh programs "$ARCH" "$OUT"
+      - name: Upload them
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bins-${{ env.ARCH }}
+          path: /af/out/bins-${{ env.ARCH }}.tar
+          if-no-files-found: warn
+          retention-days: 7
+      - *report
+
+  programs-aarch64:
+    needs: [plan, nix, lock]
+    if: ${{ !cancelled() && needs.lock.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ARCH: aarch64
+      REPORT: programs-aarch64
+    steps: *programs-steps
+
+  desktop-x86_64:
+    needs: [plan, nix, lock]
+    if: ${{ !cancelled() && needs.lock.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ARCH: x86_64
+      REPORT: desktop-x86_64
+    steps: &desktop-steps
+      - *room
+      - *checkout
+      - *install-nix
+      - *nix-export-get
+      - *nix-export-use
+      - *lock-get
+      - *lock-use
+      - name: The desktop app and its folder
+        run: bash scripts/linux-ci/round.sh desktop "$ARCH" "$OUT"
+      - name: Upload it
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ env.ARCH }}
+          path: /af/out/app-${{ env.ARCH }}.tar
+          if-no-files-found: warn
+          retention-days: 7
+      - *report
+
+  desktop-aarch64:
+    needs: [plan, nix, lock]
+    if: ${{ !cancelled() && needs.lock.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ARCH: aarch64
+      REPORT: desktop-aarch64
+    steps: *desktop-steps
+
+  daemon-x86_64:
+    needs: [plan, nix, lock]
+    if: ${{ !cancelled() && needs.lock.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ARCH: x86_64
+      REPORT: daemon-x86_64
+    steps: &daemon-steps
+      - *room
+      - *checkout
+      - *install-nix
+      - *nix-export-get
+      - *nix-export-use
+      - *lock-get
+      - *lock-use
+      - name: kanto-web's server and web assets
+        run: bash scripts/linux-ci/round.sh daemon "$ARCH" "$OUT"
+      - name: Upload them
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-${{ env.ARCH }}
+          path: /af/out/web-${{ env.ARCH }}.tar
+          if-no-files-found: warn
+          retention-days: 7
+      - *report
+
+  daemon-aarch64:
+    needs: [plan, nix, lock]
+    if: ${{ !cancelled() && needs.lock.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ARCH: aarch64
+      REPORT: daemon-aarch64
+    steps: *daemon-steps
+
+  package-x86_64:
+    needs: [plan, nix, engine-x86_64, engine-x86_64-p2, engine-x86_64-p3, programs-x86_64, daemon-x86_64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'x86_64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ARCH: x86_64
+      WRITER: ""
+      REPORT: package-x86_64
+    steps: &package-steps
+      - *room
+      - *checkout
+      - *install-nix
+      - *nix-export-get
+      - *nix-export-use
+      - name: The engine
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-${{ env.ARCH }}
+          path: /af/in/engine
+          run-id: ${{ inputs.engine_run_id != '' && inputs.engine_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: The programs
+        uses: actions/download-artifact@v4
+        with:
+          name: bins-${{ env.ARCH }}
+          path: /af/in
+      - name: The daemon
+        uses: actions/download-artifact@v4
+        with:
+          name: web-${{ env.ARCH }}
+          path: /af/in
+      - name: The x86_64 package, whose daemon writes this one's bundle.json
+        if: env.WRITER != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: pkg-x86_64
+          path: /af/in
+      - &unpack
+        name: Unpack
+        run: for tar in /af/in/*.tar; do tar -C /af/in -xf "$tar"; done
+      - name: The daemon package
+        run: |
+          bash scripts/linux-ci/round.sh package "$ARCH" "$OUT" "/af/in/engine/agentfox-engine-linux-$ARCH.tar.zst" \
+            "/af/in/bins-$ARCH" /af/in/web ${WRITER:+"$WRITER"}
+      - name: Upload it
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ env.ARCH }}
+          path: /af/out/pkg-${{ env.ARCH }}.tar
+          if-no-files-found: warn
+          retention-days: 7
+      - *report
+
+  package-aarch64:
+    needs: [plan, nix, engine-aarch64, engine-aarch64-p2, engine-aarch64-p3, programs-aarch64, daemon-aarch64, package-x86_64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.targets), 'aarch64') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ARCH: aarch64
+      WRITER: /af/in/pkg-x86_64/kanto-daemon
+      REPORT: package-aarch64
+    steps: *package-steps
+
+  proof-x86_64:
+    needs: [plan, package-x86_64]
+    if: ${{ !cancelled() && needs.package-x86_64.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:stable", slug: debian-stable }
+          - { image: "ubuntu:22.04", slug: ubuntu-22-04 }
+          - { image: "archlinux:latest", slug: archlinux-latest }
+          - { image: "no-mesa/debian:stable", slug: no-mesa-debian-stable }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ARCH: x86_64
+      IMAGE: ${{ matrix.image }}
+      REPORT: proof-x86_64-${{ matrix.slug }}
+    steps: &proof-steps
+      - *room
+      - *checkout
+      - *install-nix
+      - &pkg-get
+        name: The package
+        uses: actions/download-artifact@v4
+        with:
+          name: pkg-${{ env.ARCH }}
+          path: /af/in
+      - &bins-get
+        name: The latency and input tools
+        uses: actions/download-artifact@v4
+        with:
+          name: bins-${{ env.ARCH }}
+          path: /af/in
+      - *unpack
+      - name: Clean-container proof
+        run: bash scripts/linux-ci/round.sh proof "$ARCH" "$OUT" "/af/in/pkg-$ARCH" "/af/in/bins-$ARCH" "$IMAGE"
+      - *report
+
+  proof-aarch64:
+    needs: [plan, package-aarch64]
+    if: ${{ !cancelled() && needs.package-aarch64.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:stable", slug: debian-stable }
+          - { image: "ubuntu:22.04", slug: ubuntu-22-04 }
+          - { image: "no-mesa/debian:stable", slug: no-mesa-debian-stable }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      ARCH: aarch64
+      IMAGE: ${{ matrix.image }}
+      REPORT: proof-aarch64-${{ matrix.slug }}
+    steps: *proof-steps
+
+  host-x86_64:
+    needs: [plan, desktop-x86_64, package-x86_64]
+    if: ${{ !cancelled() && needs.package-x86_64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    env:
+      ARCH: x86_64
+      REPORT: host-x86_64
+    steps: &host-steps
+      - *room
+      - *checkout
+      - *pkg-get
+      - *bins-get
+      - name: The desktop app
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: app-${{ env.ARCH }}
+          path: /af/in
+      - *unpack
+      # What the containers get: Mesa's EGL, GLES, GBM, DRI, VA-API and Vulkan drivers, so
+      # the desktop app's run can draw with lavapipe.
+      - name: Mesa
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libegl1 libgles2 libgbm1 libegl-mesa0 \
+            libgl1-mesa-dri mesa-va-drivers mesa-vulkan-drivers
+      - name: The package's checks on the runner
+        run: bash scripts/linux-ci/round.sh host "$ARCH" "$OUT" "/af/in/pkg-$ARCH" "/af/in/bins-$ARCH" "/af/in/app-$ARCH"
+      - *report
+
+  host-aarch64:
+    needs: [plan, desktop-aarch64, package-aarch64]
+    if: ${{ !cancelled() && needs.package-aarch64.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 200
+    env:
+      ARCH: aarch64
+      REPORT: host-aarch64
+    steps: *host-steps
+
+  reports:
+    needs: [plan, nix, lock, tests, engine-x86_64, engine-x86_64-p2, engine-x86_64-p3, engine-aarch64,
+      engine-aarch64-p2, engine-aarch64-p3, programs-x86_64, programs-aarch64, desktop-x86_64,
+      desktop-aarch64, daemon-x86_64, daemon-aarch64, package-x86_64, package-aarch64,
+      proof-x86_64, proof-aarch64, host-x86_64, host-aarch64]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job's reports
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          path: reports
+      - name: The counts, glibc floors and processes per session
+        run: |
+          shopt -s nullglob
+          mkdir -p reports counts
+          gather() {
+            local name=$1 files
+            shift
+            files=("$@")
+            if (( ${#files[@]} )); then
+              cat "${files[@]}" > "counts/$name"
+              { echo "### $name"; echo '~~~'; cat "counts/$name"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          gather counts.txt reports/*/counts.txt
+          gather glibc-floor.txt reports/*/glibc-floor-*.txt
+          gather processes.txt reports/*/processes.txt
+          gather steps.txt reports/*/steps.txt
+      - name: Upload the reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: reports
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload the counts
+        uses: actions/upload-artifact@v4
+        with:
+          name: counts
+          path: counts
+          if-no-files-found: ignore
+          retention-days: 14

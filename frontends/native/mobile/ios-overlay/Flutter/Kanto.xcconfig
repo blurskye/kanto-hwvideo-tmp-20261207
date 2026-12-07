@@ -1,0 +1,5 @@
+// The Rust bridge, linked into the app as a static library; tool/build-ios.sh builds
+// it into ios/rust/<target>/. -force_load keeps the symbols Dart looks up at run time.
+KANTO_FRAMEWORKS = -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation -framework IOSurface -framework Metal
+OTHER_LDFLAGS[sdk=iphoneos*] = $(inherited) -force_load "$(SRCROOT)/rust/aarch64-apple-ios/libkanto_mobile_bridge.a" $(KANTO_FRAMEWORKS)
+OTHER_LDFLAGS[sdk=iphonesimulator*] = $(inherited) -force_load "$(SRCROOT)/rust/aarch64-apple-ios-sim/libkanto_mobile_bridge.a" $(KANTO_FRAMEWORKS)

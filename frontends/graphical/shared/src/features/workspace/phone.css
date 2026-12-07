@@ -1,0 +1,147 @@
+/* The phone tools panel (Browser, Terminal, Editor, Subagents), after the design
+   mock's phone-tools.css: where you are on top, one bottom bar, bottom sheets.
+   The mock draws the phone at 90 %: its plain px are ×0.9 here, and its
+   zoom-divided sizes stay whole device px through --ui-scale. */
+.kanto-chat-workbench[data-phone=true] .kanto-workbench-header[hidden] { display: none; }
+.kanto-chat-workbench[data-phone=true], .kanto-ide-tab {
+  --phone-bar: calc(52px / var(--ui-scale, 1));
+  --phone-touch: max(44px, calc(44px / var(--ui-scale, 1)));
+}
+.phone-icon { flex: none; width: 16.2px; height: 16.2px; --icon-stroke: 1.65; }
+
+/* Top: the address pill on a website, a plain title on other tools. */
+.phone-tool-top { display: flex; flex: none; align-items: center; gap: 7.2px; min-height: var(--phone-bar); padding: calc(5.4px + env(safe-area-inset-top, 0px)) 10.8px 5.4px; background: var(--kanto-canvas); }
+.phone-tool-title { padding-inline: 14.4px; }
+.phone-tool-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; color: var(--kanto-text-primary); font-size: 15.3px; font-weight: 650; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.phone-tool-badge { display: inline-flex; flex: none; align-items: center; gap: 5.4px; min-height: var(--phone-touch); justify-content: center; min-width: var(--phone-touch); padding: 0; border: 0; background: transparent; color: var(--kanto-text-secondary); }
+.phone-tool-badge .phone-icon { width: 16.2px; height: 16.2px; }
+
+.phone-address { position: relative; }
+.phone-address-pill { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; height: calc(44px / var(--ui-scale, 1)); padding: 0 3.6px 0 12.6px; border: 1px solid transparent; border-radius: 12.6px; background: var(--kanto-raised); color: var(--kanto-text-primary); }
+.phone-address-pill[data-editing=true] { background: color-mix(in srgb, var(--kanto-raised) 92%, var(--kanto-text-primary)); }
+.phone-address-site { display: inline-flex; flex: none; color: var(--kanto-text-secondary); }
+.phone-address-site svg { width: 14.4px; height: 14.4px; --icon-stroke: 1.8; }
+.phone-site-icon { display: block; flex: none; width: 14.4px; height: 14.4px; padding: 1px; border-radius: 3px; background: #fff; }
+.phone-address-input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; font-size: 13.5px; font-weight: 450; text-overflow: ellipsis; }
+.phone-address-input::placeholder { color: var(--kanto-text-muted); }
+.phone-address-action { display: grid; flex: none; place-items: center; width: var(--phone-touch); height: var(--phone-touch); padding: 0; border: 0; border-radius: 9px; background: transparent; color: var(--kanto-text-secondary); }
+.phone-address-action svg { width: 16.2px; height: 16.2px; --icon-stroke: 1.8; }
+.phone-address-action[aria-label=Reload] svg { width: 15.3px; height: 15.3px; }
+.phone-address-action:active { background: var(--kanto-hover); }
+.phone-address-action:disabled { opacity: .45; }
+/* The thin progress line at the foot of the top bar, only while a page loads. */
+.phone-address-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; overflow: hidden; pointer-events: none; }
+.phone-address-progress::after { content: ""; display: block; width: 40%; height: 100%; border-radius: 1px; background: var(--kanto-text-primary); animation: phone-address-loading 1.2s ease-in-out infinite; }
+@keyframes phone-address-loading { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+/* Bottom: fixed places, so a thumb learns them. */
+.phone-tool-bar { display: grid; flex: none; grid-template-columns: repeat(5, 1fr); align-items: center; margin-top: auto; min-height: var(--phone-bar); padding: 1.8px 7.2px env(safe-area-inset-bottom, 0px); border-top: 1px solid color-mix(in srgb, var(--kanto-border) 70%, transparent); background: var(--kanto-canvas); }
+.phone-tool-bar button { display: grid; place-items: center; justify-self: center; width: calc(48px / var(--ui-scale, 1)); height: calc(48px / var(--ui-scale, 1)); padding: 0; border: 0; border-radius: 10.8px; background: transparent; color: var(--kanto-text-primary); }
+.phone-tool-bar button:active:not(:disabled) { background: var(--kanto-hover); }
+.phone-tool-bar button:disabled { color: var(--kanto-text-muted); opacity: .45; }
+.phone-tool-bar .phone-icon { width: 19.8px; height: 19.8px; --icon-stroke: 1.7; }
+.phone-tool-count { display: grid; place-items: center; min-width: 19.8px; height: 19.8px; padding: 0 3.6px; border: 1.53px solid currentColor; border-radius: 5.4px; font-size: 10.8px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1; }
+
+/* The tools panel's bottom sheets (components/mobile/sheet.rs): a grabber and no title bar. */
+.chat-actions-overlay[data-sheet=true][data-variant=tools] { background: rgb(0 0 0 / .42); }
+.chat-actions-overlay[data-sheet=true][data-variant=tools] .chat-actions-surface { max-height: calc(88dvh / var(--ui-scale, 1)); padding: 7.2px 10.8px calc(12.6px + env(safe-area-inset-bottom, 0px)); border: 0; background: var(--kanto-panel); transform: translateY(21.6px); transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+.chat-actions-overlay[data-sheet=true][data-variant=tools] > .chat-actions-popup[data-ready=true] > .chat-actions-surface { transform: none; }
+.chat-actions-overlay[data-sheet=true][data-variant=tools] .chat-actions-surface[data-swiping=true] { transition: none; }
+.chat-actions-overlay[data-sheet=true][data-variant=tools] .sheet-grabber { width: 32.4px; height: 4.5px; margin: 0 auto 10.8px; border-radius: 2.7px; opacity: .5; }
+
+/* Open tools: one card each; the current one is outlined. Swipe a card sideways or tap × to close it. */
+.phone-tool-list { display: flex; flex-direction: column; gap: 5.4px; margin: 0; padding: 0; list-style: none; }
+.phone-tool-card { display: flex; align-items: center; min-height: calc(56px / var(--ui-scale, 1)); border: 1.35px solid transparent; border-radius: 12.6px; background: var(--kanto-raised); touch-action: pan-y; transition: transform .14s ease, opacity .14s ease; }
+.phone-tool-card:has(> [aria-current=page]) { border-color: color-mix(in srgb, var(--kanto-text-primary) 55%, transparent); }
+.phone-tool-open { display: flex; flex: 1; align-items: center; gap: 10.8px; min-width: 0; min-height: inherit; padding: 7.2px 3.6px 7.2px 10.8px; border: 0; border-radius: 12.6px; background: transparent; color: var(--kanto-text-primary); text-align: left; }
+.phone-tool-icon { display: grid; flex: none; place-items: center; width: 32.4px; height: 32.4px; border-radius: 9px; background: var(--kanto-canvas); color: var(--kanto-text-secondary); }
+.phone-tool-icon .phone-site-icon { width: 16.2px; height: 16.2px; }
+.phone-tool-text { display: flex; flex: 1; flex-direction: column; gap: 1.8px; min-width: 0; }
+.phone-tool-name { overflow: hidden; font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.phone-tool-where { overflow: hidden; color: var(--kanto-text-muted); font-size: 11.7px; text-overflow: ellipsis; white-space: nowrap; }
+.phone-tool-close { display: grid; flex: none; place-items: center; width: calc(48px / var(--ui-scale, 1)); height: calc(48px / var(--ui-scale, 1)); margin-right: 3.6px; padding: 0; border: 0; border-radius: 10.8px; background: transparent; color: var(--kanto-text-muted); }
+.phone-tool-close .phone-icon { --icon-stroke: 1.8; }
+.phone-tool-close:active:not(:disabled) { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.phone-tool-close:disabled { opacity: .45; }
+
+/* New: the four kinds in one compact row. */
+.phone-tool-new { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.6px; margin-top: 12.6px; padding-top: 10.8px; border-top: 1px solid var(--kanto-border); }
+.sheet-grabber + .phone-tool-new { margin-top: 0; padding-top: 0; border-top: 0; }
+.phone-tool-new button { display: flex; flex-direction: column; align-items: center; gap: 5.4px; min-height: calc(76px / var(--ui-scale, 1)); padding: 5.4px 1.8px; border: 0; border-radius: 10.8px; background: transparent; color: var(--kanto-text-secondary); font-size: 10.8px; font-weight: 500; }
+.phone-tool-new .phone-tool-icon { width: 39.6px; height: 39.6px; border-radius: 10.8px; background: var(--kanto-raised); color: var(--kanto-text-primary); }
+.phone-tool-new .phone-icon { width: 18px; height: 18px; }
+.phone-tool-new button:active:not(:disabled) { background: var(--kanto-hover); }
+.phone-tool-new button:disabled { opacity: .4; }
+
+/* The More sheet's rows. */
+.phone-tool-actions { display: flex; flex-direction: column; }
+.phone-tool-actions :is(button, a) { cursor: pointer; transition: background .12s, color .12s; display: flex; align-items: center; gap: 12.6px; min-height: calc(52px / var(--ui-scale, 1)); padding: 0 10.8px; border: 0; border-radius: 10.8px; background: transparent; color: var(--kanto-text-primary); font-size: 13.5px; text-align: left; text-decoration: none; }
+.phone-tool-actions .phone-icon { width: 18px; height: 18px; color: var(--kanto-text-secondary); --icon-stroke: 1.7; }
+.phone-tool-actions :is(button, a):active:not(:disabled) { background: var(--kanto-hover); }
+.phone-tool-actions button:disabled { opacity: .45; }
+
+/* The New tab page: what to open. */
+.phone-surfaces { display: grid; align-content: start; justify-items: stretch; gap: 1.8px; width: 100%; padding: 7.2px 10.8px; }
+.phone-surfaces h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.phone-surfaces button { display: flex; align-items: center; gap: 12.6px; min-height: 46.8px; padding: 0 10.8px; border: 0; border-radius: 7.2px; background: transparent; color: var(--kanto-text-primary); font-size: 13.5px; text-align: left; }
+.phone-surfaces button span { flex: 1; }
+.phone-surfaces .phone-icon { width: 13.5px; height: 13.5px; }
+.phone-surfaces button:active:not(:disabled) { background: var(--kanto-hover); }
+.phone-surfaces button:disabled { color: var(--kanto-text-muted); }
+
+/* New tab: recent pages, or nothing. Sizes follow the phone's 90% scale. */
+.kanto-browser[data-phone=true] .kanto-browser-surface:has(> .phone-new-tab) { display: flex; flex-direction: column; }
+.phone-new-tab { align-self: stretch; flex: 1; min-height: 0; padding: 14.4px 10.8px; overflow-y: auto; }
+.phone-new-tab h2 { margin: 0 3.6px 5.4px; color: var(--kanto-text-muted); font-size: 11.7px; font-weight: 600; }
+/* One card of rows, as the mock's sk-card. */
+.phone-new-tab ul { margin: 0; padding: 0; list-style: none; overflow: hidden; border-radius: 14.4px; background: var(--kanto-raised); }
+.phone-new-tab li + li { border-top: 1px solid var(--kanto-border); }
+.phone-new-tab button { display: flex; align-items: center; gap: 10.8px; width: 100%; min-height: calc(56px / var(--ui-scale, 1)); padding: 5.4px 12.6px; border: 0; border-radius: 0; background: transparent; color: var(--kanto-text-primary); text-align: left; cursor: pointer; transition: background .12s, color .12s; }
+.phone-new-tab button:hover { background: transparent; }
+.phone-new-tab button:active:not(:disabled) { background: var(--kanto-hover); }
+.phone-new-tab button:disabled { opacity: .45; cursor: not-allowed; }
+.phone-new-tab button:focus-visible { outline: 2px solid var(--kanto-text-primary); outline-offset: 3px; }
+.phone-new-tab .phone-tool-icon { background: transparent; }
+.phone-new-tab .phone-tool-icon svg { width: 16.2px; height: 16.2px; }
+.phone-new-tab .phone-tool-icon svg:has(text) { stroke: none; }
+.kanto-chat-workbench[data-reduced=true] .phone-new-tab button { transition: none; }
+.kanto-browser[data-phone=true] { position: relative; }
+.kanto-browser[data-phone=true] [hidden] { display: none; }
+.kanto-browser[data-phone=true] .kanto-browser-surface { background: var(--kanto-canvas); }
+
+/* Subagents: task, then agent · state, with a mark that reads at a glance. */
+.kanto-chat-workbench[data-phone=true] .kanto-subagents { padding: 3.6px 7.2px; }
+.kanto-chat-workbench[data-phone=true] .kanto-subagents > div > .kanto-workspace-notice { margin-inline: 7.2px; }
+
+/* Terminal keys: flat chips above the bar, still a full thumb high. */
+.phone-terminal-keys { display: flex; flex: none; gap: 5.4px; padding: 5.4px 7.2px; border-top: 0; background: var(--kanto-canvas); }
+.phone-terminal-keys button { flex: 1; min-width: 0; min-height: 44px; padding: 0 10.8px; border: 0; border-radius: 9px; background: var(--kanto-raised); color: var(--kanto-text-primary); font-size: 11.7px; font-weight: 500; }
+.phone-terminal-keys button:active { background: var(--kanto-selected); }
+.kanto-chat-workbench[data-phone=true] .kanto-terminal-grid { margin: 10px 6px 4px 12px; font-size: 12px; }
+.kanto-chat-workbench[data-phone=true] .kanto-terminal-tools[hidden] { display: none; }
+
+/* The Editor is its own screen; the bar below it already clears the home indicator. */
+.kanto-ide-tab:has(> .phone-tool-bar) .kanto-editor-status { padding-bottom: 0; }
+
+.kanto-app[data-phone=true] :is(.phone-tool-bar button, .phone-tool-badge, .phone-address-action, .phone-tool-open, .phone-tool-close, .phone-tool-new button, .phone-tool-actions :is(button, a), .phone-surfaces button):focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--kanto-text-primary) 45%, transparent);
+  outline-offset: -1.5px;
+}
+
+/* Browser settings reuse the existing controls, inside the tools sheet. */
+.phone-browser-settings .kanto-browser-menu { position: static; width: auto; border: 0; box-shadow: none; background: transparent; }
+.phone-browser-settings :is(button, select) { cursor: pointer; }
+.phone-browser-settings button { transition: background .12s, color .12s; }
+.phone-browser-settings .kanto-browser-files > .kanto-browser-file-list { position: static; width: auto; }
+.phone-browser-settings button:active:not(:disabled) { background: var(--kanto-hover); }
+
+.workspace-launch-hint { color:var(--kanto-text-muted); font-size:11px; }
+.phone-tool-new button:disabled:has(.workspace-launch-hint) { opacity:1; }
+.phone-surfaces button:disabled:has(.workspace-launch-hint) { opacity:1; }
+.phone-tool-title h2.phone-tool-command { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 14px; font-weight: 500; }
+/* A group's or a started chat's bot at the top bar's end, and the faces row on top of Tools. */
+.workbench-who-phone { display: grid; place-items: center; flex: none; width: var(--phone-touch, 44px); height: var(--phone-touch, 44px); }
+.phone-tool-who { display: flex; gap: 4px; overflow-x: auto; padding: 0 4px 8px; scrollbar-width: none; }
+.phone-tool-who .workbench-who-face { display: grid; flex: none; justify-items: center; gap: 4px; width: 76px; height: auto; min-height: var(--phone-touch, 44px); padding: 6px 4px; border-radius: 14px; color: var(--kanto-text-secondary); font-size: 12px; box-shadow: none; }
+.phone-tool-who .workbench-who-face > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-tool-who .workbench-who-face[aria-checked=true] { background: var(--kanto-hover); color: var(--kanto-text-primary); box-shadow: none; }
+.phone-tool-divider { height: 1px; margin: 6px 0; background: var(--kanto-border); }

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scripts/builder linux -- cargo build --locked -p kanto-cli
+# Additional submit flags (such as --artifact) go before --.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+[[ $# -ge 2 ]] || { echo 'Usage: scripts/builder linux|linux-compat|web|flutter [submit options] -- command' >&2; exit 2; }
+environment=$1
+shift
+case "$environment" in linux|linux-compat|web|flutter) ;; *) echo 'Unknown build environment.' >&2; exit 2 ;; esac
+# Each git worktree gets its own warm workspace, so worktrees build in parallel
+# instead of queueing behind one another.
+checkout=$(git -C "$root" rev-parse --show-toplevel)
+checkout=$(cd -- "$checkout" && pwd -P)
+key=$(printf '%s' "$checkout" | git -C "$root" hash-object --stdin)
+name=$(basename -- "$checkout")
+prefix_length=$((80 - 1 - ${#key}))
+worktree="${name:0:prefix_length}-$key"
+exec "${BUILDER_CLIENT:-builder}" submit "$root" --project kanto --worktree "$worktree" --env "$environment" \
+    --exclude /build-output --exclude /dist --exclude /recordings --wait "$@"

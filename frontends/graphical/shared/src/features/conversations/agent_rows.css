@@ -1,0 +1,32 @@
+/* One agent row, drawn alike by the composer's picker and the Subagents screen: no icons, a spinner
+   while it works, a dot when unread, role and task on one line, the time on the right and a stop square on hover. */
+.agent-rows button { border:0; border-radius:8px; background:transparent; color:inherit; cursor:pointer; font:inherit; }
+.agent-rows button:focus-visible { outline:2px solid var(--kanto-accent); outline-offset:-2px; }
+.agent-rows .agent-choice { position:relative; border-radius:8px; }
+.agent-rows .agent-choice[data-current=true] { background:var(--kanto-selected); }
+.agent-rows .agent-switch-row { display:flex; width:100%; min-width:0; align-items:center; gap:9px; height:32px; padding:0 8px; text-align:start; white-space:nowrap; }
+.agent-rows .agent-switch-row:disabled { cursor:default; opacity:.6; }
+.agent-rows .agent-switch-role { flex:none; color:var(--kanto-text-primary); font-weight:400; }
+.agent-rows .agent-task { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--kanto-text-muted); }
+.agent-rows .agent-when { margin-left:auto; flex:none; color:var(--kanto-text-muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.agent-rows .agent-stop { position:absolute; right:4px; top:50%; transform:translateY(-50%); width:28px; height:28px; display:grid; place-items:center; opacity:0; pointer-events:none; }
+.agent-rows .agent-stop-square { width:9px; height:9px; border-radius:2px; background:var(--kanto-text-primary); }
+.agent-rows .agent-choice:has(:focus-visible) .agent-stop { opacity:1; pointer-events:auto; }
+.agent-rows .agent-choice:has(:focus-visible)[data-working=true] .agent-when { visibility:hidden; }
+.agent-rows .agent-previous { flex:none; margin:0; padding-left:33px; color:var(--kanto-text-muted); }
+.agent-rows .agent-previous-role { flex:1; min-width:0; }
+.agent-rows .agent-previous-count { display:inline-flex; align-items:center; gap:2px; font-variant-numeric:tabular-nums; }
+.agent-rows-label { padding:12px 8px 4px 33px; color:var(--kanto-text-muted); font-size:12px; }
+@media (hover:hover) and (pointer:fine) {
+    .agent-rows .agent-choice:hover, .agent-rows .agent-previous:hover { background:var(--kanto-hover); }
+    .agent-rows .agent-choice:hover .agent-stop { opacity:1; pointer-events:auto; }
+    .agent-rows .agent-choice:hover[data-working=true] .agent-when { visibility:hidden; }
+}
+.kanto-app[data-phone=true] .agent-rows .agent-switch-row { height:44px; }
+.kanto-app[data-phone=true] .agent-rows .agent-stop { width:36px; height:36px; }
+@media (pointer:coarse) {
+    .agent-rows .agent-switch-row { height:44px; }
+    .agent-rows .agent-stop { width:36px; height:36px; }
+}
+.agent-rows .agent-cmd { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--kanto-text-primary); font-family:ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size:12px; }
+.kanto-app[data-phone=true] .agent-rows .agent-cmd { font-size:13px; }

@@ -1,0 +1,22 @@
+.kanto-terminal{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;background:var(--kanto-canvas);color:var(--kanto-text-primary);font-size:12px;overflow:hidden}
+.kanto-terminal[hidden]{display:none}
+.kanto-terminal button{border-radius:4px;padding:4px 8px;min-height:30px;background:transparent;color:inherit}
+.kanto-terminal button:hover:not(:disabled){background:var(--kanto-hover)}
+.kanto-terminal button:disabled{opacity:.5}
+.kanto-terminal button:focus-visible,.kanto-terminal input:focus-visible{outline:2px solid var(--kanto-accent);outline-offset:2px}
+.kanto-terminal{position:relative}
+.kanto-terminal-tools{position:absolute;top:4px;right:6px;z-index:2;display:flex;gap:4px}
+.kanto-terminal-tools button{min-height:28px;padding:2px 8px;font-size:12px;border:1px solid var(--kanto-border);border-radius:4px;background:var(--kanto-canvas);color:var(--kanto-text-secondary);cursor:pointer}
+.kanto-terminal-tools button:disabled{opacity:.5;cursor:default}
+.kanto-terminal-start{display:flex;align-items:center;gap:12px;padding:10px 12px;flex-shrink:0;color:var(--kanto-text-secondary)}
+.kanto-terminal-grid{position:relative;flex:1;min-height:0;min-width:0;overflow:hidden;font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:var(--code-font-size,13px);line-height:1.4;white-space:pre;font-variant-ligatures:none;font-kerning:none;user-select:text;cursor:text}
+.kanto-terminal-row{height:1.4em;white-space:pre;display:flex}
+.kanto-terminal-cell{display:inline-block;flex-shrink:0;height:1.4em;overflow:visible}
+.kanto-terminal-cell.cursor{box-shadow:inset 2px 0 0 var(--kanto-text-secondary)}
+.kanto-terminal-measure{position:absolute;visibility:hidden;display:inline-block;white-space:pre;pointer-events:none}
+.kanto-terminal-input{position:absolute;top:calc(var(--terminal-cursor-row,0)*1.4em);left:calc(var(--terminal-cursor-col,0)*1ch);width:1ch;height:1.4em;min-height:0;padding:0;margin:0;border:0;outline:0;resize:none;background:transparent;color:transparent;caret-color:transparent;opacity:.02;font:inherit;line-height:inherit;overflow:hidden;z-index:1}
+.kanto-terminal-grid:focus-within{outline:1px solid var(--kanto-border);outline-offset:-1px}
+.kanto-terminal-error{padding:8px 16px;color:var(--kanto-danger);border-top:1px solid var(--kanto-border);flex-shrink:0}
+.kanto-terminal-error button{text-decoration:underline;margin-left:8px;cursor:pointer;transition:background .12s,color .12s}
+@media(pointer:coarse){.kanto-terminal button{min-height:44px;min-width:44px}.kanto-terminal-tools button{min-height:44px;min-width:44px}}
+.kanto-terminal-status{padding:5px 16px;min-height:27px;color:var(--kanto-text-muted);border-top:1px solid var(--kanto-border);flex-shrink:0;overflow-wrap:anywhere}

@@ -1,0 +1,13 @@
+LD_LIBRARY_PATH=@RUN@/newer-wins:@ROOT@/lib
+FONTCONFIG_FILE=@RUN@/xdg/fontconfig/fonts.conf
+XDG_CONFIG_DIRS=@RUN@/xdg:/etc/xdg
+GDK_PIXBUF_MODULE_FILE=@RUN@/loaders.cache
+XKB_CONFIG_ROOT=@ROOT@/share/xkb
+GSETTINGS_SCHEMA_DIR=@ROOT@/share/glib-2.0/schemas
+GSETTINGS_BACKEND=memory
+GIO_MODULE_DIR=@ROOT@/lib/gio-modules
+GIO_USE_VFS=local
+GIO_USE_VOLUME_MONITOR=unix
+GTK_EXE_PREFIX=@ROOT@
+GTK_IM_MODULE=gtk-im-context-simple
+XDG_DATA_DIRS=@ROOT@/share:/usr/local/share:/usr/share

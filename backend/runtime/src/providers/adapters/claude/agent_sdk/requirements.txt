@@ -1,0 +1,2 @@
+# Official SDK wheel and all dependencies are pinned with PyPI wheel hashes.
+-r requirements.lock

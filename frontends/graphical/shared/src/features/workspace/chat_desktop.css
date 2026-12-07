@@ -1,0 +1,29 @@
+/* A chat's desktop: a bar with who drives it, then its picture. Waiting states sit centred. */
+.desktop-view { display: flex; flex-direction: column; flex: 1; height: 100%; min-height: 0; background: var(--kanto-canvas); }
+.desktop-bar { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--kanto-border); }
+.desktop-view[data-phone=true] .desktop-bar { padding: 6px 16px; }
+.desktop-name { flex: none; color: var(--kanto-text-primary); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.desktop-detail { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--kanto-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-state { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow: hidden; color: var(--kanto-text-secondary); font-size: 12px; white-space: nowrap; }
+.desktop-state > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.desktop-busy i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--kanto-accent); animation: desktop-busy 1.6s ease-in-out infinite; }
+@keyframes desktop-busy { 50% { opacity: .35; } }
+.desktop-button { flex: none; margin-left: auto; min-height: 28px; padding: 0 12px; border: 1px solid var(--kanto-border); border-radius: 8px; background: transparent; color: var(--kanto-text-primary); font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.desktop-button.primary { border-color: var(--kanto-text-primary); background: var(--kanto-text-primary); color: var(--kanto-text-inverse); }
+.desktop-button:hover:not(.primary) { background: var(--kanto-hover); }
+.desktop-button:focus-visible, .desktop-again:focus-visible, .desktop-screen:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: -2px; }
+.desktop-view[data-phone=true] .desktop-button, .desktop-wait[data-phone=true] .desktop-again { min-height: 44px; }
+.desktop-screen { display: grid; flex: 1; place-items: center; min-height: 0; margin: 12px; overflow: hidden; border: 1px solid var(--kanto-border); border-radius: 8px; background: var(--kanto-panel); }
+.desktop-screen.holding { outline: 2px solid var(--kanto-accent); outline-offset: -2px; }
+.desktop-screen img { display: block; max-width: 100%; max-height: 100%; user-select: none; }
+.desktop-screen.holding img { cursor: default; }
+.desktop-note { margin: 0 12px 10px; color: var(--kanto-text-secondary); font-size: 12px; }
+.desktop-wait { display: grid; flex: 1; place-content: center; justify-items: center; gap: 12px; min-height: 0; height: 100%; padding: 16px; color: var(--kanto-text-secondary); font-size: 13px; text-align: center; }
+.desktop-wait-line { display: flex; align-items: center; gap: 6px; }
+.desktop-again { min-height: 32px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--kanto-text-primary); font: inherit; font-weight: 500; cursor: pointer; }
+.desktop-again:hover { background: var(--kanto-hover); }
+.desktop-wait-bar { position: relative; width: 120px; height: 2px; overflow: hidden; border-radius: 1px; background: var(--kanto-border); }
+.desktop-wait-bar b { position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: 1px; background: var(--kanto-text-secondary); animation: desktop-wait 1.1s ease-in-out infinite; }
+@keyframes desktop-wait { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.kanto-chat-workbench[data-reduced=true] .desktop-busy i { animation: none; }
+.kanto-chat-workbench[data-reduced=true] .desktop-wait-bar b { animation: none; width: 100%; opacity: .5; }

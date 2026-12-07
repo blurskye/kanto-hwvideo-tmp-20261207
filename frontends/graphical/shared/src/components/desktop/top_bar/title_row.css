@@ -1,0 +1,14 @@
+/* The wide layout's title row, as the mock's title bar: the mark, "Kanto" and the sidebar toggle over the sidebar,
+   then the tabs and +. 47px tall, on the sidebar's colour. */
+.desktop-title-row { grid-column: 1 / -1; display: flex; align-items: stretch; min-width: 0; height: 47px; background: var(--chrome); z-index: 20; }
+.desktop-title-brand { display: flex; align-items: center; flex: none; gap: 8px; width: var(--rail); height: 100%; padding: 0 8px 0 19px; color: var(--text); font-size: 14px; font-weight: 650; letter-spacing: -.25px; transition: width 340ms cubic-bezier(.22, 1, .36, 1); }
+.desktop-title-row[data-collapsed=true] .desktop-title-brand { width: 96px; padding-left: 20px; }
+.desktop-title-row[data-collapsed=true] .desktop-title-label { display: none; }
+.desktop-title-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--text); }
+/* The K's ink sits about 3% low in its box; lift it onto the middle of the capitals. */
+.desktop-title-mark svg { width: 24px; height: 24px; translate: 0 -3%; }
+.desktop-title-label { white-space: nowrap; text-box: trim-both cap alphabetic; }
+.desktop-title-nav { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.kanto-app[data-phone=false] .desktop-title-nav .chrome-button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--secondary); }
+.kanto-app[data-phone=false] .desktop-title-nav .chrome-button:hover { color: var(--text); }
+.kanto-app[data-phone=false] .desktop-title-nav .chrome-button svg { width: 16px; height: 16px; }

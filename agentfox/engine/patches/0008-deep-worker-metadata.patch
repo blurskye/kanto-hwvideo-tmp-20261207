@@ -1,0 +1,789 @@
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
+index f73fd71219..d9c3beb962 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
+@@ -171,6 +171,20 @@ class WorkerListenerRegistry extends EventEmitter {
+ // to broadcast corresponding events.
+ export const workerListenerRegistry = new WorkerListenerRegistry();
+ 
++export async function getWorkerConsoleSnapshots() {
++  const values = [];
++  for (const process of ChromeUtils.getAllDOMProcesses()) {
++    try {
++      values.push(...await process.getActor("WebDriverWorkerListener").sendQuery(
++        "WebDriverWorkerListenerParent:workerConsoleSnapshot"
++      ));
++    } catch {}
++  }
++  const workers=workerListenerRegistry.getWorkers();
++  for(const value of values){const matches=workers.filter(worker=>worker.url===value.filename);value.workerIds=matches.map(worker=>worker.id);value.windowIDs=[...new Set(matches.flatMap(worker=>worker.windowIDs||[]).map(String))];}
++  return values.slice(-256);
++}
++
+ export function notifyWorkerRegistered(data, actor) {
+   return workerListenerRegistry.notifyWorkerRegistered(data, actor);
+ }
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
+index d976c406fa..e96e2a3e21 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
+@@ -6,6 +6,12 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+ 
+ const lazy = {};
+ 
++XPCOMUtils.defineLazyServiceGetter(
++  lazy,
++  "ConsoleAPIStorage",
++  "@mozilla.org/consoleAPI-storage;1",
++  Ci.nsIConsoleAPIStorage
++);
+ XPCOMUtils.defineLazyServiceGetter(
+   lazy,
+   "WorkerDebuggerManager",
+@@ -123,6 +129,38 @@ export class WebDriverWorkerListenerChild extends JSProcessActorChild {
+         // Logic is handled in actorCreated.
+         break;
+       }
++      case "WebDriverWorkerListenerParent:workerConsoleSnapshot": {
++        const entries = ["SharedWorker", "ServiceWorker"].flatMap(type =>
++          lazy.ConsoleAPIStorage.getEvents(type).slice(-64).map(message => ({
++            filename: message.wrappedJSObject.filename,
++            innerID: message.wrappedJSObject.innerID,
++            level: message.wrappedJSObject.level,
++            text: (message.wrappedJSObject.arguments || []).map(String).join(" ").slice(0, 65536),
++            timeStamp: message.wrappedJSObject.timeStamp,
++          }))
++        );
++        const urls = new Set();
++        for (const worker of lazy.WorkerDebuggerManager.getWorkerDebuggerEnumerator()) {
++          if (worker.type !== Ci.nsIWorkerDebugger.TYPE_DEDICATED) {
++            urls.add(this.#getWorkerDebuggerAbsoluteURL(worker));
++          }
++        }
++        for (const message of Services.console.getMessageArray().slice(-256)) {
++          let error;
++          try { error = message.QueryInterface(Ci.nsIScriptError); } catch { continue; }
++          if (!urls.has(error.sourceName) && !String(error.category).includes("Worker")) {
++            continue;
++          }
++          entries.push({
++            filename: String(error.sourceName || "").slice(0, 8192),
++            innerID: "WorkerError",
++            level: "error",
++            text: String(error.errorMessage || error.message || "Worker error").slice(0, 65536),
++            timeStamp: Math.floor((error.timeStamp || Date.now() * 1000) / 1000),
++          });
++        }
++        return entries.slice(-128);
++      }
+       case "WebDriverWorkerListenerParent:command": {
+         const response = await ChromeUtils.agentFoxWorkerCommand(
+           message.data.worker,
+diff --git a/remote/webdriver-bidi/RemoteValue.sys.mjs b/remote/webdriver-bidi/RemoteValue.sys.mjs
+index 4f254b4fa1..01597eb531 100644
+--- a/remote/webdriver-bidi/RemoteValue.sys.mjs
++++ b/remote/webdriver-bidi/RemoteValue.sys.mjs
+@@ -722,6 +722,75 @@ function serializeNode(
+       map[attr.name] = attr.value;
+       return map;
+     }, {});
++    if (serializationOptions.includeAgentFoxUAShadowTree) {
++      try {
++        const listeners = Services.els.getListenerInfoFor(node) || [];
++        serialized.agentfoxEventListeners = listeners.slice(0, 128).map(info => ({
++          allowsUntrusted: info.allowsUntrusted,
++          capturing: info.capturing,
++          inSystemEventGroup: info.inSystemEventGroup,
++          type: info.type,
++        }));
++        serialized.agentfoxEventListenersTruncated = listeners.length > 128;
++      } catch {
++        serialized.agentfoxEventListeners = [];
++        serialized.agentfoxEventListenersUnavailable = true;
++      }
++      try {
++        const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
++        service.getAccessibleFor(node.ownerDocument);
++        let accessible = service.getAccessibleFor(node);
++        if (!accessible) {
++          const windowUtils = node.ownerDocument.defaultView.windowUtils;
++          windowUtils.advanceTimeAndRefresh(0);
++          windowUtils.advanceTimeAndRefresh(0);
++          windowUtils.restoreNormalRefresh();
++          accessible = service.getAccessibleFor(node);
++        }
++        if (!accessible) {
++          serialized.agentfoxAccessibility = { available: false };
++        } else {
++          const state = {}, extraState = {}, actions = [], children = [], relations = [];
++          accessible.getState(state, extraState);
++          for (let index = 0; index < Math.min(accessible.actionCount, 16); index++) {
++            actions.push({ description: accessible.getActionDescription(index), name: accessible.getActionName(index) });
++          }
++          for (let index = 0; index < Math.min(accessible.childCount, 128); index++) {
++            const child = accessible.getChildAt(index);
++            children.push(String(child.uniqueID));
++          }
++          const platformRelations = accessible.getRelations();
++          for (let index = 0; index < Math.min(platformRelations.length, 32); index++) {
++            const relation = platformRelations.queryElementAt(index, Ci.nsIAccessibleRelation);
++            const targets = [];
++            for (let targetIndex = 0; targetIndex < Math.min(relation.targetsCount, 32); targetIndex++) {
++              targets.push(String(relation.getTarget(targetIndex).uniqueID));
++            }
++            relations.push({ targets, truncated: relation.targetsCount > 32, type: relation.relationType });
++          }
++          serialized.agentfoxAccessibility = {
++            actions,
++            actionsTruncated: accessible.actionCount > 16,
++            childCount: accessible.childCount,
++            children,
++            childrenTruncated: accessible.childCount > 128,
++            description: accessible.description,
++            extraState: extraState.value,
++            id: String(accessible.uniqueID),
++            indexInParent: accessible.indexInParent,
++            name: accessible.name,
++            parent: accessible.parent ? String(accessible.parent.uniqueID) : null,
++            relations,
++            relationsTruncated: platformRelations.length > 32,
++            role: service.getStringRole(accessible.role),
++            state: state.value,
++            value: accessible.value,
++          };
++        }
++      } catch {
++        serialized.agentfoxAccessibility = { available: false };
++      }
++    }
+ 
+     const shadowRoot = node.openOrClosedShadowRoot;
+     serialized.shadowRoot = null;
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index 03dc319089..7376f38df5 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -23,6 +23,7 @@ remote.jar:
+ 
+   # AgentFox vendor root modules
+   content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs (modules/root/agentfox/browser.sys.mjs)
++  content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs (modules/root/agentfox/dom.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs (modules/root/agentfox/resource.sys.mjs)
+ 
+   # WebDriver BiDi root modules
+@@ -47,6 +48,7 @@ remote.jar:
+   content/webdriver-bidi/modules/windowglobal/log.sys.mjs (modules/windowglobal/log.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/network.sys.mjs (modules/windowglobal/network.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/script.sys.mjs (modules/windowglobal/script.sys.mjs)
++  content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs (modules/windowglobal/agentfox/dom.sys.mjs)
+ 
+   # WebDriver BiDi windowglobal-in-root modules
+   content/webdriver-bidi/modules/windowglobal-in-root/browsingContext.sys.mjs (modules/windowglobal-in-root/browsingContext.sys.mjs)
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index f74b3d2f04..c207c4c334 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -11,6 +11,7 @@ export const modules = {
+     moz: {},
+   },
+   windowglobal: {
++    agentfox:{},
+     moz: {},
+   },
+ };
+@@ -19,6 +20,7 @@ export const modules = {
+ ChromeUtils.defineESModuleGetters(modules.root.agentfox, {
+   browser:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs",
++  dom:"chrome://remote/content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs",
+   resource:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs",
+ });
+@@ -61,6 +63,9 @@ ChromeUtils.defineESModuleGetters(modules["windowglobal-in-root"], {
+     "chrome://remote/content/webdriver-bidi/modules/windowglobal-in-root/script.sys.mjs",
+ });
+ 
++// eslint-disable-next-line mozilla/lazy-getter-object-name
++ChromeUtils.defineESModuleGetters(modules.windowglobal.agentfox,{dom:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs"});
++
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+ ChromeUtils.defineESModuleGetters(modules.windowglobal, {
+   _configuration:
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+index 7a17eb4fa8..79ec08c977 100644
+--- a/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+@@ -10,6 +10,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
+   error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
+   Downloads: "resource://gre/modules/Downloads.sys.mjs",
+   pprint: "chrome://remote/content/shared/Format.sys.mjs",
++  getWorkerConsoleSnapshots:
++    "chrome://remote/content/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs",
+ });
+ 
+ const MAX_CLIPBOARD_BYTES = 1024 * 1024;
+@@ -17,6 +19,355 @@ const MAX_PERMISSIONS = 256;
+ 
+ class BrowserModule extends RootBiDiModule {
+   #downloads = new Map();
++  #workerConsoleContexts = new Set();
++  #workerConsoleBytes = 0;
++  #workerConsoleDropped = 0;
++  #workerConsoleEntries = [];
++  #workerConsoleMaxEntries = 2048;
++  #workerConsoleSeen = new Set();
++  #workerConsoleStartedAt = 0;
++  #workerConsoleTimer = null;
++  #webSocketHistories = new Map();
++  #webSocketObserver = null;
++
++  destroy() {
++    if (this.#workerConsoleTimer) {
++      this.#workerConsoleTimer.cancel();
++      this.#workerConsoleTimer = null;
++    }
++    this.#workerConsoleContexts.clear();
++    for (const state of this.#webSocketHistories.values()) {
++      this.#removeWebSocketListeners(state);
++    }
++    this.#webSocketHistories.clear();
++    this.#stopWebSocketObserver();
++  }
++
++  workerConsoleStart(options = {}) {
++    const { contexts, maxEntries = 2048 } = options;
++    if (!Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 2048) {
++      throw new lazy.error.InvalidArgumentError("maxEntries must be an integer from 1 through 2048");
++    }
++    this.#workerConsoleMaxEntries = maxEntries;
++    lazy.assert.isNonEmptyArray(
++      contexts,
++      lazy.pprint`Expected "contexts" to be a non-empty array, got ${contexts}`
++    );
++    for (const context of contexts) {
++      lazy.assert.string(context, "Expected worker console context to be a string");
++      lazy.assert.topLevel(this._getNavigable(context), `Context ${context} is not top-level`);
++      this.#workerConsoleContexts.add(context);
++    }
++    if (!this.#workerConsoleTimer) {
++      this.#workerConsoleStartedAt = Date.now() - 100;
++      this.#workerConsoleTimer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
++      this.#workerConsoleTimer.initWithCallback(
++        this.#pollWorkerConsole,
++        250,
++        Ci.nsITimer.TYPE_REPEATING_SLACK
++      );
++      this.#pollWorkerConsole();
++    }
++    return { contexts: [...this.#workerConsoleContexts], recording: true };
++  }
++
++  async workerConsoleHistory(options = {}) {
++    const { context = null } = options;
++    if (this.#workerConsoleContexts.size) {
++      await this.#pollWorkerConsole();
++    }
++    return {
++      bytes: this.#workerConsoleBytes,
++      dropped: this.#workerConsoleDropped,
++      entries: this.#workerConsoleEntries.filter(entry => context === null || entry.source.context === context),
++      recording: this.#workerConsoleContexts.size > 0,
++    };
++  }
++
++  workerConsoleClear() {
++    const cleared = this.#workerConsoleEntries.length;
++    this.#workerConsoleEntries = [];
++    this.#workerConsoleBytes = 0;
++    this.#workerConsoleDropped = 0;
++    return { cleared };
++  }
++
++  workerConsoleStop(options = {}) {
++    const { contexts = null } = options;
++    if (contexts === null) {
++      this.#workerConsoleContexts.clear();
++    } else {
++      lazy.assert.array(contexts, "Expected worker console contexts to be an array");
++      for (const context of contexts) {
++        this.#workerConsoleContexts.delete(context);
++      }
++    }
++    if (!this.#workerConsoleContexts.size) {
++      if (this.#workerConsoleTimer) {
++        this.#workerConsoleTimer.cancel();
++        this.#workerConsoleTimer = null;
++      }
++      this.#workerConsoleSeen.clear();
++    }
++    return { contexts: [...this.#workerConsoleContexts], recording: this.#workerConsoleContexts.size > 0 };
++  }
++
++  #pollWorkerConsole = async () => {
++    for (const entry of await lazy.getWorkerConsoleSnapshots()) {
++      const timestamp = entry.timeStamp || Date.now();
++      if (timestamp < this.#workerConsoleStartedAt) {
++        continue;
++      }
++      const key = `${entry.innerID}|${entry.filename}|${timestamp}|${entry.text}`;
++      if (this.#workerConsoleSeen.has(key)) {
++        continue;
++      }
++      if (this.#workerConsoleSeen.size >= 4096) {
++        this.#workerConsoleSeen.delete(this.#workerConsoleSeen.values().next().value);
++      }
++      this.#workerConsoleSeen.add(key);
++      this.#onWorkerConsole("worker-console", {
++        args: [{ type: "string", value: entry.text }],
++        columnNumber: 0,
++        level: entry.level,
++        lineNumber: 0,
++        method: entry.level,
++        realm: null,
++        text: entry.text,
++        timestamp,
++        type: entry.innerID,
++        url: entry.filename,
++        windowIDs:entry.windowIDs||[],
++        workerIds:entry.workerIds||[],
++      });
++    }
++  };
++
++  #onWorkerConsole = (_eventName, data) => {
++    const level = data.level === "error" || data.level === "warn" || data.level === "debug"
++      ? data.level
++      : "info";
++    for (const context of this.#workerConsoleContexts) {
++      const navigable=this._getNavigable(context),windowIDs=new Set();const visit=value=>{const id=value.currentWindowGlobal?.innerWindowId;if(id)windowIDs.add(String(id));for(const child of value.children||[])visit(child)};visit(navigable);const owners=new Set(data.windowIDs||[]);if(owners.size&&!([...owners].some(id=>windowIDs.has(String(id)))))continue;if(!owners.size&&data.url){try{if(new URL(data.url).origin!==navigable.currentURI.prePath)continue}catch{}}
++      const entry = {
++        args: data.args,
++        navigationEpoch: this._getNavigable(context).currentWindowGlobal?.innerWindowId || null,
++        level,
++        method: data.method,
++        source:{context,realm:data.realm,url:data.url,workerType:data.type,workerIds:data.workerIds||[],ownerWindowIDs:[...owners]},
++        stackTrace: { callFrames: [{ columnNumber: data.columnNumber, functionName: "", lineNumber: data.lineNumber, url: data.url }] },
++        text: data.text,
++        timestamp: data.timestamp,
++        type: "console",
++      };
++      const bytes = new TextEncoder().encode(JSON.stringify(entry)).byteLength;
++      while (this.#workerConsoleEntries.length && (this.#workerConsoleEntries.length >= this.#workerConsoleMaxEntries || this.#workerConsoleBytes + bytes > 16 * 1024 * 1024)) {
++        const removed = this.#workerConsoleEntries.shift();
++        this.#workerConsoleBytes -= new TextEncoder().encode(JSON.stringify(removed)).byteLength;
++        this.#workerConsoleDropped++;
++      }
++      if (bytes > 16 * 1024 * 1024) {
++        this.#workerConsoleDropped++;
++        continue;
++      }
++      this.#workerConsoleEntries.push(entry);
++      this.#workerConsoleBytes += bytes;
++      this._emitEventForBrowsingContext(context, "agentfox:browser.workerLogEntryAdded", entry);
++    }
++  };
++
++  webSocketHistoryStart(options = {}) {
++    const { context, maxEntries = 2048, maxPayloadBytes = 1024 * 1024 } = options;
++    lazy.assert.string(context, "Expected WebSocket history context to be a string");
++    lazy.assert.topLevel(this._getNavigable(context), `Context ${context} is not top-level`);
++    if (!Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 2048) {
++      throw new lazy.error.InvalidArgumentError("maxEntries must be an integer from 1 through 2048");
++    }
++    if (!Number.isInteger(maxPayloadBytes) || maxPayloadBytes < 0 || maxPayloadBytes > 1024 * 1024) {
++      throw new lazy.error.InvalidArgumentError("maxPayloadBytes must be an integer from 0 through 1048576");
++    }
++    let state = this.#webSocketHistories.get(context);
++    if (!state) {
++      state = { bytes: 0, context, dropped: 0, entries: [], listeners: new Map(), maxEntries, maxPayloadBytes, recording: true };
++      this.#webSocketHistories.set(context, state);
++    } else {
++      state.maxEntries = maxEntries;
++      state.maxPayloadBytes = maxPayloadBytes;
++      state.recording = true;
++    }
++    this.#startWebSocketObserver();
++    this.#syncWebSocketListeners(state);
++    return this.#webSocketResult(state);
++  }
++
++  webSocketHistory(options = {}) {
++    const { context } = options;
++    lazy.assert.string(context, "Expected WebSocket history context to be a string");
++    const state = this.#webSocketHistories.get(context);
++    if (!state) {
++      return { bounds: { maxBytes: 16 * 1024 * 1024, maxEntries: 0, maxPayloadBytes: 0 }, bytes: 0, dropped: 0, entries: [], recording: false };
++    }
++    if (state.recording) {
++      this.#syncWebSocketListeners(state);
++    }
++    return this.#webSocketResult(state);
++  }
++
++  webSocketHistoryClear(options = {}) {
++    const { context } = options;
++    lazy.assert.string(context, "Expected WebSocket history context to be a string");
++    const state = this.#webSocketHistories.get(context);
++    if (!state) {
++      return { cleared: 0 };
++    }
++    const cleared = state.entries.length;
++    state.entries = [];
++    state.bytes = 0;
++    state.dropped = 0;
++    return { cleared };
++  }
++
++  webSocketHistoryStop(options = {}) {
++    const { context } = options;
++    lazy.assert.string(context, "Expected WebSocket history context to be a string");
++    const state = this.#webSocketHistories.get(context);
++    if (!state) {
++      return { entries: [], recording: false };
++    }
++    state.recording = false;
++    this.#removeWebSocketListeners(state);
++    if (![...this.#webSocketHistories.values()].some(value => value.recording)) {
++      this.#stopWebSocketObserver();
++    }
++    return this.#webSocketResult(state);
++  }
++
++  #startWebSocketObserver() {
++    if (this.#webSocketObserver) {
++      return;
++    }
++    this.#webSocketObserver = subject => {
++      for (const state of this.#webSocketHistories.values()) {
++        try {
++          if (state.recording && subject.browsingContext?.top === this._getNavigable(state.context)) {
++            this.#syncWebSocketListeners(state);
++          }
++        } catch {}
++      }
++    };
++    Services.obs.addObserver(this.#webSocketObserver, "window-global-created");
++  }
++
++  #stopWebSocketObserver() {
++    if (this.#webSocketObserver) {
++      Services.obs.removeObserver(this.#webSocketObserver, "window-global-created");
++      this.#webSocketObserver = null;
++    }
++  }
++
++  #webSocketResult(state) {
++    return {
++      bounds: { maxBytes: 16 * 1024 * 1024, maxEntries: state.maxEntries, maxPayloadBytes: state.maxPayloadBytes },
++      bytes: state.bytes,
++      dropped: state.dropped,
++      entries: state.entries,
++      recording: state.recording,
++    };
++  }
++
++  #syncWebSocketListeners(state) {
++    const service = Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService);
++    const active = new Map();
++    const visit = navigable => {
++      const innerWindowId = navigable.currentWindowGlobal?.innerWindowId;
++      if (innerWindowId) {
++        active.set(innerWindowId, navigable);
++      }
++      for (const child of navigable.children || []) {
++        visit(child);
++      }
++    };
++    visit(this._getNavigable(state.context));
++    for (const [innerWindowId, listener] of state.listeners) {
++      if (!active.has(innerWindowId)) {
++        try { service.removeListener(innerWindowId, listener); } catch {}
++        state.listeners.delete(innerWindowId);
++      }
++    }
++    for (const [innerWindowId] of active) {
++      if (state.listeners.has(innerWindowId)) {
++        continue;
++      }
++      const push = (event, data) => this.#onWebSocket(state, innerWindowId, event, data);
++      const listener = {
++        QueryInterface: ChromeUtils.generateQI(["nsIWebSocketEventListener"]),
++        frameReceived: (serial, frame) => push("frame-received", this.#webSocketFrame(state, serial, frame)),
++        frameSent: (serial, frame) => push("frame-sent", this.#webSocketFrame(state, serial, frame)),
++        webSocketClosed: (serial, wasClean, code, reason) => push("closed", { close: { code, error: !wasClean || code === 1006, reason, wasClean }, serial }),
++        webSocketCreated: (serial, url, protocols) => push("created", { protocols, serial, url }),
++        webSocketMessageAvailable() {},
++        webSocketOpened: (serial, url, protocols, extensions, channel) => push("opened", { channel: String(channel), extensions, protocols, serial, url }),
++      };
++      service.addListener(innerWindowId, listener);
++      state.listeners.set(innerWindowId, listener);
++    }
++  }
++
++  #removeWebSocketListeners(state) {
++    const service = Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService);
++    for (const [innerWindowId, listener] of state.listeners) {
++      try { service.removeListener(innerWindowId, listener); } catch {}
++    }
++    state.listeners.clear();
++  }
++
++  #webSocketFrame(state, serial, frame) {
++    const raw = frame.payload || "";
++    const rawBytes = new TextEncoder().encode(raw);
++    const captured = rawBytes.slice(0, state.maxPayloadBytes);
++    const binary = frame.opCode === Ci.nsIWebSocketFrame.OPCODE_BINARY;
++    return {
++      frame: {
++        capturedBytes: captured.byteLength,
++        encoding: binary ? "base64" : "string",
++        fin: frame.finBit,
++        mask: frame.maskBit,
++        opcode: frame.opCode,
++        payload: binary ? this.#base64(captured) : new TextDecoder().decode(captured),
++        size: rawBytes.byteLength,
++        timestamp: frame.timeStamp,
++        truncated: captured.byteLength < rawBytes.byteLength,
++      },
++      serial,
++    };
++  }
++
++  #base64(bytes) {
++    let binary = "";
++    for (let offset = 0; offset < bytes.length; offset += 32768) {
++      binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
++    }
++    return btoa(binary);
++  }
++
++  #onWebSocket(state, innerWindowId, event, data) {
++    if (!state.recording) {
++      return;
++    }
++    const entry = { ...data, event, innerWindowId: String(innerWindowId), navigationEpoch: innerWindowId, timestamp: Date.now() };
++    const bytes = new TextEncoder().encode(JSON.stringify(entry)).byteLength;
++    while (state.entries.length && (state.entries.length >= state.maxEntries || state.bytes + bytes > 16 * 1024 * 1024)) {
++      const removed = state.entries.shift();
++      state.bytes -= new TextEncoder().encode(JSON.stringify(removed)).byteLength;
++      state.dropped++;
++    }
++    if (bytes > 16 * 1024 * 1024) {
++      state.dropped++;
++      return;
++    }
++    state.entries.push(entry);
++    state.bytes += bytes;
++  }
+ 
+   clipboardRead(options = {}) {
+     const { includeSensitive = false } = options;
+@@ -132,7 +483,7 @@ class BrowserModule extends RootBiDiModule {
+         canceled: download.canceled,
+         contentType: download.contentType || null,
+         currentBytes: download.currentBytes,
+-        endTime: download.endTime?.getTime() ?? null,
++        endTime: typeof download.endTime === "number" ? download.endTime : download.endTime?.getTime?.() ?? null,
+         error: download.error
+           ? { message: download.error.message, result: download.error.result }
+           : null,
+@@ -141,7 +492,7 @@ class BrowserModule extends RootBiDiModule {
+         path: includeSensitive ? download.target.path : null,
+         private: download.source.isPrivate,
+         source: includeSensitive ? download.source.url : null,
+-        startTime: download.startTime?.getTime() ?? null,
++        startTime: typeof download.startTime === "number" ? download.startTime : download.startTime?.getTime?.() ?? null,
+         stopped: download.stopped,
+         succeeded: download.succeeded,
+         totalBytes: download.totalBytes,
+@@ -231,6 +582,10 @@ class BrowserModule extends RootBiDiModule {
+     return { flags: mask, origin: principal.origin, types };
+   }
+ 
++  static get supportedEvents() {
++    return ["agentfox:browser.workerLogEntryAdded"];
++  }
++
+   #principal(origin) {
+     lazy.assert.string(
+       origin,
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/dom.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/dom.sys.mjs
+new file mode 100644
+index 0000000000..bfe2f2ee8c
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/root/agentfox/dom.sys.mjs
+@@ -0,0 +1,40 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/RootBiDiModule.sys.mjs";
++
++const lazy = {};
++ChromeUtils.defineESModuleGetters(lazy, {
++  assert: "chrome://remote/content/shared/webdriver/Assert.sys.mjs",
++  error:"chrome://remote/content/shared/webdriver/Errors.sys.mjs",
++  pprint: "chrome://remote/content/shared/Format.sys.mjs",
++  processExtraData:"chrome://remote/content/webdriver-bidi/modules/Intercept.sys.mjs",
++});
++
++class DOMModule extends RootBiDiModule {
++  destroy() {}
++
++  async describe(options = {}) {
++    const { context: contextId, sharedId } = options;
++    lazy.assert.string(contextId, lazy.pprint`Expected "context" to be a string, got ${contextId}`);
++    lazy.assert.string(sharedId, lazy.pprint`Expected "sharedId" to be a string, got ${sharedId}`);
++    const context = this._getNavigable(contextId);
++    return this._forwardToWindowGlobal("describe", context.id, { sharedId });
++  }
++
++  async resolve(options={}){const {context:contextId,sharedId}=options;lazy.assert.string(contextId,"Expected context to be a string");lazy.assert.string(sharedId,"Expected sharedId to be a string");if(options.selector!==undefined&&(typeof options.selector!=="string"||new TextEncoder().encode(options.selector).byteLength>65536))throw new lazy.error.InvalidArgumentError("selector must be a string no larger than 64 KiB");if(options.selector===undefined&&!['parent','host','shadow','slot','assigned'].includes(options.relation))throw new lazy.error.InvalidArgumentError("relation is unsupported");if(options.index!==undefined&&(!Number.isInteger(options.index)||options.index<0||options.index>=128))throw new lazy.error.InvalidArgumentError("index must be an integer from 0 through 127");const context=this._getNavigable(contextId);const result=await this._forwardToWindowGlobal("resolve",context.id,options);return lazy.processExtraData(this.messageHandler.sessionId,result).result;}
++
++  async access(options = {}) {
++    const { action, context: contextId, params = {}, sharedId } = options;
++    lazy.assert.string(contextId, lazy.pprint`Expected "context" to be a string, got ${contextId}`);
++    lazy.assert.string(sharedId, lazy.pprint`Expected "sharedId" to be a string, got ${sharedId}`);
++    lazy.assert.string(action, lazy.pprint`Expected "action" to be a string, got ${action}`);
++    lazy.assert.object(params, lazy.pprint`Expected "params" to be an object, got ${params}`);
++    if(new TextEncoder().encode(JSON.stringify(params)).byteLength>1024*1024)throw new lazy.error.InvalidArgumentError("params exceed the 1 MiB AgentFox bound");
++    const context = this._getNavigable(contextId);
++    return this._forwardToWindowGlobal("access", context.id, { action, params, sharedId });
++  }
++}
++
++export const dom = DOMModule;
+diff --git a/remote/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs b/remote/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs
+new file mode 100644
+index 0000000000..76148eb851
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs
+@@ -0,0 +1,128 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { WindowGlobalBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/WindowGlobalBiDiModule.sys.mjs";
++
++const lazy={};ChromeUtils.defineESModuleGetters(lazy,{OwnershipModel:"chrome://remote/content/webdriver-bidi/RemoteValue.sys.mjs",setDefaultSerializationOptions:"chrome://remote/content/webdriver-bidi/RemoteValue.sys.mjs"});
++
++class DOMModule extends WindowGlobalBiDiModule {
++  destroy() {}
++
++  #node(sharedId) {
++    const realm = this.messageHandler.getRealm({});
++    const node = this.deserialize({ sharedId }, realm);
++    if (!node || typeof node.nodeType !== "number") {
++      throw new Error("sharedId does not identify a DOM node");
++    }
++    return node;
++  }
++
++  #value(value, depth = 0, state = { bytes: 0, items: 0 }) {
++    if (state.items++ >= 1024 || depth >= 6 || state.bytes >= 1024 * 1024) {
++      return "<truncated>";
++    }
++    if (value === null || ["boolean", "number"].includes(typeof value)) {
++      return value;
++    }
++    if (typeof value === "string") {
++      const remaining = 1024 * 1024 - state.bytes;
++      const result = new TextDecoder().decode(new TextEncoder().encode(value).slice(0, remaining));
++      state.bytes += new TextEncoder().encode(result).byteLength;
++      return result;
++    }
++    if (value === undefined) {
++      return null;
++    }
++    if (Array.isArray(value)) {
++      return value.slice(0, 256).map(item => this.#value(item, depth + 1, state));
++    }
++    const result = {};
++    for (const key of Object.keys(value).slice(0, 256)) {
++      try {
++        result[key] = this.#value(value[key], depth + 1, state);
++      } catch {
++        result[key] = "<unavailable>";
++      }
++    }
++    return result;
++  }
++
++  describe(options = {}) {
++    const node = this.#node(options.sharedId);
++    if (node.nodeType !== 1) {
++      return { error: "not-found" };
++    }
++    node.scrollIntoView({ behavior: "auto", block: "center", inline: "center" });
++    const window = node.ownerDocument.defaultView;
++    const rect = node.getBoundingClientRect();
++    const style = window.getComputedStyle(node);
++    if (rect.width <= 0 || rect.height <= 0 || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
++      return { error: "not-visible" };
++    }
++    const x=Math.round(Math.max(0,Math.min(window.innerWidth-1,rect.left+rect.width/2))),y=Math.round(Math.max(0,Math.min(window.innerHeight-1,rect.top+rect.height/2)));
++    return {
++      box:{x:rect.x,y:rect.y,width:rect.width,height:rect.height,top:rect.top,right:rect.right,bottom:rect.bottom,left:rect.left},
++      checked: Boolean(node.checked),
++      disabled: Boolean(node.disabled) || node.getAttribute("aria-disabled") === "true",
++      tag: node.localName || "",
++      type: node.type || "",
++      viewportHeight: window.innerHeight,
++      viewportWidth: window.innerWidth,
++      hitTest:{center:{x,y},hit:true,privileged:true},
++      visible:true,
++      x,
++      y,
++    };
++  }
++
++  resolve(options={}) {
++    const realm=this.messageHandler.getRealm({});let node=this.#node(options.sharedId);
++    if(options.selector!==undefined){node=node.querySelector(options.selector)}else{switch(options.relation){case"parent":node=node.parentNode;break;case"host":node=node.host||node.getRootNode()?.host||null;break;case"shadow":node=node.openOrClosedShadowRoot||null;break;case"slot":node=node.assignedSlot;break;case"assigned":node=node.assignedNodes?.({flatten:true})[options.index||0]||null;break;default:throw new Error(`Unsupported privileged DOM relation ${options.relation}`)}}
++    if(!node)return{result:{type:"null"}};const seenNodeIds=new Map();const result=this.serialize(node,lazy.setDefaultSerializationOptions({maxDomDepth:0,maxObjectDepth:0}),lazy.OwnershipModel.None,realm,{seenNodeIds});return{result,_extraData:{seenNodeIds}};
++  }
++
++  async access(options = {}) {
++    const { action, params } = options;
++    const node = this.#node(options.sharedId);
++    let value;
++    switch (action) {
++      case "get":
++        switch (params.property || "text") {
++          case "text": value = node.textContent; break;
++          case "html": value = node.innerHTML ?? null; break;
++          case "value": value = node.value ?? null; break;
++          case "attr": value = node.getAttribute(params.attr); break;
++          case "count": value = 1; break;
++          case "attributes": value = Object.fromEntries([...(node.attributes || [])].map(attribute => [attribute.name, attribute.value])); break;
++          case "geometry": {
++            const rect = node.getBoundingClientRect();
++            value = { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
++            break;
++          }
++          case "styles": {
++            const style = node.ownerDocument.defaultView.getComputedStyle(node);
++            value = Object.fromEntries([...style].slice(0, 512).map(name => [name, style.getPropertyValue(name)]));
++            break;
++          }
++          default: value = node[params.property];
++        }
++        break;
++      case "set-attribute": node.setAttribute(params.name, params.value); value = null; break;
++      case "remove-attribute": node.removeAttribute(params.name); value = null; break;
++      case "set-text": node.textContent = params.value; value = node.textContent; break;
++      case "set-html": node.innerHTML = params.value; value = node.innerHTML; break;
++      case "set-value": node.value = params.value; value = node.value; break;
++      case "set-property": node[params.name] = params.value; value = node[params.name]; break;
++      case "set-style": node.style.setProperty(params.name, params.value); value = node.style.getPropertyValue(params.name); break;
++      case "class": node.classList[params.operation](params.name); value = node.className; break;
++      case "call": value = await node[params.method](...(params.args || [])); break;
++      case "dispatch": value = node.dispatchEvent(new node.ownerDocument.defaultView.CustomEvent(params.event, { bubbles: true, composed: true, detail: params.detail })); break;
++      case "remove": node.remove(); value = null; break;
++      default: throw new Error(`Unsupported privileged DOM action ${action}`);
++    }
++    return { value: this.#value(value) };
++  }
++}
++
++export const dom = DOMModule;

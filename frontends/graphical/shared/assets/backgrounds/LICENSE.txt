@@ -1,0 +1,13 @@
+Chat backgrounds bundled with Kanto
+
+red-fuji.webp
+  Katsushika Hokusai, "Fine Wind, Clear Morning" (Red Fuji), from Thirty-six Views of Mount Fuji, c. 1830-1832.
+  Public domain (the artist died in 1849; the work is a faithful reproduction of a two-dimensional public domain work).
+  Source: https://commons.wikimedia.org/wiki/File:Red_Fuji_southern_wind_clear_morning.jpg
+  Resized and re-encoded to WebP.
+
+plum-garden.webp
+  Utagawa Hiroshige, "Plum Park in Kameido", from One Hundred Famous Views of Edo, 1857.
+  Public domain (the artist died in 1858; the work is a faithful reproduction of a two-dimensional public domain work).
+  Source: https://commons.wikimedia.org/wiki/File:Ando_Hiroshige_-_Plum_Garden,_Kameido_-_Google_Art_Project.jpg
+  Cropped to the upper part of the print, resized and re-encoded to WebP.

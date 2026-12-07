@@ -1,0 +1,5 @@
+[
+  {"kind": "click", "x": 500, "y": 470},
+  {"kind": "type", "text": "WebView input works"},
+  {"kind": "click", "x": 76, "y": 766}
+]

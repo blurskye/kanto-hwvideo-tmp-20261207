@@ -1,0 +1,21 @@
+/* Native/dynamic sheet geometry only; ordinary controls use literal utilities.
+   The shell-root host avoids workspace containers/transforms and clipping. */
+.retained-compact-composer-sheet { pointer-events: none; visibility: hidden; transition: visibility 0s 280ms; }
+.retained-compact-composer-sheet[data-open=true] { visibility: visible; transition-delay: 0s; }
+.composer-parity .composer-selectors[hidden] { display: none; }
+.retained-compact-composer-sheet .mobile-composer-drawer {
+  --composer-visible-height: min(var(--compact-sheet-height), calc(var(--kanto-viewport-height,100dvh)*.82));
+  transform: translate3d(0,100%,0);
+  transition: transform 280ms cubic-bezier(.333333,1,.666667,1), visibility 0s 280ms;
+}
+.retained-compact-composer-sheet[data-open=true] .mobile-composer-drawer {
+  visibility: visible; pointer-events: auto;
+  transform: translate3d(0,calc(100% - var(--composer-visible-height) + var(--compact-sheet-drag)),0);
+  transition-delay: 0s;
+}
+.retained-compact-composer-sheet .mobile-composer-scrim { opacity: 0; }
+.retained-compact-composer-sheet[data-open=true] .mobile-composer-scrim { opacity: 1; pointer-events: auto; }
+.retained-compact-composer-sheet[data-open=true] > .compact-sheet-handle { pointer-events: auto; }
+.retained-compact-composer-sheet[data-tracking=true] .mobile-composer-drawer,
+.retained-compact-composer-sheet[data-reduced=true],
+.retained-compact-composer-sheet[data-reduced=true] .mobile-composer-drawer { transition: none; }

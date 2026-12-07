@@ -1,0 +1,168 @@
+/* The runtime pill and its two panels (mock runtime.css). The app's desktop colours
+   when set, the shared Kanto ones otherwise. */
+.runtime-control, .composer-place {
+  --rt-bg: var(--menu-bg, var(--raised, var(--kanto-raised)));
+  --rt-raised: var(--raised, var(--kanto-raised));
+  --rt-selected: var(--selected, var(--kanto-selected));
+  --rt-hover: var(--hover, var(--kanto-hover));
+  --rt-line: var(--line, var(--kanto-border));
+  --rt-text: var(--text, var(--kanto-text-primary));
+  --rt-secondary: var(--secondary, var(--kanto-text-secondary));
+  --rt-muted: var(--muted, var(--kanto-text-muted));
+  --rt-accent: var(--accent, var(--kanto-accent));
+  --rt-row: var(--menu-row, var(--row, 28px));
+  --rt-menu-hover: color-mix(in srgb, var(--rt-text) 8%, var(--rt-bg));
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  width: max-content;
+  font-size: 12px;
+  line-height: 18px;
+  transition: width 220ms cubic-bezier(.22, 1, .36, 1);
+}
+.runtime-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--rt-raised);
+  color: var(--rt-text);
+  text-align: left;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 13px;
+}
+.runtime-trigger.expanded { background: var(--rt-selected); }
+/* The pill's two halves: the agent, then the model and effort. Each is its own button; together they look like one pill. */
+.runtime-trigger.runtime-split { padding: 0; align-items: stretch; }
+.runtime-split.expanded { z-index: 101; }
+.runtime-seg { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 0; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; white-space: nowrap; text-align: left; cursor: pointer; }
+.runtime-split > .runtime-seg:first-child { padding-left: 10px; }
+.runtime-split > .runtime-seg:last-child { padding-right: 10px; }
+.runtime-split > .runtime-separator { align-self: center; }
+.runtime-model-seg { flex: 0 1 auto; }
+.runtime-model-seg > .runtime-model { min-width: 0; }
+.runtime-seg:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: -2px; }
+@media (hover: hover) { .runtime-split:not(.disabled) .runtime-seg:hover { color: var(--rt-text); } .runtime-split:not(.disabled):not(.expanded):hover { background: var(--rt-hover); } }
+/* Read only: the same pill, no hover, no chevron. */
+.runtime-split.disabled .runtime-seg { cursor: default; opacity: 1; }
+.runtime-split.disabled .runtime-seg > svg { display: none; }
+.runtime-trigger.runtime-connect { gap: 6px; width: auto; cursor: pointer; }
+.runtime-trigger.runtime-connect > svg { flex: none; width: 13px; height: 13px; color: var(--rt-muted); }
+.runtime-size-probe { position: absolute; top: 0; right: 0; width: max-content; max-width: none; visibility: hidden; pointer-events: none; }
+.runtime-size-probe > * { flex-shrink: 0; max-width: none; }
+.runtime-agent, .runtime-model { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.runtime-trigger:not(.runtime-size-probe) .runtime-agent { flex-shrink: 0; max-width: 40%; }
+.runtime-size-probe .runtime-agent, .runtime-size-probe .runtime-model { flex-shrink: 0; }
+.runtime-effort, .runtime-separator, .runtime-seg > svg, .runtime-trigger > svg { flex-shrink: 0; color: var(--rt-muted); }
+.runtime-seg > svg, .runtime-size-probe > svg { width: 12px; height: 12px; }
+/* While a panel is open the pill slides the provider in before the model: "OpenCode/DeepSeek V4.1 Flash". */
+.runtime-provider { display: inline-grid; grid-template-columns: 0fr; overflow: hidden; vertical-align: bottom; color: var(--rt-secondary); transition: grid-template-columns 220ms cubic-bezier(.22, 1, .36, 1); }
+.runtime-provider > span { display: block; min-width: 0; white-space: nowrap; overflow: hidden; }
+/* Only the model panel reveals the provider; the agent panel leaves the pill as it is. */
+.runtime-trigger.reveal .runtime-provider { grid-template-columns: 1fr; }
+/* Probes must report settled labels, never a sampled intermediate transition. */
+.runtime-size-probe .runtime-provider { transition: none; }
+.runtime-dismiss { position: fixed; inset: 0; z-index: 99; padding: 0; border: 0; background: transparent; cursor: default; }
+
+/* The panel. Agent: search and the agents, 360 by 392. Model: the provider strip, search and the models (360 by 392),
+   the effort levels in a column on the right and the speeds along the bottom. Smaller only when the window has no room. */
+.runtime-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: var(--runtime-inset, 0px);
+  z-index: 100;
+  max-width: var(--runtime-room, calc(100vw - 32px));
+  max-height: var(--runtime-height, 480px);
+  border: 1px solid var(--rt-line);
+  border-radius: var(--menu-radius, 12px);
+  background: var(--rt-bg);
+  box-shadow: var(--menu-shadow, 0 8px 24px rgb(0 0 0 / .24));
+  color: var(--rt-text);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  animation: runtime-menu-enter 160ms cubic-bezier(.22, 1, .36, 1);
+  transform-origin: bottom right;
+}
+.runtime-panel { display: flex; flex-direction: column; width: 360px; height: min(392px, var(--runtime-height, 480px)); padding: 0; overflow: hidden; }
+.runtime-panel.with-side { width: 568px; }
+.runtime-panel-body { display: flex; flex: 1; min-height: 0; }
+.runtime-panel-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; padding: 4px; }
+.runtime-pools { overflow-y: auto; scrollbar-width: none; }
+.runtime-panel .runtime-options { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+.runtime-panel .runtime-option { display: flex; align-items: center; gap: 8px; height: auto; min-height: var(--rt-row); width: 100%; padding: 5px 8px; border: 0; border-radius: var(--menu-row-radius, 7px); background: transparent; color: var(--rt-text); font: inherit; font-size: 13px; line-height: 18px; text-align: left; white-space: nowrap; cursor: default; }
+.runtime-panel .runtime-option.highlighted { background: var(--rt-menu-hover); }
+.runtime-panel .runtime-option > span:first-child { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.runtime-empty { width: 0; min-width: 100%; margin: 0; padding: 8px; color: var(--rt-secondary); font-size: 12px; line-height: 1.5; white-space: normal; }
+.runtime-group-name { flex: none; margin: 4px 8px 2px; color: var(--rt-muted); font-size: 11px; font-weight: 500; line-height: 16px; }
+.runtime-group-inline { margin: 8px 8px 2px; }
+.runtime-group-inline:first-child { margin-top: 2px; }
+/* Search sits flush along the top of the list, a hairline under it. */
+.runtime-panel-search { position: relative; flex: none; width: calc(100% + 8px); margin: -4px -4px 4px; border-bottom: 1px solid var(--rt-line); color: var(--rt-muted); }
+.runtime-panel-search > svg { position: absolute; top: 50%; left: 12px; width: 14px; height: 14px; transform: translateY(-50%); pointer-events: none; }
+.runtime-panel-search input { display: block; width: 100%; height: var(--rt-row); padding: 0 32px 0 34px; border: 0; background: transparent; color: var(--rt-text); font: inherit; font-size: 13px; outline: none; }
+.runtime-panel-search input::placeholder { color: var(--rt-muted); }
+.runtime-panel-search input::-webkit-search-cancel-button { display: none; -webkit-appearance: none; }
+.runtime-panel-search-clear { position: absolute; top: 50%; right: 4px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--rt-muted); transform: translateY(-50%); cursor: pointer; }
+.runtime-panel-search-clear:hover { color: var(--rt-text); }
+/* The Pools group keeps its own search; it looks the same. */
+.runtime-panel .runtime-search { display: flex; flex: none; align-items: center; gap: 8px; height: var(--rt-row); min-height: var(--rt-row); margin: -4px -4px 4px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--rt-line); border-radius: 0; color: var(--rt-muted); }
+.runtime-panel .runtime-search:focus-within { border-color: var(--rt-line); }
+.runtime-panel .runtime-search > svg { flex: none; width: 14px; height: 14px; }
+.runtime-panel .runtime-search input { flex: 1; width: auto; min-width: 0; border: 0; background: transparent; color: var(--rt-text); font: inherit; font-size: 13px; outline: none; }
+.runtime-strip { display: flex; flex: none; flex-direction: column; align-items: center; gap: 4px; width: 44px; padding: 8px 0; border-right: 1px solid var(--rt-line); overflow-y: auto; scrollbar-width: none; }
+.runtime-strip-item { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--rt-secondary); cursor: pointer; }
+.runtime-strip-item[aria-pressed=true] { background: var(--rt-selected); color: var(--rt-text); }
+.runtime-strip-item > svg, .runtime-strip-item > img { width: 16px; height: 16px; }
+.runtime-strip-line { flex: none; width: 24px; height: 1px; background: var(--rt-line); }
+.runtime-option-key { flex: none; padding: 1px 5px; border: 0; border-radius: 5px; background: var(--rt-selected); box-shadow: none; color: var(--rt-muted); font-family: inherit; font-size: 12px; line-height: 16px; }
+.runtime-option-check { display: grid; place-items: center; flex: none; width: 16px; color: var(--rt-secondary); }
+.runtime-option-from { flex: none; color: var(--rt-muted); font-size: 12px; }
+/* The effort column: its head names the model it is for. */
+.runtime-side { display: flex; flex: none; flex-direction: column; width: 208px; min-height: 0; padding: 4px; border-left: 1px solid var(--rt-line); }
+.runtime-side-head { display: flex; flex: none; align-items: center; gap: 8px; height: 32px; margin-bottom: 4px; padding: 0 8px; color: var(--rt-secondary); font-size: 12px; }
+.runtime-side-head small { min-width: 0; margin-left: auto; overflow: hidden; color: var(--rt-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.runtime-side-options { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.runtime-panel-foot { display: flex; flex: none; gap: 2px; padding: 6px; border-top: 1px solid var(--rt-line); }
+.runtime-speed { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--rt-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.runtime-speed[aria-pressed=true] { background: var(--rt-selected); color: var(--rt-text); }
+.runtime-speed:focus-visible, .runtime-strip-item:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: -2px; }
+/* Inside the panel, keyboard focus is the same one highlight as hover (the pointer moves focus too), never a second ring. */
+.runtime-panel .runtime-option:focus-visible { outline: none; background: var(--rt-menu-hover); }
+@media (hover: hover) { .runtime-panel .runtime-option:hover { background: var(--rt-menu-hover); } .runtime-strip-item:hover { background: var(--rt-selected); color: var(--rt-text); } .runtime-speed:hover { color: var(--rt-text); } }
+@media (pointer: coarse) { .runtime-trigger, .runtime-panel .runtime-option { min-height: max(44px, calc(44px / var(--ui-scale, 1))); } }
+.runtime-control[data-reduced=true], .runtime-control[data-reduced=true] .runtime-provider { transition: none; }
+.runtime-control[data-reduced=true] .runtime-menu { animation: none; }
+
+/* Project | access: the same pill, one button, and the same panel, opening from the pill's left edge. */
+.composer-place { flex: none; }
+.place-trigger { width: auto; cursor: pointer; }
+.place-trigger:disabled { cursor: default; }
+.place-trigger:focus-visible { outline: 2px solid var(--rt-accent); outline-offset: -2px; }
+.place-trigger > .project-label { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.place-trigger > :is(.composer-access-value, .runtime-separator) { flex: none; }
+.place-trigger > svg { flex: none; width: 12px; height: 12px; color: var(--rt-muted); }
+.place-icon { display: none; flex: none; color: var(--rt-muted); }
+.place-icon > svg { width: 14px; height: 14px; }
+@media (hover: hover) { .place-trigger:not(:disabled):not(.expanded):hover { background: var(--rt-hover); } }
+.place-trigger.expanded { z-index: 101; }
+.place-panel { left: 0; right: auto; transform-origin: bottom left; }
+.place-path { min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place-foot { flex: none; margin: 4px -4px 0; padding: 4px 4px 0; border-top: 1px solid var(--rt-line); }
+.place-add { color: var(--rt-secondary); }
+.place-add > svg { flex: none; width: 13px; height: 13px; }
+.place-panel .runtime-option:disabled { cursor: default; opacity: .5; }
+.composer-place[data-reduced=true] .runtime-menu { animation: none; }
+
+/* The same picker in a settings row (a schedule's Runs with): it opens down when there is room. */
+.runtime-control.in-settings { flex: none; font-size: 13px; }
+.runtime-control.in-settings .runtime-trigger { height: 28px; min-height: 0; }
+.runtime-control.in-settings.down .runtime-menu { top: calc(100% + 6px); bottom: auto; transform-origin: top right; animation-name: runtime-menu-enter-down; }
+@keyframes runtime-menu-enter-down { from { opacity: 0; transform: translateY(-3px) scale(.98); } to { opacity: 1; transform: none; } }

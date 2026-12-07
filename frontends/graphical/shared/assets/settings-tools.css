@@ -1,0 +1,58 @@
+/* Tools, Extensions & MCP, Skills, Hooks, Editor and Browser pages, from the crisp mock
+   (settings/kit.css and each panel's own styles). */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  /* Tools: the search provider choice, and a rule's limit lists. */
+  .tl-pick { min-width: 220px; }
+  .sk-card > .sk-card-text { display: block; width: 100%; min-height: 56px; margin: 0; padding: 10px 12px; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; background: transparent; resize: vertical; }
+  section[aria-label="Limit to"] > .sk-card + .sk-card { margin-top: 8px; }
+  .tl-search { width: 170px; }
+
+  /* Shared: a list's search above its card, "Show more" under it, the hidden file input,
+     and the header's "⋯" button (30px, radius 8). */
+  .sk-list-search { margin-bottom: 8px; }
+  .sk-more { margin-top: 8px; }
+  .sk-visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .sk-modal-close { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+  .sk-modal-close:hover { background: var(--hover); color: var(--text); }
+  .settings-modal-head > :is(span, .sk-switch) { flex: none; }
+
+  /* Extensions & MCP: the MCP section sits 32px under Extensions. */
+  .mcp-page { margin-top: 32px; }
+  .mcp-tools { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .mcp-tools .sk-code { min-width: 0; max-width: 100%; }
+  .ext-version { color: var(--muted); font-size: 12px; }
+  .ext-file { justify-content: flex-start; }
+  .ext-file > label.sk-btn { position: relative; cursor: pointer; }
+  .ext-file-name { color: var(--muted); font-size: 12px; }
+  .ext-instructions { max-height: 220px; overflow: auto; margin: 0; white-space: pre-wrap; }
+
+  /* Menus: the destructive item. */
+  .sk-danger { color: #e5534b; }
+
+  /* Skills: the project filter, and the install dialog's file list and target. */
+  .ski-files { padding: 4px 0; }
+  .ski-file { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; padding: 0 14px; font-size: 12px; }
+  .ski-file .mono { overflow: hidden; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+  .ski-file small { flex: none; color: var(--muted); font-size: 11px; }
+  .ski-more { color: var(--muted); }
+  .ski-instructions { max-height: 220px; white-space: pre-wrap; }
+  .ski-pick { display: inline-grid; place-items: center; width: 18px; color: var(--text); }
+  .ski-to { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .ski-to > :last-child { min-width: 180px; }
+
+  /* Hooks: the reorder grip shows on hover, templates as tiles, the tool filter as chips. */
+  .hk-grip { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 28px; padding: 0; border: 0; background: none; color: var(--muted); cursor: grab; opacity: 0; touch-action: none; }
+  .sk-row:hover .hk-grip, .hk-grip:focus-visible, .hk-grip.on { opacity: 1; }
+  .hk-grip:hover { color: var(--text); }
+  .sk-services { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+  .sk-service { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); text-align: left; }
+  .sk-service:hover:not(:disabled) { background: var(--hover); }
+  .sk-service strong { font-size: 14px; font-weight: 500; }
+  .hk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .hk-tool { display: inline-flex; align-items: center; gap: 4px; }
+  .hk-tool > button { display: inline-grid; place-items: center; padding: 0; border: 0; background: none; color: var(--muted); }
+  .hk-tool > button:hover { color: var(--text); }
+  .hk-tool-pick { min-width: 180px; }
+
+  /* The hook page: tabs under the breadcrumb, a suffixed number, a bare fieldset. */
+}

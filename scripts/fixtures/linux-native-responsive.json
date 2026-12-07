@@ -1,0 +1,13 @@
+[
+  {"kind":"click","x":500,"y":470},
+  {"kind":"type","text":"Draft across sizes"},
+  {"kind":"resize","width":640,"height":720},
+  {"kind":"click","x":200,"y":634},
+  {"kind":"key","text":"End"},
+  {"kind":"type","text":" after resizing"},
+  {"kind":"click","x":32,"y":30},
+  {"kind":"click","x":90,"y":690},
+  {"kind":"resize","width":1200,"height":800},
+  {"kind":"click","x":91,"y":22},
+  {"kind":"resize","width":360,"height":720}
+]

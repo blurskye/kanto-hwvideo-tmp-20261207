@@ -1,0 +1,879 @@
+From f31b133a9d3f9b1ba70d29fb6f713a08ecb21790 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 15:55:59 +0600
+Subject: [PATCH] Route pipe mouse and wheel through the parent widget
+
+---
+ dom/ipc/BrowserChild.cpp                      |  10 ++
+ remote/shared/RecommendedPreferences.sys.mjs  |   8 +-
+ remote/shared/webdriver/Actions.sys.mjs       |  78 +++++++++-
+ remote/shared/webdriver/Event.sys.mjs         |  11 +-
+ .../webdriver-bidi/modules/root/input.sys.mjs | 170 ++++++++++++++-
+ .../modules/windowglobal/input.sys.mjs        |  41 ++++++
+ widget/gtk/nsWindow.cpp                       | 130 +++++++-----------
+ widget/gtk/nsWindow.h                         |  24 ++--
+ widget/headless/HeadlessWidget.cpp            |  10 +-
+ widget/nsIWidget.cpp                          |  14 +-
+ widget/nsIWidget.h                            |   4 +-
+ 11 files changed, 399 insertions(+), 101 deletions(-)
+
+diff --git a/dom/ipc/BrowserChild.cpp b/dom/ipc/BrowserChild.cpp
+index c6d7741..1ea4abe 100644
+--- a/dom/ipc/BrowserChild.cpp
++++ b/dom/ipc/BrowserChild.cpp
+@@ -1919,6 +1919,16 @@ mozilla::ipc::IPCResult BrowserChild::RecvMouseWheelEvent(
+     const uint64_t& aInputBlockId) {
+   AutoSynthesizedEventResponder<WidgetWheelEvent> responder(this, aEvent);
+ 
++  // The callback must not run while this event is still waiting in the
++  // coalescing buffer (e.g. if real hardware input is interleaved).
++  if (aEvent.mCallbackId.isSome()) {
++    if (!mCoalescedWheelData.IsEmpty()) {
++      DispatchCoalescedWheelEvent();
++    }
++    DispatchWheelEvent(aEvent, aGuid, aInputBlockId);
++    return IPC_OK();
++  }
++
+   bool isNextWheelEvent = false;
+   // We only coalesce the current event when
+   // 1. It's eWheel (we don't coalesce eOperationStart and eWheelOperationEnd)
+diff --git a/remote/shared/RecommendedPreferences.sys.mjs b/remote/shared/RecommendedPreferences.sys.mjs
+index 4750fea..25c52fe 100644
+--- a/remote/shared/RecommendedPreferences.sys.mjs
++++ b/remote/shared/RecommendedPreferences.sys.mjs
+@@ -488,7 +488,13 @@ export const RecommendedPreferences = {
+           )
+         : COMMON_PREFERENCES;
+       // Callers' protocol-specific preferences have higher priority.
+-      preferences = new Map([...common, ...preferences]);
++      const nativeInput = pipe
++        ? [
++            ["remote.events.async.mouse.enabled", true],
++            ["remote.events.async.wheel.enabled", true],
++          ]
++        : [];
++      preferences = new Map([...common, ...nativeInput, ...preferences]);
+ 
+       Services.obs.addObserver(this, "xpcom-shutdown");
+       this.isInitialized = true;
+diff --git a/remote/shared/webdriver/Actions.sys.mjs b/remote/shared/webdriver/Actions.sys.mjs
+index 360fb74..d4df71a 100644
+--- a/remote/shared/webdriver/Actions.sys.mjs
++++ b/remote/shared/webdriver/Actions.sys.mjs
+@@ -1593,6 +1593,7 @@ class PointerMoveAction extends PointerAction {
+ 
+     const { duration, origin, x, y } = options;
+     this.duration = duration;
++    this.samples = options.samples;
+ 
+     this.origin = origin;
+     this.x = x;
+@@ -1617,6 +1618,34 @@ class PointerMoveAction extends PointerAction {
+   async dispatch(state, inputSource, tickDuration, options) {
+     const { assertInViewPort, context, toBrowserWindowCoordinates } = options;
+ 
++    if (this.samples && inputSource.pointer.type !== "mouse") {
++      throw new lazy.error.InvalidArgumentError("Mouse samples require a mouse pointer");
++    }
++    if (this.samples && !inputSource.pressed.size) {
++      const samples = await options.prepareMouseSamples(this.samples, context);
++      // Samples go out 8 ms apart. A lag of up to 3 ms is caught up; after a
++      // longer stall the schedule moves later instead of sending the late
++      // samples at once, so the page never sees a burst of them.
++      let due = ChromeUtils.now();
++      for (let i = 0; i < samples.length; ++i) {
++        due = Math.max(due + 8, ChromeUtils.now() - 3);
++        await lazy.Sleep(Math.max(0, Math.round(due - ChromeUtils.now())));
++        const [x, y] = samples[i];
++        // The final event must be acknowledged before the next tick. Mark it
++        // as a test event so Gecko cannot compress it away or merge its
++        // callback into an already buffered real mousemove.
++        const last = i === samples.length - 1;
++        if (last || x !== inputSource.x || y !== inputSource.y) {
++          await inputSource.pointer.pointerMove(state, inputSource, this, x, y, {
++            ...options,
++            unacknowledgedMouseMove: !last,
++          });
++          inputSource.moveTo(x, y);
++        }
++      }
++      return;
++    }
++
+     let moveCoordinates = await this.origin.getTargetCoordinates(
+       inputSource,
+       [this.x, this.y],
+@@ -1714,7 +1743,25 @@ class PointerMoveAction extends PointerAction {
+    *     If the <code>actionItem</code> attribute is invalid.
+    */
+   static async fromJSON(id, actionItem, options) {
+-    const { duration, origin, x, y } = actionItem;
++    const { duration, origin, x, y, "agentfox:samples": samples } = actionItem;
++
++    if (
++      samples !== undefined &&
++      (!options.pipeInput ||
++        !actions.useAsyncMouseEvents ||
++        origin !== "viewport" ||
++        !Array.isArray(samples) ||
++        samples.length < 2 ||
++        samples.length > 256 ||
++        duration !== samples.length * 8 ||
++        !samples.every(point =>
++          Array.isArray(point) && point.length === 2 && point.every(Number.isFinite)
++        ) ||
++        samples.at(-1)[0] !== x ||
++        samples.at(-1)[1] !== y)
++    ) {
++      throw new lazy.error.InvalidArgumentError("Invalid AgentFox mouse samples");
++    }
+ 
+     if (duration !== undefined) {
+       lazy.assert.positiveInteger(
+@@ -1736,6 +1783,7 @@ class PointerMoveAction extends PointerAction {
+ 
+     const props = PointerAction.validateCommon(actionItem);
+     props.duration = duration;
++    props.samples = samples;
+     props.origin = originObject;
+     props.x = x;
+     props.y = y;
+@@ -1786,6 +1834,7 @@ class WheelScrollAction extends WheelAction {
+     this.y = y;
+     this.deltaX = deltaX;
+     this.deltaY = deltaY;
++    this.device = options.device;
+   }
+ 
+   /**
+@@ -1806,7 +1855,18 @@ class WheelScrollAction extends WheelAction {
+    *     If the <code>actionItem</code> attribute is invalid.
+    */
+   static async fromJSON(id, actionItem, options) {
+-    const { duration, origin, x, y, deltaX, deltaY } = actionItem;
++    const { duration, origin, x, y, deltaX, deltaY, "agentfox:device": device } = actionItem;
++
++    if (
++      device !== undefined &&
++      (!options.nativeWheel ||
++        !(device === "mouse" || device === "touchpad") ||
++        (duration ?? 0) > 2000 ||
++        Math.max(Math.abs(deltaX), Math.abs(deltaY)) >
++          (device === "mouse" ? 64 : 100000))
++    ) {
++      throw new lazy.error.InvalidArgumentError("Invalid AgentFox wheel device or delta");
++    }
+ 
+     if (duration !== undefined) {
+       lazy.assert.positiveInteger(
+@@ -1847,6 +1907,7 @@ class WheelScrollAction extends WheelAction {
+       y,
+       deltaX,
+       deltaY,
++      device,
+     });
+   }
+ 
+@@ -1884,13 +1945,20 @@ class WheelScrollAction extends WheelAction {
+     );
+ 
+     // Only convert coordinates if those are for a content process
+-    if (context.isContent && actions.useAsyncWheelEvents) {
++    if (context.isContent && (actions.useAsyncWheelEvents || this.device)) {
+       scrollCoordinates = await toBrowserWindowCoordinates(
+         scrollCoordinates,
+         context
+       );
+     }
+ 
++    if (this.device) {
++      return options.dispatchNativeWheel(
++        context, scrollCoordinates, this.device, this.deltaX, this.deltaY,
++        this.duration ?? Math.min(tickDuration, 2000)
++      );
++    }
++
+     const startX = 0;
+     const startY = 0;
+     // This is an action-local state that holds the amount of scroll completed
+@@ -2607,6 +2675,10 @@ class MousePointer extends Pointer {
+ 
+     const mouseEvent = new MouseEventData("mousemove");
+     mouseEvent.update(state, inputSource);
++    if (options.unacknowledgedMouseMove) {
++      mouseEvent.isSynthesized = false;
++      mouseEvent.unacknowledged = true;
++    }
+     // Widget mouse moves carry no click count, even with a button held.
+     mouseEvent.clickCount = 0;
+ 
+diff --git a/remote/shared/webdriver/Event.sys.mjs b/remote/shared/webdriver/Event.sys.mjs
+index 1613c52..9e4e05c 100644
+--- a/remote/shared/webdriver/Event.sys.mjs
++++ b/remote/shared/webdriver/Event.sys.mjs
+@@ -74,7 +74,7 @@ event.MouseButton = {
+  *     indicating whether the event had preventDefault() called on it.
+  */
+ event.synthesizeMouseAtPoint = function (left, top, event, win) {
+-  if (!event.asyncEnabled) {
++  if (!event.asyncEnabled || event.unacknowledged) {
+     return Promise.resolve(
+       _getEventUtils(win).synthesizeMouseAtPoint(left, top, event, win)
+     );
+@@ -96,6 +96,15 @@ event.synthesizeMouseAtPoint = function (left, top, event, win) {
+   return promise.then(() => preventDefaultFlag);
+ };
+ 
++// Parent mouse dispatch cannot inspect or finish the existing synthesized
++// HTML5 drag session in a remote document.
++event.handleMouseDrag = function (x, y, data, win) {
++  const utils = _getEventUtils(win);
++  return data.type === "mouseup"
++    ? utils._maybeEndDragSession(x, y, data, win)
++    : utils._maybeSynthesizeDragOver(x, y, data, win);
++};
++
+ /**
+  * Synthesize a touch event at a point.
+  *
+diff --git a/remote/webdriver-bidi/modules/root/input.sys.mjs b/remote/webdriver-bidi/modules/root/input.sys.mjs
+index 9c1a992..56524b7 100644
+--- a/remote/webdriver-bidi/modules/root/input.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/input.sys.mjs
+@@ -7,6 +7,12 @@ import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/R
+ const lazy = {};
+ 
+ ChromeUtils.defineESModuleGetters(lazy, {
++  AppConstants: "resource://gre/modules/AppConstants.sys.mjs",
++  RemoteAgent: "chrome://remote/content/components/RemoteAgent.sys.mjs",
++  Sleep: "chrome://remote/content/marionette/sync.sys.mjs",
++  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
++  setTimeout: "resource://gre/modules/Timer.sys.mjs",
++  SelectParentHelper: "resource://gre/actors/SelectParent.sys.mjs",
+   actions: "chrome://remote/content/shared/webdriver/Actions.sys.mjs",
+   assert: "chrome://remote/content/shared/webdriver/Assert.sys.mjs",
+   error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
+@@ -35,6 +41,8 @@ class InputModule extends RootBiDiModule {
+       // Custom callbacks.
+       assertInViewPort: this.#assertInViewPort.bind(this),
+       dispatchEvent: this.#dispatchEvent.bind(this),
++      dispatchNativeWheel: this.#dispatchNativeWheel.bind(this),
++      prepareMouseSamples: this.#prepareMouseSamples.bind(this),
+       getClientRects: this.#getClientRects.bind(this),
+       getInViewCentrePoint: this.#getInViewCentrePoint.bind(this),
+       toBrowserWindowCoordinates: this.#toBrowserWindowCoordinates.bind(this),
+@@ -78,6 +86,21 @@ class InputModule extends RootBiDiModule {
+    *     Promise that resolves once the event is dispatched.
+    */
+   async #dispatchEvent(eventName, context, details) {
++    // A select dropdown is a parent-process popup: real keys reach its
++    // menulist before content, and content ignores keys while it is open.
++    if (
++      lazy.RemoteAgent.pipeActive &&
++      (eventName === "synthesizeKeyDown" || eventName === "synthesizeKeyUp") &&
++      (await this.#selectDropdownOpen(context))
++    ) {
++      const send =
++        eventName === "synthesizeKeyDown"
++          ? lazy.event.sendKeyDown
++          : lazy.event.sendKeyUp;
++      send(details.eventData, context.topChromeWindow);
++      return;
++    }
++
+     details.eventData.asyncEnabled =
+       (eventName === "synthesizeWheelAtPoint" &&
+         lazy.actions.useAsyncWheelEvents) ||
+@@ -95,7 +118,22 @@ class InputModule extends RootBiDiModule {
+       }
+ 
+       switch (eventName) {
+-        case "synthesizeMouseAtPoint":
++        case "synthesizeMouseAtPoint": {
++          const { eventData, x, y } = details;
++          if (lazy.RemoteAgent.pipeActive && context.isContent) {
++            if (
++              (eventData.type === "mouseup" ||
++                (eventData.type === "mousemove" && eventData.buttons)) &&
++              (await this._forwardToWindowGlobal("_handleMouseDrag", context.id, {
++                position: [x * context.topChromeWindow.devicePixelRatio,
++                           y * context.topChromeWindow.devicePixelRatio],
++                eventData,
++              }))
++            ) {
++              break;
++            }
++            eventData.allowToHandleDragDrop = false;
++          }
+           await lazy.event.synthesizeMouseAtPoint(
+             details.x,
+             details.y,
+@@ -103,6 +141,7 @@ class InputModule extends RootBiDiModule {
+             context.topChromeWindow
+           );
+           break;
++        }
+         case "synthesizeWheelAtPoint":
+           await lazy.event.synthesizeWheelAtPoint(
+             details.x,
+@@ -124,6 +163,127 @@ class InputModule extends RootBiDiModule {
+     }
+   }
+ 
++  async #selectDropdownOpen(context) {
++    if (!context?.isContent || context.isDiscarded) {
++      return false;
++    }
++    const helper = lazy.SelectParentHelper;
++    const popup = helper._currentMenulist?.menupopup;
++    if (!popup || helper._currentBrowser !== context.top.embedderElement) {
++      return false;
++    }
++    if (popup.state === "showing") {
++      await new Promise(resolve => {
++        const timer = lazy.setTimeout(resolve, 1000);
++        popup.addEventListener(
++          "popupshown",
++          () => {
++            lazy.clearTimeout(timer);
++            resolve();
++          },
++          { once: true }
++        );
++      });
++    }
++    return popup.state === "open";
++  }
++
++  async #prepareMouseSamples(samples, context) {
++    if (!context.isContent) {
++      for (const sample of samples) {
++        await this.#assertInViewPort(sample, context);
++      }
++      return samples;
++    }
++    const converted = await this._forwardToWindowGlobal(
++      "_prepareMouseSamples", context.id, { samples }
++    );
++    const dpr = context.topChromeWindow.devicePixelRatio;
++    return converted.map(({ x, y }) => [x / dpr, y / dpr]);
++  }
++
++  async #dispatchNativeWheel(context, [x, y], device, dx, dy, duration) {
++    if (!dx && !dy) {
++      return;
++    }
++    const win = context.topChromeWindow;
++    const utils = win.windowUtils;
++    const dpr = win.devicePixelRatio;
++    const screenX = Math.round((win.mozInnerScreenX + x) * dpr);
++    const screenY = Math.round((win.mozInnerScreenY + y) * dpr);
++    // A dropped native event (navigation, content crash) must not wedge the
++    // action queue or leave a pan gesture open indefinitely.
++    const NATIVE_INPUT_TIMEOUT_MS = 2000;
++    const delivered = (dispatch, label) =>
++      new Promise((resolve, reject) => {
++        const timer = lazy.setTimeout(
++          () => reject(new lazy.error.UnknownError(`${label} was not delivered`)),
++          NATIVE_INPUT_TIMEOUT_MS
++        );
++        dispatch(() => {
++          lazy.clearTimeout(timer);
++          resolve();
++        });
++      });
++    if (device === "mouse") {
++      const count = Math.max(Math.abs(dx), Math.abs(dy));
++      let sentX = 0;
++      let sentY = 0;
++      for (let i = 1; i <= count; ++i) {
++        const nextX = Math.trunc(dx * i / count);
++        const nextY = Math.trunc(dy * i / count);
++        await delivered(
++          done =>
++            utils.sendNativeMouseScrollEvent(
++              screenX, screenY, 0, sentX - nextX, sentY - nextY, 0,
++              0, 0, null, done
++            ),
++          "native wheel"
++        );
++        sentX = nextX;
++        sentY = nextY;
++        if (i < count) {
++          await lazy.Sleep(Math.max(32, Math.round(duration / count)));
++        }
++      }
++      return;
++    }
++
++    // GTK consumes native smooth-scroll units with the stock pref multiplier
++    // and widget scale. Headless instead consumes device-pixel displacements.
++    const headless = Services.env.get("MOZ_HEADLESS") === "1";
++    const multiplier = Services.prefs.getFloatPref(
++      "apz.gtk.pangesture.pixel_delta_mode_multiplier", 40
++    );
++    const cssScale = context.isContent
++      ? await this._forwardToWindowGlobal("_devicePixelRatio", context.id)
++      : dpr;
++    const scale = headless ? cssScale : -cssScale / (dpr * multiplier);
++    const send = (phase, dx, dy) =>
++      delivered(
++        done =>
++          utils.sendNativeTouchpadPan(
++            phase, screenX, screenY, dx * scale, dy * scale, 0, done
++          ),
++        "native touchpad pan"
++      );
++
++    // Send displacement with both the start and subsequent updates so APZ
++    // sees one gesture, not independent pixel wheel events.
++    const span = Math.max(32, duration);
++    const steps = Math.ceil(span / 16);
++    try {
++      await send(0, dx / steps, dy / steps);
++      for (let i = 1; i < steps; ++i) {
++        await lazy.Sleep(Math.round(span / steps));
++        await send(1, dx / steps, dy / steps);
++      }
++    } finally {
++      await lazy.Sleep(Math.round(span / steps));
++      await send(2, 0, 0);
++    }
++  }
++
+   /**
+    * Finalize an action command.
+    *
+@@ -294,7 +454,13 @@ class InputModule extends RootBiDiModule {
+ 
+     // Bug 1821460: Fetch top-level browsing context.
+     const inputState = this.#getInputState(context);
+-    const actionsOptions = { ...this.#actionsOptions, context };
++    const pipeInput = lazy.RemoteAgent.pipeActive;
++    const actionsOptions = {
++      ...this.#actionsOptions,
++      context,
++      pipeInput,
++      nativeWheel: pipeInput && lazy.AppConstants.platform === "linux",
++    };
+ 
+     const actionChain = await lazy.actions.Chain.fromJSON(
+       inputState,
+diff --git a/remote/webdriver-bidi/modules/windowglobal/input.sys.mjs b/remote/webdriver-bidi/modules/windowglobal/input.sys.mjs
+index 09b97e8..a6e5248 100644
+--- a/remote/webdriver-bidi/modules/windowglobal/input.sys.mjs
++++ b/remote/webdriver-bidi/modules/windowglobal/input.sys.mjs
+@@ -211,6 +211,47 @@ class InputModule extends WindowGlobalBiDiModule {
+     return lazy.assertTargetInViewPort(target, this.messageHandler.window);
+   }
+ 
++  _prepareMouseSamples({ samples }) {
++    return samples.map(position => {
++      this._assertInViewPort({ target: position });
++      return this._toBrowserWindowCoordinates({ position });
++    });
++  }
++
++  _devicePixelRatio() {
++    return this.messageHandler.window.devicePixelRatio;
++  }
++
++  _handleMouseDrag({ position, eventData }) {
++    const win = this.messageHandler.window;
++    if (!win.windowUtils.dragSession) {
++      return false;
++    }
++    // Invert the child viewport-to-widget affine transform. This retains
++    // the target iframe's own position and scale instead of treating chrome
++    // widget coordinates as a point inside the page.
++    const at = (x, y) => this._toBrowserWindowCoordinates({ position: [x, y] });
++    const origin = at(0, 0);
++    const horizontal = at(128, 0);
++    const vertical = at(0, 128);
++    const xx = horizontal.x - origin.x;
++    const yx = horizontal.y - origin.y;
++    const xy = vertical.x - origin.x;
++    const yy = vertical.y - origin.y;
++    const det = xx * yy - xy * yx;
++    if (!det) {
++      return false;
++    }
++    const x = position[0] - origin.x;
++    const y = position[1] - origin.y;
++    return lazy.event.handleMouseDrag(
++      (128 * (yy * x - xy * y)) / det,
++      (128 * (xx * y - yx * x)) / det,
++      eventData,
++      win
++    );
++  }
++
+   async _dispatchEvent(options) {
+     const { eventName, details } = options;
+ 
+diff --git a/widget/gtk/nsWindow.cpp b/widget/gtk/nsWindow.cpp
+index fde5b48..861f763 100644
+--- a/widget/gtk/nsWindow.cpp
++++ b/widget/gtk/nsWindow.cpp
+@@ -3321,7 +3321,10 @@ gboolean nsWindow::OnKeyReleaseEvent(GdkEventKey* aEvent) {
+   return TRUE;
+ }
+ 
+-void nsWindow::OnScrollEvent(GdkEventScroll* aEvent) {
++void nsWindow::OnScrollEvent(GdkEventScroll* aEvent, bool aSynthetic,
++                             Maybe<TouchpadGesturePhase> aPhase,
++                             nsISynthesizedEventCallback* aCallback) {
++  AutoSynthesizedEventCallbackNotifier notifier(aCallback);
+   LOG("OnScrollEvent time %d", aEvent->time);
+ 
+   mLastMouseCoordinates.Set(aEvent);
+@@ -3354,10 +3357,12 @@ void nsWindow::OnScrollEvent(GdkEventScroll* aEvent) {
+ 
+       // Special handling for touchpads to support flings
+       // (also known as kinetic/inertial/momentum scrolling)
+-      GdkDevice* device = gdk_event_get_source_device((GdkEvent*)aEvent);
+-      GdkInputSource source = gdk_device_get_source(device);
++      GdkDevice* device =
++          aSynthetic ? nullptr : gdk_event_get_source_device((GdkEvent*)aEvent);
++      GdkInputSource source = device ? gdk_device_get_source(device)
++                                     : GDK_SOURCE_MOUSE;
+       if (source == GDK_SOURCE_TOUCHSCREEN || source == GDK_SOURCE_TOUCHPAD ||
+-          mCurrentSynthesizedTouchpadPan.mTouchpadGesturePhase.isSome()) {
++          aPhase.isSome()) {
+         if (StaticPrefs::apz_gtk_pangesture_enabled() &&
+             gtk_check_version(3, 20, 0) == nullptr) {
+           static auto sGdkEventIsScrollStopEvent =
+@@ -3367,41 +3372,25 @@ void nsWindow::OnScrollEvent(GdkEventScroll* aEvent) {
+           LOG("[%d] pan smooth event dx=%.2f dy=%.2f inprogress=%d\n",
+               aEvent->time, aEvent->delta_x, aEvent->delta_y, mPanInProgress);
+           auto eventType = PanGestureInput::PANGESTURE_PAN;
+-          if (sGdkEventIsScrollStopEvent((GdkEvent*)aEvent)) {
+-            eventType = PanGestureInput::PANGESTURE_END;
+-            mPanInProgress = false;
+-          } else if (!mPanInProgress) {
+-            eventType = PanGestureInput::PANGESTURE_START;
+-            mPanInProgress = true;
+-          } else if (mCurrentSynthesizedTouchpadPan.mTouchpadGesturePhase
+-                         .isSome()) {
+-            switch (*mCurrentSynthesizedTouchpadPan.mTouchpadGesturePhase) {
++          if (aPhase.isSome()) {
++            switch (*aPhase) {
+               case PHASE_BEGIN:
+-                // we should never hit this because we'll hit the above case
+-                // before this.
+-                MOZ_ASSERT_UNREACHABLE();
+                 eventType = PanGestureInput::PANGESTURE_START;
+-                mPanInProgress = true;
+                 break;
+               case PHASE_UPDATE:
+-                // nothing to do here, eventtype should already be set
+-                MOZ_ASSERT(mPanInProgress);
+-                MOZ_ASSERT(eventType == PanGestureInput::PANGESTURE_PAN);
+-                eventType = PanGestureInput::PANGESTURE_PAN;
+                 break;
+               case PHASE_END:
+-                MOZ_ASSERT(mPanInProgress);
+                 eventType = PanGestureInput::PANGESTURE_END;
+-                mPanInProgress = false;
+-                break;
+-              default:
+-                MOZ_ASSERT_UNREACHABLE();
+                 break;
+             }
++          } else if (sGdkEventIsScrollStopEvent((GdkEvent*)aEvent)) {
++            eventType = PanGestureInput::PANGESTURE_END;
++            mPanInProgress = false;
++          } else if (!mPanInProgress) {
++            eventType = PanGestureInput::PANGESTURE_START;
++            mPanInProgress = true;
+           }
+ 
+-          mCurrentSynthesizedTouchpadPan.mTouchpadGesturePhase.reset();
+-
+           const bool isPageMode =
+               StaticPrefs::apz_gtk_pangesture_delta_mode() == 1;
+           const double multiplier =
+@@ -3424,15 +3413,7 @@ void nsWindow::OnScrollEvent(GdkEventScroll* aEvent) {
+           panEvent.mSimulateMomentum =
+               StaticPrefs::apz_gtk_kinetic_scroll_enabled();
+ 
+-          DispatchPanGesture(panEvent);
+-
+-          if (mCurrentSynthesizedTouchpadPan.mSavedCallbackId.isSome()) {
+-            mozilla::widget::AutoSynthesizedEventCallbackNotifier::
+-                NotifySavedCallback(
+-                    mCurrentSynthesizedTouchpadPan.mSavedCallbackId.ref());
+-            mCurrentSynthesizedTouchpadPan.mSavedCallbackId.reset();
+-          }
+-
++          DispatchPanGesture(panEvent, &notifier);
+           return;
+         }
+ 
+@@ -3474,7 +3455,12 @@ void nsWindow::OnScrollEvent(GdkEventScroll* aEvent) {
+ 
+   wheelEvent.AssignEventTime(GetWidgetEventTime(aEvent->time));
+ 
++  wheelEvent.mCallbackId = notifier.SaveCallback();
+   DispatchInputEvent(&wheelEvent);
++  if (wheelEvent.mCallbackId.isSome()) {
++    AutoSynthesizedEventCallbackNotifier::NotifySavedCallback(
++        wheelEvent.mCallbackId.ref());
++  }
+ }
+ 
+ void nsWindow::OnSmoothScrollEvent(uint32_t aTime, float aDeltaX,
+@@ -3506,7 +3492,9 @@ void nsWindow::OnSmoothScrollEvent(uint32_t aTime, float aDeltaX,
+   DispatchInputEvent(&wheelEvent);
+ }
+ 
+-void nsWindow::DispatchPanGesture(PanGestureInput& aPanInput) {
++void nsWindow::DispatchPanGesture(
++    PanGestureInput& aPanInput,
++    AutoSynthesizedEventCallbackNotifier* aNotifier) {
+   MOZ_ASSERT(NS_IsMainThread());
+ 
+   if (mSwipeTracker) {
+@@ -3538,7 +3526,14 @@ void nsWindow::DispatchPanGesture(PanGestureInput& aPanInput) {
+     event = MayStartSwipeForAPZ(aPanInput, result);
+   }
+ 
++  if (aNotifier) {
++    event.mCallbackId = aNotifier->SaveCallback();
++  }
+   ProcessUntransformedAPZEvent(&event, result);
++  if (event.mCallbackId.isSome()) {
++    AutoSynthesizedEventCallbackNotifier::NotifySavedCallback(
++        event.mCallbackId.ref());
++  }
+ }
+ 
+ void nsWindow::OnVisibilityNotifyEvent(GdkVisibilityState aState) {
+@@ -7131,19 +7126,21 @@ nsresult nsWindow::SynthesizeNativeMouseEvent(
+   return NS_ERROR_UNEXPECTED;
+ }
+ 
+-void nsWindow::CreateAndPutGdkScrollEvent(mozilla::LayoutDeviceIntPoint aPoint,
+-                                          double aDeltaX, double aDeltaY) {
++void nsWindow::DispatchSynthesizedGdkScrollEvent(
++    LayoutDeviceIntPoint aPoint, double aDeltaX, double aDeltaY,
++    uint32_t aModifierFlags, Maybe<TouchpadGesturePhase> aPhase,
++    nsISynthesizedEventCallback* aCallback) {
++  if (!mGdkWindow) {
++    AutoSynthesizedEventCallbackNotifier notifier(aCallback);
++    return;
++  }
+   GdkEvent event;
+   memset(&event, 0, sizeof(GdkEvent));
+   event.type = GDK_SCROLL;
+   event.scroll.window = mGdkWindow;
+   event.scroll.time = GDK_CURRENT_TIME;
+-  // Get device for event source
+-  GdkDisplay* display = gdk_window_get_display(mGdkWindow);
+-  GdkDeviceManager* device_manager = gdk_display_get_device_manager(display);
+-  // See note in nsWindow::SynthesizeNativeTouchpadPan about the device we use
+-  // here.
+-  event.scroll.device = gdk_device_manager_get_client_pointer(device_manager);
++  event.scroll.state = KeymapWrapper::ConvertWidgetModifierToGdkState(
++      static_cast<Modifiers>(aModifierFlags));
+   event.scroll.x_root = DevicePixelsToGdkCoordRoundDown(aPoint.x);
+   event.scroll.y_root = DevicePixelsToGdkCoordRoundDown(aPoint.y);
+ 
+@@ -7157,20 +7154,19 @@ void nsWindow::CreateAndPutGdkScrollEvent(mozilla::LayoutDeviceIntPoint aPoint,
+   event.scroll.delta_x = -aDeltaX;
+   event.scroll.delta_y = -aDeltaY;
+ 
+-  gdk_event_put(&event);
++  // The native-input runnable already queued this on the GTK main thread.
++  // Use the same GTK handler without relying on a GDK seat/client pointer
++  // (headless Wayland compositors need not advertise one). The handler can
++  // now carry the callback on the actual wheel event through IPC.
++  OnScrollEvent(&event.scroll, true, aPhase, aCallback);
+ }
+ 
+ nsresult nsWindow::SynthesizeNativeMouseScrollEvent(
+     mozilla::LayoutDeviceIntPoint aPoint, uint32_t aNativeMessage,
+     double aDeltaX, double aDeltaY, double aDeltaZ, uint32_t aModifierFlags,
+     uint32_t aAdditionalFlags, nsISynthesizedEventCallback* aCallback) {
+-  AutoSynthesizedEventCallbackNotifier notifier(aCallback);
+-
+-  if (!mGdkWindow) {
+-    return NS_OK;
+-  }
+-
+-  CreateAndPutGdkScrollEvent(aPoint, aDeltaX, aDeltaY);
++  DispatchSynthesizedGdkScrollEvent(aPoint, aDeltaX, aDeltaY, aModifierFlags,
++                                    Nothing(), aCallback);
+ 
+   return NS_OK;
+ }
+@@ -7326,30 +7322,8 @@ nsresult nsWindow::SynthesizeNativeTouchpadPan(
+     TouchpadGesturePhase aEventPhase, LayoutDeviceIntPoint aPoint,
+     double aDeltaX, double aDeltaY, int32_t aModifierFlags,
+     nsISynthesizedEventCallback* aCallback) {
+-  AutoSynthesizedEventCallbackNotifier notifier(aCallback);
+-
+-  if (!mGdkWindow) {
+-    return NS_OK;
+-  }
+-
+-  // This should/could maybe send GdkEventTouchpadSwipe events, however we don't
+-  // currently consume those (either real user input or testing events). So we
+-  // send gdk scroll events to be more like what we do for real user input. If
+-  // we start consuming GdkEventTouchpadSwipe and get those hooked up to swipe
+-  // to nav, then maybe we should test those too.
+-
+-  mCurrentSynthesizedTouchpadPan.mTouchpadGesturePhase = Some(aEventPhase);
+-  MOZ_ASSERT(mCurrentSynthesizedTouchpadPan.mSavedCallbackId.isNothing());
+-  mCurrentSynthesizedTouchpadPan.mSavedCallbackId = notifier.SaveCallback();
+-  // Note that CreateAndPutGdkScrollEvent sets the device source for the created
+-  // event as the "client pointer" (a kind of default device) which will
+-  // probably be of type mouse. We would ideally want to set the device of the
+-  // created event to be a touchpad, but the system might not have a touchpad.
+-  // To get around this we use
+-  // mCurrentSynthesizedTouchpadPan.mTouchpadGesturePhase being something to
+-  // indicate that we should treat the source of the event as touchpad in
+-  // OnScrollEvent.
+-  CreateAndPutGdkScrollEvent(aPoint, aDeltaX, aDeltaY);
++  DispatchSynthesizedGdkScrollEvent(aPoint, aDeltaX, aDeltaY, aModifierFlags,
++                                    Some(aEventPhase), aCallback);
+ 
+   return NS_OK;
+ }
+diff --git a/widget/gtk/nsWindow.h b/widget/gtk/nsWindow.h
+index 0bc9b0b..6c61710 100644
+--- a/widget/gtk/nsWindow.h
++++ b/widget/gtk/nsWindow.h
+@@ -312,7 +312,10 @@ class nsWindow : public nsIWidget {
+   gboolean OnKeyPressEvent(GdkEventKey* aEvent);
+   gboolean OnKeyReleaseEvent(GdkEventKey* aEvent);
+ 
+-  void OnScrollEvent(GdkEventScroll* aEvent);
++  void OnScrollEvent(
++      GdkEventScroll* aEvent, bool aSynthetic = false,
++      mozilla::Maybe<TouchpadGesturePhase> aPhase = mozilla::Nothing(),
++      nsISynthesizedEventCallback* aCallback = nullptr);
+   void OnSmoothScrollEvent(uint32_t aTime, float aDeltaX, float aDeltaY);
+ 
+   void OnVisibilityNotifyEvent(GdkVisibilityState aState);
+@@ -557,7 +560,9 @@ class nsWindow : public nsIWidget {
+   // event handling code
+   void DispatchActivateEvent(void);
+   void DispatchDeactivateEvent(void);
+-  void DispatchPanGesture(mozilla::PanGestureInput& aPanInput);
++  void DispatchPanGesture(
++      mozilla::PanGestureInput& aPanInput,
++      mozilla::widget::AutoSynthesizedEventCallbackNotifier* aNotifier = nullptr);
+ 
+   void RegisterTouchWindow() override;
+ 
+@@ -612,8 +617,10 @@ class nsWindow : public nsIWidget {
+   bool DrawsToCSDTitlebar() const;
+   bool ToplevelUsesCSD() const;
+ 
+-  void CreateAndPutGdkScrollEvent(mozilla::LayoutDeviceIntPoint aPoint,
+-                                  double aDeltaX, double aDeltaY);
++  void DispatchSynthesizedGdkScrollEvent(
++      mozilla::LayoutDeviceIntPoint aPoint, double aDeltaX, double aDeltaY,
++      uint32_t aModifierFlags, mozilla::Maybe<TouchpadGesturePhase> aPhase,
++      nsISynthesizedEventCallback* aCallback);
+ 
+   nsCString mGtkWindowAppClass;
+   nsCString mGtkWindowAppName;
+@@ -681,15 +688,6 @@ class nsWindow : public nsIWidget {
+   // Used for synthesizing touchpad pinch gestures
+   TouchpadPinchGestureState mCurrentSynthesizedTouchpadPinch;
+ 
+-  // Used for synthesizing touchpad pan gestures
+-  struct TouchpadPanGestureState {
+-    mozilla::Maybe<TouchpadGesturePhase> mTouchpadGesturePhase;
+-    mozilla::Maybe<uint64_t> mSavedCallbackId;
+-  };
+-
+-  // Used for synthesizing touchpad pan gestures
+-  TouchpadPanGestureState mCurrentSynthesizedTouchpadPan;
+-
+   // for touch event handling
+   nsRefPtrHashtable<nsPtrHashKey<GdkEventSequence>, mozilla::dom::Touch>
+       mTouches;
+diff --git a/widget/headless/HeadlessWidget.cpp b/widget/headless/HeadlessWidget.cpp
+index 867b4a9..de9b7f6 100644
+--- a/widget/headless/HeadlessWidget.cpp
++++ b/widget/headless/HeadlessWidget.cpp
+@@ -449,7 +449,14 @@ nsresult HeadlessWidget::SynthesizeNativeMouseScrollEvent(
+   event.mDeltaZ = -aDeltaZ * MOZ_HEADLESS_SCROLL_MULTIPLIER;
+   event.mRefPoint = aPoint - WidgetToScreenOffset();
+   event.AssignEventTime(WidgetEventTime());
++  event.mWheelTicksX = -aDeltaX;
++  event.mWheelTicksY = -aDeltaY;
++  event.mCallbackId = notifier.SaveCallback();
+   DispatchInputEvent(&event);
++  if (event.mCallbackId.isSome()) {
++    AutoSynthesizedEventCallbackNotifier::NotifySavedCallback(
++        event.mCallbackId.ref());
++  }
+   return NS_OK;
+ }
+ 
+@@ -567,7 +574,8 @@ nsresult HeadlessWidget::SynthesizeNativeTouchpadPan(
+   input.mSimulateMomentum =
+       Preferences::GetBool("apz.test.headless.simulate_momentum");
+ 
+-  DispatchPanGestureInput(input);
++  notifier.SkipNotification();
++  DispatchPanGestureInput(input, aCallback);
+ 
+   return NS_OK;
+ }
+diff --git a/widget/nsIWidget.cpp b/widget/nsIWidget.cpp
+index ef77cac..074aaa9 100644
+--- a/widget/nsIWidget.cpp
++++ b/widget/nsIWidget.cpp
+@@ -1280,7 +1280,9 @@ void nsIWidget::DispatchTouchInput(MultiTouchInput& aInput) {
+   }
+ }
+ 
+-void nsIWidget::DispatchPanGestureInput(PanGestureInput& aInput) {
++void nsIWidget::DispatchPanGestureInput(
++    PanGestureInput& aInput, nsISynthesizedEventCallback* aCallback) {
++  mozilla::widget::AutoSynthesizedEventCallbackNotifier notifier(aCallback);
+   MOZ_ASSERT(NS_IsMainThread());
+   if (mAPZC) {
+     MOZ_ASSERT(APZThreadUtils::IsControllerThread());
+@@ -1291,10 +1293,20 @@ void nsIWidget::DispatchPanGestureInput(PanGestureInput& aInput) {
+     }
+ 
+     WidgetWheelEvent event = aInput.ToWidgetEvent(this);
++    event.mCallbackId = notifier.SaveCallback();
+     ProcessUntransformedAPZEvent(&event, result);
++    if (event.mCallbackId.isSome()) {
++      mozilla::widget::AutoSynthesizedEventCallbackNotifier::NotifySavedCallback(
++          event.mCallbackId.ref());
++    }
+   } else {
+     WidgetWheelEvent event = aInput.ToWidgetEvent(this);
++    event.mCallbackId = notifier.SaveCallback();
+     DispatchEvent(&event);
++    if (event.mCallbackId.isSome()) {
++      mozilla::widget::AutoSynthesizedEventCallbackNotifier::NotifySavedCallback(
++          event.mCallbackId.ref());
++    }
+   }
+ }
+ 
+diff --git a/widget/nsIWidget.h b/widget/nsIWidget.h
+index 83ac493..c56c635 100644
+--- a/widget/nsIWidget.h
++++ b/widget/nsIWidget.h
+@@ -1369,7 +1369,9 @@ class nsIWidget : public nsSupportsWeakReference {
+    * be called from the main thread, and if APZ is enabled, that must also be
+    * the APZ controller thread.
+    */
+-  void DispatchPanGestureInput(mozilla::PanGestureInput& aInput);
++  void DispatchPanGestureInput(
++      mozilla::PanGestureInput& aInput,
++      nsISynthesizedEventCallback* aCallback = nullptr);
+   void DispatchPinchGestureInput(mozilla::PinchGestureInput& aInput);
+ 
+   static bool ConvertStatus(nsEventStatus aStatus) {

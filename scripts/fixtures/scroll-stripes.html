@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scroll stripes</title>
+<!-- Black and white stripes with random heights. scripts/scroll-sequence.py matches
+     consecutive recorded frames by these stripes, so the order must stay fixed.
+     The query picks the page:
+       ?long    a tall page (also the default)
+       ?sticky  a grey header that sticks to the top while the stripes move
+       ?bottom  only a little room to scroll, so the wheel runs into the end
+       ?lock    a modal with the page's scrolling turned off
+       ?cancel  a wheel listener that cancels every wheel and scrolls 40 px itself
+     The title names the page so a recipe can tell when the next one is showing. -->
+<style>
+  html, body { margin: 0; background: #fff; }
+  html.lock { overflow: hidden; }
+  canvas { display: block; width: 100%; }
+  header { position: sticky; top: 0; z-index: 1; height: 48px; background: #808080; }
+  .modal { position: fixed; left: 30%; right: 10%; top: 30%; height: 30%;
+           border-radius: 8px; background: #808080; }
+</style>
+<body>
+<script>
+  const mode = ['long', 'sticky', 'bottom', 'lock', 'cancel'].find(name => location.search === '?' + name) || 'long';
+  document.title = 'Scroll stripes ' + mode;
+  if (mode === 'sticky') document.body.append(document.createElement('header'));
+  const canvas = document.createElement('canvas');
+  document.body.append(canvas);
+  if (mode === 'lock') {
+    document.documentElement.classList.add('lock');
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    document.body.append(modal);
+  }
+  if (mode === 'cancel') {
+    addEventListener('wheel', event => {
+      event.preventDefault();
+      scrollBy({top: Math.sign(event.deltaY) * 40, behavior: 'instant'});
+    }, {passive: false});
+  }
+  // Drawn one canvas pixel per CSS pixel so stripes keep their heights.
+  const draw = () => {
+    const height = mode === 'bottom' ? innerHeight + 240 : 6000;
+    if (canvas.height === height) return;
+    canvas.width = 16;
+    canvas.height = height;
+    canvas.style.height = height + 'px';
+    const context = canvas.getContext('2d');
+    let seed = 7;
+    const next = () => {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, 16, height);
+    context.fillStyle = '#111';
+    for (let y = 0, dark = false; y < height; dark = !dark) {
+      const stripe = 8 + Math.floor(next() * 33);
+      if (dark) context.fillRect(0, y, 16, stripe);
+      y += stripe;
+    }
+  };
+  draw();
+  addEventListener('resize', draw);
+</script>
+</body>
+</html>

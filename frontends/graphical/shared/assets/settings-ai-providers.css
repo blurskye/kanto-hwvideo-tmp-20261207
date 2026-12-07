@@ -1,0 +1,47 @@
+/* Wide Providers page, from the crisp mock (desktop/settings.css, ProvidersPanel, ProviderUsage).
+   Brand marks are 16px glyphs in the text colour; the Add provider dialog has 28px rows throughout. */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  .sk-providers .sk-toolbar > .grow { flex: 1; }
+  .settings-provider-mark { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--text); }
+  .settings-provider-mark svg { width: 16px; height: 16px; }
+
+  /* A secret value: one line, hidden, with an eye button inside the field. */
+  .sk-secret { position: relative; display: flex; align-items: center; width: 100%; }
+  .sk-secret > .sk-input { padding-right: 32px; }
+  .sk-secret-eye { position: absolute; right: 2px; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+  .sk-secret-eye:hover:enabled { background: var(--hover); color: var(--text); }
+
+  /* Add provider: pick the provider, then how to connect, then the key or sign-in. */
+  .connect-pick { display: grid; gap: 8px; }
+  .connect-list { display: grid; align-content: start; max-height: calc(var(--row) * 12); margin: 0 -8px; padding: 0 4px; overflow-y: auto; }
+  .connect-choice { display: flex; align-items: center; gap: 10px; height: var(--row); min-width: 0; min-height: 0; padding: 0 8px 0 6px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font-size: var(--text-base); text-align: left; cursor: pointer; }
+  .connect-choice > span:not(.settings-provider-mark) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .connect-choice > .lucide-icon { flex: none; color: var(--muted); opacity: 0; }
+  .connect-choice:hover:enabled, .connect-choice:focus-visible { background: var(--hover); }
+  .connect-choice:hover:enabled > .lucide-icon { opacity: 1; }
+  .connect-picked { display: flex; align-items: center; gap: 10px; height: var(--row); margin: -4px 0 0; padding-left: 2px; }
+  .connect-picked strong { flex: 1; font-size: var(--text-base); font-weight: 600; }
+  .connect-picked .sk-btn { min-height: 24px; height: 24px; padding: 0 8px; }
+  .connect-methods { display: grid; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--input); }
+  .connect-method { display: flex; align-items: center; gap: 8px; height: var(--row); min-width: 0; min-height: 0; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--secondary); font-size: var(--text-small); text-align: left; cursor: pointer; }
+  .connect-method strong { flex: none; color: var(--text); font-weight: 500; }
+  .connect-method small { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-small); text-overflow: ellipsis; white-space: nowrap; }
+  .connect-method:hover:enabled { background: var(--hover); }
+  .connect-method[aria-checked=true] { background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong); }
+  .connect-dot { flex: none; width: 12px; height: 12px; border: 1px solid var(--line-strong); border-radius: 50%; }
+  .connect-method[aria-checked=true] .connect-dot { border: 4px solid var(--text); }
+  .connect-tag { flex: none; color: var(--kanto-text-muted); font-size: var(--text-caption); }
+  .connect-warning { margin: -4px 0 0; color: var(--kanto-text-secondary); font-size: var(--text-small); line-height: 16px; }
+
+  /* The account's plan and billing, read only, under a divider. */
+  .sk-plan .sk-inline:first-child > span { color: var(--muted); font-size: var(--text-caption); }
+  .sk-plan .sk-inline > span:first-child { display: grid; }
+  .sk-plan small { color: var(--muted); font-size: var(--text-small); }
+  .sk-plan-end { display: flex; align-items: center; gap: 12px; }
+  .sk-plan progress { appearance: none; width: 120px; height: 4px; overflow: hidden; border: 0; border-radius: 2px; background: var(--line); }
+  .sk-plan progress::-webkit-progress-bar { background: var(--line); }
+  .sk-plan progress::-webkit-progress-value { border-radius: 2px; background: var(--text); }
+  .sk-plan progress::-moz-progress-bar { background: var(--text); }
+  .sk-plan b { min-width: 40px; font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
+  .sk-oauth { display: grid; gap: 8px; }
+}

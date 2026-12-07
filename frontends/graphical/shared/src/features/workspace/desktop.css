@@ -1,0 +1,116 @@
+/* Desktop panel chrome, after the design mock's workbench.css: pill tabs in a
+   52px header, the + menu and the empty panel's New tab list. Phone chrome is
+   independent. */
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-header { display:flex; align-items:center; gap:6px; min-height:52px; padding:0 6px 0 0; border-bottom:1px solid var(--line); background:var(--kanto-desktop-tab-strip); }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-strip { display:flex; align-items:center; gap:2px; flex:1; min-width:0; }
+/* Size to the tabs until space runs out, leaving the + beside the visible list. */
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tabs { display:flex; align-items:center; flex:0 1 auto; min-width:0; padding:0 0 0 10px; overflow-x:auto; scrollbar-width:none; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tabs::-webkit-scrollbar { display:none; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab { position:relative; display:flex; align-items:center; flex:0 1 var(--tab-basis,200px); min-width:38px; height:var(--row); border:0; border-radius:var(--radius); color:var(--secondary); }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab:hover { color:var(--text); }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab[data-selected=true] { min-width:min(112px,var(--tab-basis,200px)); background:var(--selected); box-shadow:inset 0 0 0 1px var(--line-strong); color:var(--text); font-weight:450; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab:not([data-selected=true]) + .kanto-workbench-tab:not([data-selected=true])::before { content:''; position:absolute; top:7px; bottom:7px; left:-.5px; width:1px; background:var(--line); }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > button[role=tab] { display:flex; align-items:center; gap:7px; flex:1; min-width:0; height:100%; min-height:0; padding:0 2px 0 10px; border:0; border-radius:inherit; background:transparent; color:inherit; font-size:13px; font-weight:450; line-height:var(--row); text-align:left; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > button[role=tab] > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > button[role=tab]:focus-visible { outline:none; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 35%,transparent); }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab :is(svg,img) { flex:none; width:14px; height:14px; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab img { object-fit:contain; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > .kanto-workbench-tab-close { display:grid; place-items:center; flex:none; width:20px; height:20px; min-height:20px; margin:0 4px 0 2px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--muted); opacity:0; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > .kanto-workbench-tab-close svg { width:12px; height:12px; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab:is(:hover,[data-selected=true]) > .kanto-workbench-tab-close,
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > .kanto-workbench-tab-close:focus-visible { opacity:1; }
+.kanto-chat-workbench[data-phone=false] .kanto-workbench-tab > .kanto-workbench-tab-close:hover:not(:disabled) { background:var(--hover); color:var(--text); }
+.kanto-workspace-new-wrap { position:relative; flex:none; align-self:center; margin-left:2px; }
+.kanto-workspace-new-wrap > .kanto-workbench-new-tab { display:grid; place-items:center; width:var(--row); height:var(--row); min-width:var(--row); min-height:var(--row); margin:0; padding:0; border:0; border-radius:var(--radius); background:transparent; color:var(--muted); }
+.kanto-workspace-new-wrap > .kanto-workbench-new-tab svg { width:14px; height:14px; stroke-width:1.5; }
+.kanto-workspace-new-wrap > .kanto-workbench-new-tab:is(:hover,[aria-expanded=true]):not(:disabled) { background:var(--hover); color:var(--text); }
+.kanto-workspace-new-wrap > .kanto-workbench-new-tab:focus-visible { outline:none; background:var(--hover); }
+.kanto-workspace-new-wrap > .kanto-workbench-new-tab[hidden] { display:none; }
+.kanto-workspace-menu-backdrop { position:fixed; inset:0; z-index:30; border:0; background:transparent; cursor:default; }
+.kanto-workspace-new-menu { position:absolute; z-index:40; top:calc(100% + 6px); left:0; display:flex; flex-direction:column; gap:1px; width:max-content; min-width:190px; max-width:320px; padding:5px; border:1px solid var(--line); border-radius:10px; background:var(--raised); box-shadow:var(--shadow); transform-origin:top left; animation:kanto-workspace-menu-in 160ms cubic-bezier(.33,1,.68,1); }
+.kanto-workspace-new-menu[data-leftward=true] { right:0; left:auto; transform-origin:top right; }
+.kanto-workspace-new-menu[data-leaving=true] { pointer-events:none; animation:kanto-workspace-menu-out 120ms cubic-bezier(.33,1,.68,1) forwards; }
+@keyframes kanto-workspace-menu-in { from { opacity:0; transform:translateY(-4px) scale(.98); } to { opacity:1; transform:none; } }
+@keyframes kanto-workspace-menu-out { from { opacity:1; transform:none; } to { opacity:0; transform:translateY(-4px) scale(.98); } }
+.kanto-chat-workbench[data-reduced=true] .kanto-workspace-new-menu { animation:none; }
+.kanto-workspace-new-menu button { display:flex; align-items:center; gap:10px; width:100%; height:30px; padding:0 8px; border:0; border-radius:6px; background:transparent; color:var(--text); font-size:13px; text-align:left; cursor:pointer; }
+.kanto-workspace-new-menu button svg { flex:none; width:15px; height:15px; }
+.kanto-workspace-new-menu button span { flex:1; }
+.kanto-workspace-new-menu button small { flex:none; margin-left:12px; color:var(--muted); font-size:12px; }
+.kanto-workspace-new-menu kbd { border:0; background:none; color:var(--muted); font:inherit; font-size:12px; }
+.kanto-workspace-new-menu button:is(:hover,:focus-visible):not(:disabled) { background:var(--selected); outline:none; }
+.kanto-workspace-new-menu button:disabled { opacity:.45; cursor:default; }
+.kanto-desktop-surfaces { display:grid; align-content:center; gap:2px; width:min(320px,calc(100% - 32px)); margin:auto; padding:24px 0; }
+.kanto-desktop-surfaces h2 { margin:0 0 10px; text-align:center; color:var(--text); font-size:13px; font-weight:500; }
+.kanto-desktop-surfaces button { display:flex; align-items:center; gap:10px; min-height:32px; padding:0 10px; border:0; border-radius:8px; background:transparent; color:var(--text); font-size:13px; text-align:left; cursor:pointer; }
+.kanto-desktop-surfaces button svg { flex:none; width:15px; height:15px; }
+.kanto-desktop-surfaces button span { flex:1; }
+.kanto-desktop-surfaces button small { color:var(--muted); font-size:12px; }
+.kanto-desktop-surfaces button kbd { min-width:20px; padding:1px 5px; border:1px solid var(--line); border-radius:5px; color:var(--muted); font:inherit; font-size:12px; text-align:center; }
+.kanto-desktop-surfaces button:is(:hover,:focus-visible):not(:disabled) { background:var(--hover); outline:none; }
+.kanto-desktop-surfaces button:disabled { color:var(--muted); cursor:default; }
+@media (pointer:coarse) { .kanto-desktop-surfaces button,.kanto-workspace-new-menu button { min-height:44px; } }
+/* Bottom right of the Editor, under its side panel: the terminal below. */
+.kanto-workbench-terminal-toggle { position:absolute; z-index:5; right:8px; bottom:4px; display:flex; gap:8px; }
+.kanto-workbench-terminal-toggle-button { display:inline-flex; align-items:center; gap:7px; min-height:28px; padding:0 9px; border:0; border-radius:6px; background:transparent; color:var(--secondary); font-size:12px; cursor:pointer; }
+.kanto-workbench-terminal-toggle-button:hover:not(:disabled) { background:var(--hover); color:var(--text); }
+.kanto-workbench-terminal-toggle-button[aria-expanded=true] { background:var(--selected); color:var(--text); }
+.kanto-workbench-terminal-toggle-button:disabled { opacity:.45; cursor:default; }
+/* Remote sessions retain explicit Start/control permissions rather than faking a local browser. */
+.kanto-chat-workbench[data-phone=false] .kanto-browser-address { gap:2px; min-height:40px; padding:0 7px; background:var(--kanto-panel); }
+.kanto-browser-address-inline { display:contents; }
+.kanto-browser[data-desktop=true] .kanto-browser-address-field { display:flex; align-items:center; gap:8px; flex:1; min-width:0; height:29px; margin:0 5px; padding:0 11px; border:1px solid transparent; border-radius:999px; background:var(--kanto-canvas); color:var(--kanto-text-muted); }
+.kanto-browser[data-desktop=true] .kanto-browser-address-field:focus-within { border-color:var(--kanto-accent); }
+.kanto-browser[data-desktop=true] .kanto-browser-address-field > svg { flex:none; width:14px; height:14px; }
+.kanto-browser[data-desktop=true] .kanto-browser-url { height:30px; min-height:0; margin:0; padding:0; border:0; border-radius:0; background:transparent; font-size:11.7px; }
+.kanto-browser[data-desktop=true] .kanto-browser-url:focus { outline:none; }
+.kanto-browser[data-desktop=true] .kanto-browser-icon { display:grid; place-items:center; width:30px; height:30px; padding:0; }
+.kanto-chat-workbench[data-phone=false] .kanto-browser-surface { background:var(--kanto-canvas); }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal { padding:12px 8px 0 16px; }
+/* The mock keeps subagents as quiet rows, without a permanent explanation. */
+.kanto-chat-workbench[data-phone=false] .kanto-subagents { padding:7px 9px; }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-status { color:var(--kanto-text-muted); }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-status { font-size:9.9px; }
+/* Session permissions remain available without taking a permanent toolbar row. */
+.kanto-browser[data-desktop=true] { position:relative; }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal-controls > summary { display:grid; place-items:center; width:28px; height:28px; border-radius:6px; color:var(--kanto-text-muted); cursor:pointer; list-style:none; }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal-controls > summary::-webkit-details-marker { display:none; }
+.kanto-browser[data-desktop=true] .kanto-browser-address { padding-right:76px; }
+.kanto-browser[data-desktop=true] .kanto-browser-tabs[hidden], .kanto-browser[data-desktop=true] button[hidden] { display:none; }
+.kanto-browser[data-desktop=true] .kanto-browser-blank { display:flex; flex-wrap:wrap; align-content:flex-start; justify-content:center; gap:4px; padding:50px 14px; }
+.kanto-browser[data-desktop=true] button.kanto-browser-tile { display:flex; flex-direction:column; align-items:center; gap:8px; width:76px; padding:9px 2px 7px; border-radius:9px; color:var(--kanto-text-secondary); font-size:10.8px; }
+.kanto-browser-tile-icon { display:grid; place-items:center; width:40px; height:40px; border-radius:50%; background:var(--kanto-panel); }
+.kanto-browser[data-desktop=true] .kanto-browser-status { padding-right:100px; }
+.kanto-browser-start { display:grid; place-items:center; height:100%; }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal { position:relative; padding:10px 7px 0 14px; }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal-controls { position:absolute; top:0; right:8px; z-index:4; }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal-controls:not([open]):not(:hover):not(:focus-within) { opacity:.25; }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal-controls[open] { padding:4px; border:1px solid var(--kanto-border); border-radius:8px; background:var(--kanto-raised); }
+.kanto-chat-workbench[data-phone=false] .kanto-terminal-controls > summary { margin-left:auto; }
+.kanto-chat-workbench[data-phone=false] .kanto-workspace-worker { overflow:auto; padding:16px 20px; }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-conversation { display:flex; flex-direction:column; gap:18px; padding:18px 0; }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-message { min-width:0; font-size:13px; line-height:1.6; }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-message summary { padding:4px 0; color:var(--kanto-text-secondary); cursor:pointer; font-size:12px; }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-request { width:fit-content; max-width:86%; margin:0 0 0 auto; padding:10px 14px; border:1px solid var(--kanto-border); border-radius:12px; background:var(--kanto-raised); white-space:pre-wrap; overflow-wrap:anywhere; }
+.kanto-chat-workbench[data-phone=false] .kanto-subagent-message[data-role=error] { color:var(--kanto-danger); }
+.kanto-chat-workbench[data-phone=false] :is(.kanto-subagent-recorded,.kanto-subagent-inspection) { border-top:1px solid var(--kanto-border); padding:8px 0; }
+.kanto-chat-workbench[data-phone=false] :is(.kanto-subagent-recorded,.kanto-subagent-inspection) > summary { color:var(--kanto-text-muted); font-size:12px; cursor:pointer; }
+/* The side panel button: the panel's top-right corner while closed, the end of the pane header while open. */
+.kanto-app[data-phone=false] .kanto-workbench-corner { position:absolute; top:4px; right:8px; z-index:6; }
+@media (max-width:1100px) { .kanto-app[data-phone=false] .chat-transcript .chat-message-column { padding-top: 40px; } }
+.kanto-app[data-phone=false] .kanto-workbench-header-end { display:flex; align-items:center; flex:none; padding:0 8px 0 2px; }
+.kanto-app[data-phone=false] :is(.kanto-workbench-corner, .kanto-workbench-header-end) .kanto-workspace-toggle { width:var(--row); height:var(--row); min-height:var(--row); border-radius:var(--radius); background:transparent; color:var(--muted); }
+.kanto-app[data-phone=false] :is(.kanto-workbench-corner, .kanto-workbench-header-end) .kanto-workspace-toggle svg { width:14px; height:14px; }
+.kanto-app[data-phone=false] :is(.kanto-workbench-corner, .kanto-workbench-header-end) .kanto-workspace-toggle:hover { background:var(--hover); color:var(--text); }
+.kanto-app[data-phone=false] .kanto-workbench-corner .kanto-workspace-toggle[aria-expanded=true] { background:transparent; color:var(--text); }
+/* Open, the toggle sits filled like the mock's. */
+.kanto-app[data-phone=false] .kanto-workbench-header-end .kanto-workspace-toggle[aria-expanded=true] { background:var(--selected); color:var(--text); }
+.kanto-workbench-tab-command { max-width:22ch; font-family:ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size:12px; }
+/* A bot chat's lists follow the tools in the + menu and the empty panel, after a divider. */
+.kanto-workspace-new-divider { flex:none; height:1px; margin:4px 6px; background:var(--line); }
+/* Whose place: a group's faces at the start of the tab row (mock workbench.css). */
+.workbench-who { display:flex; align-items:center; gap:2px; flex:none; align-self:stretch; padding:0 4px 0 10px; }
+.workbench-who-face { display:grid; place-items:center; width:28px; height:28px; padding:0; border:0; border-radius:50%; background:transparent; color:inherit; cursor:pointer; transition:box-shadow .12s; }
+.workbench-who-face:hover:not(:disabled) { box-shadow:0 0 0 1.5px var(--line); }
+.workbench-who-face[aria-checked=true], .workbench-who-face[aria-checked=true]:hover { box-shadow:0 0 0 1.5px var(--text); }
+.workbench-who-face:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }

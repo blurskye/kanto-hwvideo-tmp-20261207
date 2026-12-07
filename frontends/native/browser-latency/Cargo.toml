@@ -1,0 +1,27 @@
+[package]
+name = "kanto-browser-latency"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The release check's end-to-end latency suite: a viewer built from the apps' own client code
+# (session stream, input data channel, the shared live pipeline) driving a live browser through
+# the daemon, with per-process CPU and the decoder and encoder each client ran.
+[[bin]]
+name = "kanto-browser-latency"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+kanto-client = { workspace = true, features = ["local-client", "live-browser"] }
+kanto-contracts = { workspace = true }
+kanto-live = { workspace = true, features = ["native"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+# The monotonic clock, process counts and kill -9 (Windows reads QueryPerformanceCounter and
+# asks the system's own tools).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

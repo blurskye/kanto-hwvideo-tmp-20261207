@@ -1,0 +1,607 @@
+From 75848846adb1b0bd157b2ababb46aa7f4a5d3974 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:08:55 +0600
+Subject: [PATCH] Embedded window for a host on Windows and macOS
+
+---
+ docshell/base/CanonicalBrowsingContext.cpp |  3 ++
+ gfx/thebes/gfxPlatform.cpp                 |  9 ++++
+ mozglue/misc/PreXULSkeletonUI.cpp          |  1 +
+ widget/AgentFoxEmbedded.h                  | 31 ++++++++++++
+ widget/cocoa/NativeMenuSupport.mm          |  8 ++-
+ widget/cocoa/nsAppShell.mm                 | 11 ++++
+ widget/cocoa/nsCocoaWindow.mm              | 58 +++++++++++++++++++---
+ widget/cocoa/nsMacDockSupport.mm           |  6 +++
+ widget/moz.build                           |  1 +
+ widget/nsBaseDragService.cpp               | 13 +++--
+ widget/nsBaseFilePicker.cpp                |  6 ++-
+ widget/windows/nsAppShell.cpp              | 16 ++++++
+ widget/windows/nsWindow.cpp                | 49 ++++++++++++++++--
+ widget/windows/nsWindowGfx.cpp             |  6 +++
+ 14 files changed, 202 insertions(+), 16 deletions(-)
+ create mode 100644 widget/AgentFoxEmbedded.h
+
+diff --git a/docshell/base/CanonicalBrowsingContext.cpp b/docshell/base/CanonicalBrowsingContext.cpp
+index 6a5e8fba0a..79aa710532 100644
+--- a/docshell/base/CanonicalBrowsingContext.cpp
++++ b/docshell/base/CanonicalBrowsingContext.cpp
+@@ -72,6 +72,7 @@
+ #include "UnitTransforms.h"
+ #include "nsIOpenWindowInfo.h"
+ #include "nsOpenWindowInfo.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ 
+ using namespace mozilla::ipc;
+ 
+@@ -1828,7 +1829,9 @@ void CanonicalBrowsingContext::RecomputeAppWindowVisibility() {
+   }
+ 
+   (void)NS_WARN_IF(!widget);
++  // An embedded window is never seen itself, but the host shows its pictures.
+   const bool isNowActive = ForceAppWindowActive() ||
++                           widget::IsAgentFoxEmbedded() ||
+                            mDocumentPiPWindowCount > 0 ||
+                            (widget && !widget->IsFullyOccluded() &&
+                             widget->SizeMode() != nsSizeMode_Minimized);
+diff --git a/gfx/thebes/gfxPlatform.cpp b/gfx/thebes/gfxPlatform.cpp
+index 61bc156c10..a100a6df00 100644
+--- a/gfx/thebes/gfxPlatform.cpp
++++ b/gfx/thebes/gfxPlatform.cpp
+@@ -109,6 +109,7 @@
+ #include "nsServiceManagerUtils.h"
+ #include "nsTArray.h"
+ #include "nsIObserverService.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "mozilla/widget/Screen.h"
+ #include "mozilla/widget/ScreenManager.h"
+ #include "MainThreadUtils.h"
+@@ -2538,6 +2539,14 @@ void gfxPlatform::InitGPUProcessPrefs() {
+     return;
+   }
+ 
++  // The picture socket carries the host's input for this process's widgets,
++  // so the compositor that writes the pictures stays here with them.
++  if (widget::IsAgentFoxEmbedded()) {
++    gpuProc.ForceDisable(FeatureStatus::Blocked, "AgentFox embedded window",
++                         "FEATURE_FAILURE_AGENTFOX_EMBEDDED"_ns);
++    return;
++  }
++
+   InitPlatformGPUProcessPrefs();
+ }
+ 
+diff --git a/mozglue/misc/PreXULSkeletonUI.cpp b/mozglue/misc/PreXULSkeletonUI.cpp
+index 2135283774..19c8747c7b 100644
+--- a/mozglue/misc/PreXULSkeletonUI.cpp
++++ b/mozglue/misc/PreXULSkeletonUI.cpp
+@@ -1654,6 +1654,7 @@ static Result<Ok, PreXULSkeletonUIError> ValidateEnvVars() {
+   if (EnvHasValue("MOZ_SAFE_MODE_RESTART") ||
+       EnvHasValue("MOZ_APP_SILENT_START") ||
+       EnvHasValue("MOZ_RESET_PROFILE_RESTART") || EnvHasValue("MOZ_HEADLESS") ||
++      EnvHasValue("AGENTFOX_EMBEDDED_WINDOW") ||
+       (EnvHasValue("XRE_PROFILE_PATH") &&
+        !EnvHasValue("MOZ_SKELETON_UI_RESTARTING"))) {
+     return Err(PreXULSkeletonUIError::EnvVars);
+diff --git a/widget/AgentFoxEmbedded.h b/widget/AgentFoxEmbedded.h
+new file mode 100644
+index 0000000000..0d2ff61d6a
+--- /dev/null
++++ b/widget/AgentFoxEmbedded.h
+@@ -0,0 +1,31 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_widget_AgentFoxEmbedded_h
++#define mozilla_widget_AgentFoxEmbedded_h
++
++#include <stdlib.h>
++#include <string.h>
++
++namespace mozilla::widget {
++
++// Whether a host shows this browser's pictures in its own window and sends it
++// input over the picture socket (AGENTFOX_EMBEDDED_WINDOW=1, Windows and macOS
++// only). The browser's own windows then stay out of sight, never take focus
++// from the host, and the page runs as if its window were in front.
++inline bool IsAgentFoxEmbedded() {
++#if defined(XP_WIN) || defined(XP_MACOSX)
++  static const bool sEmbedded = [] {
++    const char* value = getenv("AGENTFOX_EMBEDDED_WINDOW");
++    return value && !strcmp(value, "1");
++  }();
++  return sEmbedded;
++#else
++  return false;
++#endif
++}
++
++}  // namespace mozilla::widget
++
++#endif  // mozilla_widget_AgentFoxEmbedded_h
+diff --git a/widget/cocoa/NativeMenuSupport.mm b/widget/cocoa/NativeMenuSupport.mm
+index be8db048df..90b33958e8 100644
+--- a/widget/cocoa/NativeMenuSupport.mm
++++ b/widget/cocoa/NativeMenuSupport.mm
+@@ -7,6 +7,7 @@
+ #include "MainThreadUtils.h"
+ #include "mozilla/StaticPrefs_browser.h"
+ #include "mozilla/StaticPrefs_widget.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "NativeMenuMac.h"
+ #include "nsCocoaWindow.h"
+ #include "nsMenuBarX.h"
+@@ -33,11 +34,14 @@ already_AddRefed<NativeMenu> NativeMenuSupport::CreateNativePopupMenu(
+ }
+ 
+ bool NativeMenuSupport::ShouldUseNativeAnchoredMenus() {
+-  return StaticPrefs::widget_macos_native_anchored_menus();
++  // A native menu tracks the owner's own pointer, on the owner's screen.
++  return StaticPrefs::widget_macos_native_anchored_menus() &&
++         !IsAgentFoxEmbedded();
+ }
+ 
+ bool NativeMenuSupport::ShouldUseNativeContextMenus() {
+-  return StaticPrefs::widget_macos_native_context_menus();
++  return StaticPrefs::widget_macos_native_context_menus() &&
++         !IsAgentFoxEmbedded();
+ }
+ 
+ }  // namespace mozilla::widget
+diff --git a/widget/cocoa/nsAppShell.mm b/widget/cocoa/nsAppShell.mm
+index d7f746daf8..7203716076 100644
+--- a/widget/cocoa/nsAppShell.mm
++++ b/widget/cocoa/nsAppShell.mm
+@@ -36,6 +36,7 @@
+ #include "mozilla/ProfilerLabels.h"
+ #include "mozilla/ProfilerThreadSleep.h"
+ #include "mozilla/widget/ScreenManager.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "HeadlessScreenHelper.h"
+ #include "MOZMenuOpeningCoordinator.h"
+ #include "pratom.h"
+@@ -362,6 +363,16 @@ nsresult nsAppShell::Init() {
+     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+   }
+ 
++  if (XRE_IsParentProcess() && mozilla::widget::IsAgentFoxEmbedded()) {
++    // App Nap slows an app whose windows nobody sees; this one's pictures are
++    // on the host's screen. Held for the life of the process.
++    static id sNoAppNap = [[[NSProcessInfo processInfo]
++        beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep |
++                                  NSActivityLatencyCritical)
++                          reason:@"AgentFox embedded window"] retain];
++    (void)sNoAppNap;
++  }
++
+   // mAutoreleasePools is used as a stack of NSAutoreleasePool objects created
+   // by |this|.  CFArray is used instead of NSArray because NSArray wants to
+   // retain each object you add to it, and you can't retain an
+diff --git a/widget/cocoa/nsCocoaWindow.mm b/widget/cocoa/nsCocoaWindow.mm
+index 496c1e2705..d0b1caf739 100644
+--- a/widget/cocoa/nsCocoaWindow.mm
++++ b/widget/cocoa/nsCocoaWindow.mm
+@@ -39,6 +39,7 @@
+ #include "nsCocoaUtils.h"
+ #include "nsObjCExceptions.h"
+ #include "nsCOMPtr.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "nsWidgetsCID.h"
+ #include "nsIRollupListener.h"
+ #include "nsChildView.h"
+@@ -307,6 +308,11 @@ void nsCocoaWindow::SetCursor(const Cursor& aCursor) {
+ 
+   nsIWidget::SetCursor(aCursor);
+ 
++  // The cursor is shared with the owner's desktop.
++  if (IsAgentFoxEmbedded()) {
++    return;
++  }
++
+   bool forceUpdate = mUpdateCursor;
+   mUpdateCursor = false;
+   if (mCustomCursorAllowed && NS_SUCCEEDED([MOZDynamicCursor.sharedInstance
+@@ -5176,8 +5182,10 @@ nsresult nsCocoaWindow::CreateNativeWindow(const NSRect& aRect,
+     mWindow.backgroundColor = NSColor.clearColor;
+     mWindow.opaque = NO;
+ 
+-    // Enable NSPopover for panel popup types when preference is enabled
+-    if ([mWindow isKindOfClass:[PopupWindow class]] && ShouldUseNSPopover()) {
++    // Enable NSPopover for panel popup types when preference is enabled. Not
++    // when embedded: a popover is a window of its own that would show.
++    if ([mWindow isKindOfClass:[PopupWindow class]] && ShouldUseNSPopover() &&
++        !IsAgentFoxEmbedded()) {
+       [(PopupWindow*)mWindow setAllowPopover];
+     }
+ 
+@@ -5199,6 +5207,17 @@ nsresult nsCocoaWindow::CreateNativeWindow(const NSRect& aRect,
+   }
+   mWindow.contentMinSize = NSMakeSize(60, 60);
+ 
++  if (IsAgentFoxEmbedded()) {
++    // The host shows this window's pictures in its own window, so this one,
++    // its popups included, is invisible and lets clicks through, like the
++    // fullscreen transition's window. Not in Mission Control or Cmd+`.
++    mWindow.alphaValue = 0;
++    mWindow.ignoresMouseEvents = YES;
++    mWindow.collectionBehavior = mWindow.collectionBehavior |
++                                 NSWindowCollectionBehaviorTransient |
++                                 NSWindowCollectionBehaviorIgnoresCycle;
++  }
++
+   // Make the window use CoreAnimation from the start, so that we don't
+   // switch from a non-CA window to a CA-window in the middle.
+   mWindow.contentView.wantsLayer = YES;
+@@ -5459,7 +5478,9 @@ void nsCocoaWindow::Show(bool aState) {
+     // If we had set the activationPolicy to accessory, then right now we won't
+     // have a dock icon. Make sure that we undo that and show a dock icon now
+     // that we're going to show a window.
+-    if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular) {
++    // Embedded, the host's app is the one in the Dock.
++    if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular &&
++        !IsAgentFoxEmbedded()) {
+       NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
+       PR_SetEnv("MOZ_APP_NO_DOCK=");
+     }
+@@ -5583,12 +5604,18 @@ void nsCocoaWindow::Show(bool aState) {
+       // We don't want most alwaysontop / alert windows to pull focus when
+       // they're opened, as these tend to be for peripheral indicators and
+       // displays.
+-      if ((mAlwaysOnTop && mPiPType != PiPType::DocumentPiP) || mIsAlert) {
++      if ((mAlwaysOnTop && mPiPType != PiPType::DocumentPiP) || mIsAlert ||
++          IsAgentFoxEmbedded()) {
+         [mWindow orderFront:nil];
+       } else {
+         [mWindow makeKeyAndOrderFront:nil];
+       }
+       NS_OBJC_END_TRY_IGNORE_BLOCK;
++      if (IsAgentFoxEmbedded()) {
++        // This app never becomes active, so the window never becomes key:
++        // tell Gecko it is in front, the way the headless widget does.
++        CocoaSendToplevelActivateEvents();
++      }
+     }
+     SetSupportsNativeFullscreen(savedValueForSupportsNativeFullscreen);
+ 
+@@ -6943,6 +6970,11 @@ void nsCocoaWindow::DispatchOcclusionEvent() {
+     return;
+   }
+ 
++  // An invisible window, but the host shows its pictures.
++  if (IsAgentFoxEmbedded()) {
++    return;
++  }
++
+   // Our new occlusion state is true if the window is not visible.
+   bool newOcclusionState =
+       !(mHasStartedNativeFullscreen ||
+@@ -7006,6 +7038,11 @@ void nsCocoaWindow::SetFocus(Raise aRaise,
+     if (mWindow.isMiniaturized) {
+       [mWindow deminiaturize:nil];
+     }
++    if (IsAgentFoxEmbedded()) {
++      [mWindow orderFront:nil];
++      CocoaSendToplevelActivateEvents();
++      return;
++    }
+     [mWindow makeKeyAndOrderFront:nil];
+   }
+ }
+@@ -7132,7 +7169,7 @@ void nsCocoaWindow::SetWindowOpacity(float aOpacity) {
+     return;
+   }
+ 
+-  [mWindow setAlphaValue:(CGFloat)aOpacity];
++  [mWindow setAlphaValue:IsAgentFoxEmbedded() ? 0 : (CGFloat)aOpacity];
+ 
+   NS_OBJC_END_TRY_IGNORE_BLOCK;
+ }
+@@ -7235,7 +7272,7 @@ void nsCocoaWindow::SetInputRegion(const InputRegion& aInputRegion) {
+   MOZ_ASSERT(mWindowType == WindowType::Popup,
+              "This should only be called on popup windows.");
+   // TODO: Somehow support aInputRegion.mMargin? Though maybe not.
+-  if (aInputRegion.mFullyTransparent) {
++  if (aInputRegion.mFullyTransparent || IsAgentFoxEmbedded()) {
+     [mWindow setIgnoresMouseEvents:YES];
+   } else {
+     [mWindow setIgnoresMouseEvents:NO];
+@@ -7944,6 +7981,15 @@ static NSMutableSet* gSwizzledFrameViewClasses = nil;
+ 
+ @implementation BaseWindow
+ 
++// The host sizes an embedded window to its own view, which may be larger than
++// any screen here.
++- (NSRect)constrainFrameRect:(NSRect)aFrameRect toScreen:(NSScreen*)aScreen {
++  if (mozilla::widget::IsAgentFoxEmbedded()) {
++    return aFrameRect;
++  }
++  return [super constrainFrameRect:aFrameRect toScreen:aScreen];
++}
++
+ // The frame of a window is implemented using undocumented NSView subclasses.
+ // We offset the window buttons by overriding the method _closeButtonOrigin on
+ // these frame view classes. The class which is
+diff --git a/widget/cocoa/nsMacDockSupport.mm b/widget/cocoa/nsMacDockSupport.mm
+index f6055c38b1..879d38aa2e 100644
+--- a/widget/cocoa/nsMacDockSupport.mm
++++ b/widget/cocoa/nsMacDockSupport.mm
+@@ -12,6 +12,7 @@
+ #include "nsObjCExceptions.h"
+ #include "nsNativeThemeColors.h"
+ #include "nsString.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "imgLoader.h"
+ #include "MOZIconHelper.h"
+ #include "mozilla/MacStringHelpers.h"
+@@ -115,6 +116,11 @@ NS_IMETHODIMP
+ nsMacDockSupport::ActivateApplication(bool aIgnoreOtherApplications) {
+   NS_OBJC_BEGIN_TRY_BLOCK_RETURN;
+ 
++  // Embedded, the host's app stays in front.
++  if (mozilla::widget::IsAgentFoxEmbedded()) {
++    return NS_OK;
++  }
++
+   [[NSApplication sharedApplication]
+       activateIgnoringOtherApps:aIgnoreOtherApplications];
+   return NS_OK;
+diff --git a/widget/moz.build b/widget/moz.build
+index 813b1d5351..21a3031dec 100644
+--- a/widget/moz.build
++++ b/widget/moz.build
+@@ -208,6 +208,7 @@ EXPORTS.mozilla += [
+ ]
+ 
+ EXPORTS.mozilla.widget += [
++    "AgentFoxEmbedded.h",
+     "CompositorWidget.h",
+     "GfxInfoDeviceVendorDefs.inc",
+     "GfxInfoDriverVendorDefs.inc",
+diff --git a/widget/nsBaseDragService.cpp b/widget/nsBaseDragService.cpp
+index c88b4f69a7..74022a6348 100644
+--- a/widget/nsBaseDragService.cpp
++++ b/widget/nsBaseDragService.cpp
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "nsBaseDragService.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "nsITransferable.h"
+ 
+ #include "nsArrayUtils.h"
+@@ -427,7 +428,9 @@ nsBaseDragService::InvokeDragSessionWithImage(
+ 
+   NS_ENSURE_TRUE(aDragEvent, NS_ERROR_NULL_POINTER);
+   NS_ENSURE_TRUE(aDataTransfer, NS_ERROR_NULL_POINTER);
+-  NS_ENSURE_TRUE(mSuppressLevel == 0, NS_ERROR_FAILURE);
++  // A system drag follows the owner's own pointer onto the owner's desktop.
++  NS_ENSURE_TRUE(mSuppressLevel == 0 && !mozilla::widget::IsAgentFoxEmbedded(),
++                 NS_ERROR_FAILURE);
+ 
+   RefPtr<nsBaseDragSession> session =
+       CreateDragSession().downcast<nsBaseDragSession>();
+@@ -505,7 +508,9 @@ nsBaseDragService::InvokeDragSessionWithRemoteImage(
+ 
+   NS_ENSURE_TRUE(aDragEvent, NS_ERROR_NULL_POINTER);
+   NS_ENSURE_TRUE(aDataTransfer, NS_ERROR_NULL_POINTER);
+-  NS_ENSURE_TRUE(mSuppressLevel == 0, NS_ERROR_FAILURE);
++  // A system drag follows the owner's own pointer onto the owner's desktop.
++  NS_ENSURE_TRUE(mSuppressLevel == 0 && !mozilla::widget::IsAgentFoxEmbedded(),
++                 NS_ERROR_FAILURE);
+ 
+   RefPtr<nsBaseDragSession> session =
+       CreateDragSession().downcast<nsBaseDragSession>();
+@@ -568,7 +573,9 @@ nsBaseDragService::InvokeDragSessionWithSelection(
+   NS_ENSURE_TRUE(aSelection, NS_ERROR_NULL_POINTER);
+   NS_ENSURE_TRUE(aDragEvent, NS_ERROR_NULL_POINTER);
+   NS_ENSURE_TRUE(aTargetContent, NS_ERROR_NULL_POINTER);
+-  NS_ENSURE_TRUE(mSuppressLevel == 0, NS_ERROR_FAILURE);
++  // A system drag follows the owner's own pointer onto the owner's desktop.
++  NS_ENSURE_TRUE(mSuppressLevel == 0 && !mozilla::widget::IsAgentFoxEmbedded(),
++                 NS_ERROR_FAILURE);
+ 
+   RefPtr<nsBaseDragSession> session =
+       CreateDragSession().downcast<nsBaseDragSession>();
+diff --git a/widget/nsBaseFilePicker.cpp b/widget/nsBaseFilePicker.cpp
+index 4c585a6a3e..ac4a250591 100644
+--- a/widget/nsBaseFilePicker.cpp
++++ b/widget/nsBaseFilePicker.cpp
+@@ -22,6 +22,7 @@
+ #include "mozilla/dom/CanonicalBrowsingContext.h"
+ #include "mozilla/Components.h"
+ #include "mozilla/StaticPrefs_widget.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "WidgetUtils.h"
+ #include "nsSimpleEnumerator.h"
+ #include "nsContentUtils.h"
+@@ -345,7 +346,10 @@ bool nsBaseFilePicker::MaybeBlockFilePicker(
+   MOZ_ASSERT(mBrowsingContext);
+   MOZ_ASSERT(XRE_IsParentProcess());
+ 
+-  if (mozilla::StaticPrefs::widget_disable_file_pickers()) {
++  // A system dialog would open on the owner's desktop, owned by a window
++  // nobody sees.
++  if (mozilla::StaticPrefs::widget_disable_file_pickers() ||
++      IsAgentFoxEmbedded()) {
+     if (aCallback) {
+       // File pickers are disabled, so we answer the callback with returnCancel.
+       NS_DispatchToCurrentThread(
+diff --git a/widget/windows/nsAppShell.cpp b/widget/windows/nsAppShell.cpp
+index 6288a69cb0..ddb6d816a0 100644
+--- a/widget/windows/nsAppShell.cpp
++++ b/widget/windows/nsAppShell.cpp
+@@ -32,6 +32,7 @@
+ #include "mozilla/NativeNt.h"
+ #include "mozilla/WindowsDiagnostics.h"
+ #include "mozilla/WindowsProcessMitigations.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ 
+ #include <winternl.h>
+ 
+@@ -608,6 +609,21 @@ nsresult nsAppShell::Init() {
+                  "Could not register taskbar button creation message");
+   }
+ 
++  if (XRE_IsParentProcess() && widget::IsAgentFoxEmbedded()) {
++    // Windows slows a process whose windows nobody sees, and coarsens its
++    // timers; this one's pictures are on the host's screen.
++#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
++#  define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
++#endif
++    PROCESS_POWER_THROTTLING_STATE throttling{};
++    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
++    throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
++                             PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
++    throttling.StateMask = 0;
++    ::SetProcessInformation(::GetCurrentProcess(), ProcessPowerThrottling,
++                            &throttling, sizeof(throttling));
++  }
++
+   // The hidden message window is used for interrupting the processing of native
+   // events, so that we can process gecko events. Therefore, we only need it if
+   // we are processing native events. Disabling this is required for win32k
+diff --git a/widget/windows/nsWindow.cpp b/widget/windows/nsWindow.cpp
+index 77b8d75032..7a4d2ade52 100644
+--- a/widget/windows/nsWindow.cpp
++++ b/widget/windows/nsWindow.cpp
+@@ -134,6 +134,7 @@
+ #include "WinTaskbar.h"
+ #include "WidgetUtils.h"
+ #include "WinWindowOcclusionTracker.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ #include "nsIWidgetListener.h"
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/dom/MouseEventBinding.h"
+@@ -1099,6 +1100,13 @@ nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
+     }
+   }
+ 
++  if (IsAgentFoxEmbedded()) {
++    // The host shows this window's pictures in its own window, so this one,
++    // its popups included, is never drawn on the screen.
++    BOOL cloak = TRUE;
++    ::DwmSetWindowAttribute(mWnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
++  }
++
+   {
+     // Some of the chrome mask window styles can be added implicitly by
+     // CreateWindowEx, but we really don't want that.
+@@ -1494,6 +1502,10 @@ DWORD nsWindow::WindowExStyle() {
+                "Expect alert windows to have type=dialog");
+     return WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+   }
++  if (IsAgentFoxEmbedded()) {
++    // Not on the taskbar or in Alt+Tab, and never activated by a click.
++    return WS_EX_WINDOWEDGE | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
++  }
+   return WS_EX_WINDOWEDGE;
+ }
+ 
+@@ -1771,8 +1783,11 @@ void nsWindow::Show(bool aState) {
+             ::ShowWindow(mWnd, SW_SHOWMINIMIZED);
+             break;
+           default:
+-            if (CanTakeFocus() &&
+-                (!mAlwaysOnTop || mPiPType == PiPType::DocumentPiP)) {
++            if (IsAgentFoxEmbedded()) {
++              // Never in front of the host, and nothing to flash.
++              ::ShowWindow(mWnd, SW_SHOWNOACTIVATE);
++            } else if (CanTakeFocus() &&
++                       (!mAlwaysOnTop || mPiPType == PiPType::DocumentPiP)) {
+               ::ShowWindow(mWnd, SW_SHOWNORMAL);
+             } else {
+               ::ShowWindow(mWnd, SW_SHOWNOACTIVATE);
+@@ -1789,7 +1804,9 @@ void nsWindow::Show(bool aState) {
+           // actually exists, so we can draw to it. Fill it with the theme's
+           // background color before uncloaking it to complete the Show().
+           ClearWindow(mWnd);
+-          CloakWindow(mWnd, FALSE);
++          if (!IsAgentFoxEmbedded()) {
++            CloakWindow(mWnd, FALSE);
++          }
+           // bug 1833841: Initialize mWorkspaceId asynchronously so that we
+           // don't try to update it synchronously on WM_CLOSE. Calling
+           // GetWindowDesktopId() is very slow and doing it can cause WM_CLOSE
+@@ -1800,12 +1817,19 @@ void nsWindow::Show(bool aState) {
+           mHasBeenShown = true;
+         }
+ 
++        if (IsAgentFoxEmbedded() && mWidgetListener) {
++          // Windows never activates this window, so tell Gecko it is in front,
++          // the way the headless widget does.
++          mWidgetListener->WindowActivated();
++        }
++
+       } else {
+         DWORD flags = SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW;
+         if (wasVisible) {
+           flags |= SWP_NOZORDER;
+         }
+-        if ((mAlwaysOnTop && mPiPType != PiPType::DocumentPiP) || mIsAlert) {
++        if ((mAlwaysOnTop && mPiPType != PiPType::DocumentPiP) || mIsAlert ||
++            IsAgentFoxEmbedded()) {
+           flags |= SWP_NOACTIVATE;
+         }
+ 
+@@ -3001,6 +3025,11 @@ void nsWindow::SetCursor(const Cursor& aCursor) {
+ 
+   mCursor = aCursor;
+ 
++  // The cursor is shared with the owner's desktop.
++  if (IsAgentFoxEmbedded()) {
++    return;
++  }
++
+   if (sCurrentCursor == aCursor && sCurrentHCursor && !mUpdateCursor) {
+     // Cursors in windows are global, so even if our mUpdateCursor flag is
+     // false we always need to make sure the Windows cursor is up-to-date,
+@@ -4402,6 +4431,12 @@ void nsWindow::DispatchFocusToTopLevelWindow(bool aIsActivate) {
+   sJustGotDeactivate = false;
+   mLastKillFocusWindow = nullptr;
+ 
++  if (!aIsActivate && IsAgentFoxEmbedded()) {
++    // The page stays in front while the host shows it. Raising another of
++    // these windows lowers this one in Gecko.
++    return;
++  }
++
+   HWND toplevelWnd = GetTopLevelForFocus(mWnd);
+ 
+   if (toplevelWnd) {
+@@ -5711,6 +5746,12 @@ bool nsWindow::ProcessMessageInternal(UINT msg, WPARAM& wParam, LPARAM& lParam,
+ 
+     case WM_GETMINMAXINFO: {
+       MINMAXINFO* mmi = (MINMAXINFO*)lParam;
++      if (IsAgentFoxEmbedded()) {
++        // The host sizes this window to its own view, which may be larger
++        // than any screen here.
++        mmi->ptMaxTrackSize.x = std::max<LONG>(mmi->ptMaxTrackSize.x, 16384);
++        mmi->ptMaxTrackSize.y = std::max<LONG>(mmi->ptMaxTrackSize.y, 16384);
++      }
+       const auto [minW, minH, maxW, maxH] = GetDeviceSizeConstraints();
+       // Set the constraints. The minimum size should also be constrained to the
+       // default window maximum size so that it fits on screen.
+diff --git a/widget/windows/nsWindowGfx.cpp b/widget/windows/nsWindowGfx.cpp
+index 203b143cde..c74e2c4c2c 100644
+--- a/widget/windows/nsWindowGfx.cpp
++++ b/widget/windows/nsWindowGfx.cpp
+@@ -48,6 +48,7 @@
+ #include "mozilla/layers/CompositorBridgeChild.h"
+ #include "mozilla/webrender/RenderThread.h"
+ #include "InProcessWinCompositorWidget.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
+ 
+ using namespace mozilla;
+ using namespace mozilla::gfx;
+@@ -288,6 +289,11 @@ bool nsWindow::NeedsToTrackWindowOcclusionState() {
+     return false;
+   }
+ 
++  // A cloaked window counts as occluded, but the host shows its pictures.
++  if (widget::IsAgentFoxEmbedded()) {
++    return false;
++  }
++
+   if (mCompositorSession && mWindowType == WindowType::TopLevel) {
+     return true;
+   }

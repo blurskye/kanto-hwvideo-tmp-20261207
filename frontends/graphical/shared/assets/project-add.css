@@ -1,0 +1,24 @@
+.project-add-back{display:grid;flex:none;place-items:center;width:24px;height:24px;border-radius:6px;color:var(--kanto-text-muted)}
+.project-add-back:hover:enabled{background:var(--kanto-hover);color:var(--kanto-text-primary)}
+.project-add-back:focus-visible{outline:2px solid var(--kanto-accent);outline-offset:0}
+.project-add .kanto-search-input:disabled{opacity:1;cursor:default}
+.project-add-row{gap:10px}
+.project-add-row.two{align-items:center;padding-top:7px;padding-bottom:7px}
+.project-add-row[aria-disabled=true]{cursor:default}
+.project-add-row[aria-disabled=true] :is(.kanto-search-title,.project-add-icon){opacity:.55}
+.project-add-row>svg{flex:none;width:14px;height:14px;color:var(--kanto-text-muted)}
+.project-add-icon{display:grid;flex:none;place-items:center;align-self:center;width:16px;height:16px;color:var(--kanto-text-secondary)}
+.project-add-row.two .project-add-icon{align-self:flex-start;margin-top:2px}
+.project-add-icon>svg{width:16px;height:16px}
+.project-add-text{display:flex;flex:1;flex-direction:column;gap:1px;min-width:0}
+.project-add-text>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-add-detail{color:var(--kanto-text-muted);font-size:12px;line-height:18px}
+.project-add-inline{flex:0 1 auto;max-width:60%;overflow:hidden;color:var(--kanto-text-muted);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.project-add-crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;margin:0 4px 4px;color:var(--kanto-text-muted);font-size:12px;line-height:20px}
+.project-add-crumbs button{padding:0 4px;border-radius:5px;color:var(--kanto-text-secondary)}
+.project-add-crumbs button:hover:enabled{background:var(--kanto-hover);color:var(--kanto-text-primary)}
+.project-add-crumbs button:disabled{opacity:1;color:var(--kanto-text-primary);cursor:default}
+.project-add-slash{color:var(--kanto-text-muted)}
+.project-add .kanto-search-message{margin:0;padding:8px 12px;font-size:12px;color:var(--kanto-text-muted)}
+.project-add .kanto-search-message.error{color:var(--kanto-danger)}
+@media(pointer:coarse){.project-add-back{width:36px;height:44px}}

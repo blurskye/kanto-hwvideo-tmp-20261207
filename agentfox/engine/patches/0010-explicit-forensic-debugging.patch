@@ -1,0 +1,1100 @@
+diff --git a/devtools/shared/heapsnapshot/HeapSnapshot.cpp b/devtools/shared/heapsnapshot/HeapSnapshot.cpp
+index 532f0a9008..4b7e0fe9e1 100644
+--- a/devtools/shared/heapsnapshot/HeapSnapshot.cpp
++++ b/devtools/shared/heapsnapshot/HeapSnapshot.cpp
+@@ -1367,7 +1367,7 @@ already_AddRefed<nsIFile> HeapSnapshot::CreateUniqueCoreDumpFile(
+   rv = file->AppendNative(nsPrintfCString("%lu.fxsnapshot", ms));
+   if (NS_WARN_IF(rv.Failed())) return nullptr;
+ 
+-  rv = file->CreateUnique(nsIFile::NORMAL_FILE_TYPE, 0666);
++  rv = file->CreateUnique(nsIFile::NORMAL_FILE_TYPE, 0600);
+   if (NS_WARN_IF(rv.Failed())) return nullptr;
+ 
+   rv = file->GetPath(outFilePath);
+diff --git a/dom/base/ChromeUtils.cpp b/dom/base/ChromeUtils.cpp
+index 8548f24e0b..b7f78d596f 100644
+--- a/dom/base/ChromeUtils.cpp
++++ b/dom/base/ChromeUtils.cpp
+@@ -17,7 +17,8 @@
+ #include "js/JSON.h"
+ #include "js/Object.h"  // JS::GetClass
+ #include "js/Promise.h"
+-#include "js/PropertyAndElement.h"  // JS_DefineProperty, JS_DefinePropertyById, JS_Enumerate, JS_GetProperty, JS_GetPropertyById, JS_SetProperty, JS_SetPropertyById, JS::IdVector
++#include "js/PropertyAndElement.h"
++#include "js/Realm.h"  // JS_DefineProperty, JS_DefinePropertyById, JS_Enumerate, JS_GetProperty, JS_GetPropertyById, JS_SetProperty, JS_SetPropertyById, JS::IdVector
+ #include "js/PropertyDescriptor.h"  // JS::PropertyDescriptor, JS_GetOwnPropertyDescriptorById
+ #include "js/SavedFrameAPI.h"
+ #include "js/SourceText.h"
+@@ -2939,6 +2940,31 @@ already_AddRefed<Promise> ChromeUtils::AgentFoxWorkerCommand(
+   return AgentFoxWorkerRuntime::Command(global, aWorkerId, aRequest, aRv);
+ }
+ 
++/* static */
++uint64_t ChromeUtils::AgentFoxDebuggeeRealmCount(GlobalObject& aGlobal,
++                                                  ErrorResult& aRv) {
++  if (aGlobal.CallerType() != CallerType::System) {
++    aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
++    return 0;
++  }
++  return JS::CountDebuggeeRealms(aGlobal.Context());
++}
++
++/* static */
++already_AddRefed<Promise> ChromeUtils::AgentFoxWorkerDebuggeeStatus(
++    GlobalObject& aGlobal, ErrorResult& aRv) {
++  if (aGlobal.CallerType() != CallerType::System) {
++    aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
++    return nullptr;
++  }
++  nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(aGlobal.GetAsSupports());
++  if (!global) {
++    aRv.Throw(NS_ERROR_FAILURE);
++    return nullptr;
++  }
++  return AgentFoxWorkerRuntime::DebuggeeStatus(global, aGlobal.Context(), aRv);
++}
++
+ /* static */
+ bool ChromeUtils::ShouldResistFingerprinting(
+     GlobalObject& aGlobal, JSRFPTarget aTarget,
+diff --git a/dom/base/ChromeUtils.h b/dom/base/ChromeUtils.h
+index be32edbc2f..273b43337a 100644
+--- a/dom/base/ChromeUtils.h
++++ b/dom/base/ChromeUtils.h
+@@ -371,6 +371,12 @@ class ChromeUtils {
+       GlobalObject& aGlobal, const nsAString& aWorkerId,
+       const nsAString& aRequest, ErrorResult& aRv);
+ 
++  static uint64_t AgentFoxDebuggeeRealmCount(GlobalObject& aGlobal,
++                                             ErrorResult& aRv);
++
++  static already_AddRefed<Promise> AgentFoxWorkerDebuggeeStatus(
++      GlobalObject& aGlobal, ErrorResult& aRv);
++
+   static bool ShouldResistFingerprinting(
+       GlobalObject& aGlobal, JSRFPTarget aTarget,
+       nsIRFPTargetSetIDL* aOverriddenFingerprintingSettings,
+diff --git a/dom/chrome-webidl/ChromeUtils.webidl b/dom/chrome-webidl/ChromeUtils.webidl
+index 3a8af840a3..a76d52a81e 100644
+--- a/dom/chrome-webidl/ChromeUtils.webidl
++++ b/dom/chrome-webidl/ChromeUtils.webidl
+@@ -935,6 +935,14 @@ partial namespace ChromeUtils {
+   Promise<DOMString> agentFoxWorkerCommand(DOMString workerId,
+                                             DOMString request);
+ 
++  /** Native debuggee diagnostics; does not instantiate a Debugger object. */
++  [Throws]
++  unsigned long long agentFoxDebuggeeRealmCount();
++
++  /** Inspect every registered worker's current realm on its owning thread. */
++  [Throws, NewObject]
++  Promise<sequence<DOMString>> agentFoxWorkerDebuggeeStatus();
++
+   boolean shouldResistFingerprinting(JSRFPTarget target,
+                                      nsIRFPTargetSetIDL? overriddenFingerprintingSettings,
+                                      optional boolean isPBM);
+diff --git a/dom/workers/AgentFoxWorkerRuntime.cpp b/dom/workers/AgentFoxWorkerRuntime.cpp
+index a276ed14bc..b1693cec56 100644
+--- a/dom/workers/AgentFoxWorkerRuntime.cpp
++++ b/dom/workers/AgentFoxWorkerRuntime.cpp
+@@ -10,6 +10,7 @@
+ #include "js/JSON.h"
+ #include "js/Promise.h"
+ #include "js/PropertyAndElement.h"
++#include "js/Realm.h"
+ #include "js/SourceText.h"
+ #include "js/Value.h"
+ #include "mozilla/ClearOnShutdown.h"
+@@ -373,6 +374,36 @@ class WorkerPromiseHandler final : public PromiseNativeHandler {
+ 
+ NS_IMPL_ISUPPORTS0(WorkerPromiseHandler)
+ 
++class WorkerDebuggeeProbe final : public MainThreadWorkerRunnable {
++ public:
++  WorkerDebuggeeProbe(WorkerRequest* aRequest, const nsAString& aWorkerId)
++      : MainThreadWorkerRunnable("AgentFoxWorkerDebuggeeProbe"),
++        mRequest(aRequest),
++        mWorkerId(aWorkerId) {}
++
++ private:
++  ~WorkerDebuggeeProbe() override = default;
++
++  nsresult Cancel() override {
++    mRequest->Abort(u"Worker terminated before debuggee inspection"_ns);
++    return MainThreadWorkerRunnable::Cancel();
++  }
++
++  bool WorkerRun(JSContext* aCx, WorkerPrivate*) override {
++    const bool attached = JS::RealmIsDebuggee(JS::GetCurrentRealmOrNull(aCx));
++    nsString id(mWorkerId);
++    id.ReplaceSubstring(u"\\"_ns, u"\\\\"_ns);
++    id.ReplaceSubstring(u"\""_ns, u"\\\""_ns);
++    mRequest->Complete(
++        u"{\"worker\":\""_ns + id + u"\",\"debuggerAttached\":"_ns +
++        (attached ? u"true}"_ns : u"false}"_ns));
++    return true;
++  }
++
++  RefPtr<WorkerRequest> mRequest;
++  nsString mWorkerId;
++};
++
+ class WorkerCommandRunnable final : public MainThreadWorkerRunnable {
+  public:
+   explicit WorkerCommandRunnable(WorkerRequest* aRequest)
+@@ -619,6 +650,35 @@ already_AddRefed<Promise> AgentFoxWorkerRuntime::Command(
+   return promise.forget();
+ }
+ 
++already_AddRefed<Promise> AgentFoxWorkerRuntime::DebuggeeStatus(
++    nsIGlobalObject* aGlobal, JSContext* aCx, ErrorResult& aRv) {
++  AssertIsOnMainThread();
++  RefPtr<Promise> promise = Promise::Create(aGlobal, aRv);
++  if (aRv.Failed()) {
++    return nullptr;
++  }
++  AutoTArray<RefPtr<Promise>, 16> probes;
++  if (!sWorkers || sWorkers->IsEmpty()) {
++    return Promise::All(aCx, probes, aRv);
++  }
++
++  for (auto iter = sWorkers->Iter(); !iter.Done(); iter.Next()) {
++    RefPtr<Promise> probe = Promise::Create(aGlobal, aRv);
++    if (aRv.Failed()) {
++      return nullptr;
++    }
++    RefPtr<WorkerRequest> request =
++        new WorkerRequest(probe, iter.Key(), u"{}"_ns);
++    RefPtr<WorkerDebuggeeProbe> runnable =
++        new WorkerDebuggeeProbe(request, iter.Key());
++    if (!runnable->Dispatch(iter.Data())) {
++      request->Abort(u"Worker terminated before debuggee inspection"_ns);
++    }
++    probes.AppendElement(probe);
++  }
++  return Promise::All(aCx, probes, aRv);
++}
++
+ void AgentFoxWorkerRuntime::ClearWorkerState(WorkerPrivate* aWorkerPrivate) {
+   aWorkerPrivate->AssertIsOnWorkerThread();
+   auto data = aWorkerPrivate->mWorkerThreadAccessible.Access();
+diff --git a/dom/workers/AgentFoxWorkerRuntime.h b/dom/workers/AgentFoxWorkerRuntime.h
+index 4ef9ae917d..abad1bd27b 100644
+--- a/dom/workers/AgentFoxWorkerRuntime.h
++++ b/dom/workers/AgentFoxWorkerRuntime.h
+@@ -45,6 +45,9 @@ class AgentFoxWorkerRuntime final {
+                                            const nsAString& aRequest,
+                                            ErrorResult& aRv);
+   static void ClearWorkerState(WorkerPrivate* aWorkerPrivate);
++  static already_AddRefed<Promise> DebuggeeStatus(nsIGlobalObject* aGlobal,
++                                                  JSContext* aCx,
++                                                  ErrorResult& aRv);
+   static AgentFoxWorkerRealmState& StateFor(WorkerPrivate* aWorkerPrivate);
+ };
+ 
+diff --git a/js/public/Realm.h b/js/public/Realm.h
+index d21f8d95b4..dd4ac7273a 100644
+--- a/js/public/Realm.h
++++ b/js/public/Realm.h
+@@ -85,6 +85,11 @@ extern JS_PUBLIC_API void SetRealmNameCallback(JSContext* cx,
+ // GC, between collecting the global object and destroying the Realm.
+ extern JS_PUBLIC_API JSObject* GetRealmGlobalOrNull(Realm* realm);
+ 
++// Fixed-purpose diagnostics for embedders. These inspect SpiderMonkey's native
++// realm bookkeeping and do not create or attach a Debugger object.
++extern JS_PUBLIC_API bool RealmIsDebuggee(Realm* realm);
++extern JS_PUBLIC_API size_t CountDebuggeeRealms(JSContext* cx);
++
+ // Initialize standard JS class constructors, prototypes, and any top-level
+ // functions and constants associated with the standard classes (e.g. isNaN
+ // for Number).
+diff --git a/js/src/vm/Realm.cpp b/js/src/vm/Realm.cpp
+index e9959dc153..c68b3c8f53 100644
+--- a/js/src/vm/Realm.cpp
++++ b/js/src/vm/Realm.cpp
+@@ -14,6 +14,7 @@
+ #include "debugger/DebugAPI.h"
+ #include "debugger/Debugger.h"
+ #include "gc/GC.h"
++#include "gc/PublicIterators.h"
+ #include "jit/JitRuntime.h"
+ #include "js/CallAndConstruct.h"      // JS::IsCallable
+ #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+@@ -752,6 +753,18 @@ JS_PUBLIC_API JSObject* JS::GetRealmGlobalOrNull(JS::Realm* realm) {
+   return realm->maybeGlobal();
+ }
+ 
++JS_PUBLIC_API bool JS::RealmIsDebuggee(JS::Realm* realm) {
++  return realm && realm->isDebuggee();
++}
++
++JS_PUBLIC_API size_t JS::CountDebuggeeRealms(JSContext* cx) {
++  size_t count = 0;
++  for (RealmsIter realm(cx->runtime()); !realm.done(); realm.next()) {
++    count += realm->isDebuggee();
++  }
++  return count;
++}
++
+ JS_PUBLIC_API bool JS::InitRealmStandardClasses(JSContext* cx) {
+   MOZ_ASSERT(!cx->zone()->isAtomsZone());
+   AssertHeapIsIdle();
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
+index d9c3beb962..16a8803f5c 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
+@@ -171,6 +171,25 @@ class WorkerListenerRegistry extends EventEmitter {
+ // to broadcast corresponding events.
+ export const workerListenerRegistry = new WorkerListenerRegistry();
+ 
++export async function getDebuggeeStatus() {
++  const processes = [];
++  for (const process of ChromeUtils.getAllDOMProcesses()) {
++    try {
++      processes.push(await process.getActor("WebDriverWorkerListener").sendQuery(
++        "WebDriverWorkerListenerParent:debuggeeStatus"
++      ));
++    } catch (error) {
++      processes.push({
++        error: String(error),
++        pid: null,
++        processDebuggeeRealms: null,
++        workers: [],
++      });
++    }
++  }
++  return processes;
++}
++
+ export async function getWorkerConsoleSnapshots() {
+   const values = [];
+   for (const process of ChromeUtils.getAllDOMProcesses()) {
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
+index e96e2a3e21..76b23284f1 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
+@@ -129,6 +129,21 @@ export class WebDriverWorkerListenerChild extends JSProcessActorChild {
+         // Logic is handled in actorCreated.
+         break;
+       }
++      case "WebDriverWorkerListenerParent:debuggeeStatus": {
++        const rawWorkers = await ChromeUtils.agentFoxWorkerDebuggeeStatus();
++        const workers = Array.from(rawWorkers, value => {
++          const object = value?.wrappedJSObject || value;
++          return {
++            debuggerAttached: Boolean(object?.debuggerAttached),
++            worker: String(object?.worker || ""),
++          };
++        });
++        return {
++          pid: Services.appinfo.processID,
++          processDebuggeeRealms: ChromeUtils.agentFoxDebuggeeRealmCount(),
++          workers,
++        };
++      }
+       case "WebDriverWorkerListenerParent:workerConsoleSnapshot": {
+         const entries = ["SharedWorker", "ServiceWorker"].flatMap(type =>
+           lazy.ConsoleAPIStorage.getEvents(type).slice(-64).map(message => ({
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index 93c44c8f37..ecadd7e9c6 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -23,6 +23,7 @@ remote.jar:
+ 
+   # AgentFox vendor root modules
+   content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs (modules/root/agentfox/browser.sys.mjs)
++  content/webdriver-bidi/modules/root/agentfox/debug.sys.mjs (modules/root/agentfox/debug.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs (modules/root/agentfox/dom.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs (modules/root/agentfox/resource.sys.mjs)
+ 
+@@ -49,6 +50,7 @@ remote.jar:
+   content/webdriver-bidi/modules/windowglobal/network.sys.mjs (modules/windowglobal/network.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/script.sys.mjs (modules/windowglobal/script.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs (modules/windowglobal/agentfox/browser.sys.mjs)
++  content/webdriver-bidi/modules/windowglobal/agentfox/debug.sys.mjs (modules/windowglobal/agentfox/debug.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs (modules/windowglobal/agentfox/dom.sys.mjs)
+ 
+   # WebDriver BiDi windowglobal-in-root modules
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index 4e742e2575..ae9ac6fee0 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -20,6 +20,8 @@ export const modules = {
+ ChromeUtils.defineESModuleGetters(modules.root.agentfox, {
+   browser:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs",
++  debug:
++    "chrome://remote/content/webdriver-bidi/modules/root/agentfox/debug.sys.mjs",
+   dom:"chrome://remote/content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs",
+   resource:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/resource.sys.mjs",
+@@ -66,6 +68,7 @@ ChromeUtils.defineESModuleGetters(modules["windowglobal-in-root"], {
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+ ChromeUtils.defineESModuleGetters(modules.windowglobal.agentfox,{
+   browser:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs",
++  debug:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/debug.sys.mjs",
+   dom:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs",
+ });
+ 
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/debug.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/debug.sys.mjs
+new file mode 100644
+index 0000000000..e8d60e0f2f
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/root/agentfox/debug.sys.mjs
+@@ -0,0 +1,229 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/RootBiDiModule.sys.mjs";
++import { getDebuggeeStatus } from "chrome://remote/content/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs";
++
++const MAX_PARAMETERS = 2 * 1024 * 1024;
++const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
++const MAX_HEAP_CHUNK = 4 * 1024 * 1024;
++const MAX_HEAPS = 8;
++const MAX_HEAP_TOTAL_BYTES = 1024 * 1024 * 1024;
++const HEAP_BREAKDOWN = {
++  by: "coarseType",
++  objects: { by: "objectClass" },
++  scripts: { by: "internalType" },
++  strings: { by: "internalType" },
++  other: { by: "internalType" },
++};
++
++class DebugModule extends RootBiDiModule {
++  #heaps = new Map();
++
++  destroy() {
++    for (const record of this.#heaps.values()) {
++      IOUtils.remove(record.path, { ignoreAbsent: true }).catch(() => {});
++    }
++    this.#heaps.clear();
++  }
++
++  #bounded(value) {
++    if (new TextEncoder().encode(JSON.stringify(value)).byteLength > MAX_OUTPUT_BYTES) {
++      throw new Error("debug result exceeds 2 MiB; lower the requested limit");
++    }
++    return value;
++  }
++
++  async #runHeap(action, options, record) {
++    const { path } = record;
++    switch (action) {
++      case "heap-census": {
++        const count = { by: "count", count: true, bytes: true };
++        const breakdown = {
++          by: "coarseType",
++          objects: { by: "objectClass", then: count, other: count },
++          scripts: { by: "internalType", then: count },
++          strings: { by: "internalType", then: count },
++          other: { by: "internalType", then: count },
++        };
++        return this.#bounded({
++          heap: options.heap,
++          census: ChromeUtils.readHeapSnapshot(path).takeCensus({ breakdown }),
++        });
++      }
++      case "heap-dominator": {
++        const snapshot = ChromeUtils.readHeapSnapshot(path);
++        const tree = snapshot.computeDominatorTree();
++        const node = options.node === undefined ? tree.root : Number(options.node);
++        const offset = Math.max(0, Number(options.offset) || 0);
++        const limit = Math.min(512, Math.max(1, Number(options.limit) || 100));
++        const ids = tree.getImmediatelyDominated(node) || [];
++        const children = ids.slice(offset, offset + limit).map(id => ({
++          id: String(id),
++          retainedSize: tree.getRetainedSize(id),
++          description: snapshot.describeNode(HEAP_BREAKDOWN, id),
++        }));
++        return {
++          heap: options.heap,
++          node: String(node),
++          retainedSize: tree.getRetainedSize(node),
++          children,
++          total: ids.length,
++          continuation:
++            offset + limit < ids.length ? { offset: offset + limit, limit } : null,
++        };
++      }
++      case "heap-object":
++        return {
++          heap: options.heap,
++          object: ChromeUtils.readHeapSnapshot(path).describeNode(
++            HEAP_BREAKDOWN,
++            Number(options.node)
++          ),
++        };
++      case "heap-retaining-paths": {
++        const node = Number(options.node);
++        if (!Number.isSafeInteger(node) || node < 1) {
++          throw new Error("a positive heap node ID is required");
++        }
++        const maxPaths = Math.min(16, Math.max(1, Number(options.limit) || 4));
++        const snapshot = ChromeUtils.readHeapSnapshot(path);
++        const root = snapshot.computeDominatorTree().root;
++        const found = snapshot.computeShortestPaths(root, [node], maxPaths).get(node) || [];
++        const paths = found.map(foundPath =>
++          foundPath.slice(0, 256).map(part => ({
++            edge: String(part.edge ?? "").slice(0, 4096),
++            predecessor: String(part.predecessor),
++          }))
++        );
++        return this.#bounded({
++          heap: options.heap,
++          node: String(node),
++          paths,
++          truncated: found.some(foundPath => foundPath.length > 256),
++          bounds: { maxPaths: 16, maxEdgesPerPath: 256, maxEdgeChars: 4096 },
++        });
++      }
++      case "heap-read": {
++        const stat = await IOUtils.stat(path);
++        const offset = Math.min(stat.size, Math.max(0, Number(options.offset) || 0));
++        const maxBytes = Math.min(
++          MAX_HEAP_CHUNK,
++          Math.max(1, Number(options.maxBytes) || MAX_HEAP_CHUNK)
++        );
++        const bytes = await IOUtils.read(path, { offset, maxBytes });
++        return {
++          heap: options.heap,
++          offset,
++          bytes: ChromeUtils.base64URLEncode(bytes, { pad: true }),
++          capturedBytes: bytes.length,
++          totalBytes: stat.size,
++          eof: offset + bytes.length >= stat.size,
++        };
++      }
++      case "heap-delete":
++        await IOUtils.remove(path, { ignoreAbsent: true });
++        this.#heaps.delete(options.heap);
++        return { deleted: true, heap: options.heap };
++      default:
++        throw new Error(`unsupported heap action ${action}`);
++    }
++  }
++
++  async run(options = {}) {
++    const { context } = options;
++    if (typeof context !== "string" || !context) {
++      throw new Error("debug context must be a non-empty string");
++    }
++    if (new TextEncoder().encode(JSON.stringify(options)).byteLength > MAX_PARAMETERS) {
++      throw new Error("debug parameters exceed 2 MiB");
++    }
++    const action = options.action || "status";
++    if (action === "debuggee-status") {
++      const processes = await getDebuggeeStatus();
++      const processDebuggeeRealms = processes.reduce(
++        (total, process) => total + (Number(process.processDebuggeeRealms) || 0),
++        0
++      );
++      const workers = processes.flatMap(process => process.workers || []);
++      return this.#bounded({
++        debuggerAttachedRealms: processDebuggeeRealms,
++        debuggerAttachedWorkers: workers.filter(worker => worker.debuggerAttached).length,
++        debuggerAttached: processDebuggeeRealms > 0 || workers.some(worker => worker.debuggerAttached),
++        processes,
++        coverage: {
++          processRuntimes: "all live DOM and parent process SpiderMonkey runtimes",
++          realms: "all realms in each inspected runtime",
++          workers: "all registered dedicated, shared, and service worker globals on their owning threads",
++          unavailableProcesses: processes.filter(process => process.error).length,
++        },
++        diagnosticCreatesDebugger: false,
++      });
++    }
++    if (action.startsWith("heap-") && action !== "heap-snapshot") {
++      const record = this.#heaps.get(options.heap);
++      if (!record) {
++        if (action === "heap-delete") {
++          return { deleted: false, heap: options.heap };
++        }
++        throw new Error("unknown heap ID");
++      }
++      if (record.context !== context) {
++        throw new Error("unknown heap ID for this window context");
++      }
++      return this.#runHeap(action, options, record);
++    }
++
++    const navigable = this._getNavigable(context);
++    if (action === "heap-snapshot" && this.#heaps.size >= MAX_HEAPS) {
++      await this._forwardToWindowGlobal("run", navigable.id, {
++        action: "stop",
++        context,
++      });
++      throw new Error(`heap snapshot handle limit reached (${MAX_HEAPS})`);
++    }
++    const result = await this._forwardToWindowGlobal("run", navigable.id, options);
++    if (action === "heap-snapshot") {
++      if (typeof result.path !== "string") {
++        throw new Error("heap snapshot returned no private file path");
++      }
++      const path = result.path;
++      try {
++        const stat = await IOUtils.stat(path);
++        const maxBytes = Math.min(
++          MAX_HEAP_TOTAL_BYTES,
++          Math.max(1024 * 1024, Number(options.maxBytes) || 256 * 1024 * 1024)
++        );
++        if (stat.size > maxBytes) {
++          throw new Error(`heap snapshot exceeds the ${maxBytes} byte bound`);
++        }
++        const retainedBytes = [...this.#heaps.values()].reduce(
++          (total, record) => total + record.bytes,
++          0
++        );
++        if (retainedBytes + stat.size > MAX_HEAP_TOTAL_BYTES) {
++          throw new Error(
++            `retained heap snapshots exceed the ${MAX_HEAP_TOTAL_BYTES} byte aggregate bound`
++          );
++        }
++        await IOUtils.setPermissions(path, 0o600);
++        this.#heaps.set(result.heap, { bytes: stat.size, context, path });
++        result.bytes = stat.size;
++        delete result.path;
++      } catch (error) {
++        await IOUtils.remove(path, { ignoreAbsent: true });
++        throw error;
++      }
++    } else if (action === "status") {
++      result.heapCount = this.#heaps.size;
++      result.heapBounds = {
++        maxHandles: MAX_HEAPS,
++        maxTotalBytes: MAX_HEAP_TOTAL_BYTES,
++      };
++    }
++    return result;
++  }
++}
++
++export const debug = DebugModule;
+diff --git a/remote/webdriver-bidi/modules/windowglobal/agentfox/debug.sys.mjs b/remote/webdriver-bidi/modules/windowglobal/agentfox/debug.sys.mjs
+new file mode 100644
+index 0000000000..a322258cf8
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/windowglobal/agentfox/debug.sys.mjs
+@@ -0,0 +1,521 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { WindowGlobalBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/WindowGlobalBiDiModule.sys.mjs";
++
++const { addDebuggerToGlobal } = ChromeUtils.importESModule(
++  "resource://gre/modules/jsdebugger.sys.mjs"
++);
++addDebuggerToGlobal(globalThis);
++
++const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
++const MAX_SOURCES = 10000;
++const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
++const MAX_HEAPS = 8;
++const MAX_HEAP_TOTAL_BYTES = 1024 * 1024 * 1024;
++
++class DebugModule extends WindowGlobalBiDiModule {
++  #breakpoints = new Map();
++  #breakpointSequence = 0;
++  #dbg = null;
++  #debuggee = null;
++  #paused = null;
++  #sourceIds = new Map();
++  #sources = new Map();
++  #sourceSequence = 0;
++  #watchSequence = 0;
++  #watches = new Map();
++
++  destroy() {
++    this.#stop();
++  }
++
++  #enabled() {
++    const value = Services.env.get("AGENTFOX_DEBUG_ACCESS").toLowerCase();
++    if (!["1", "true", "on"].includes(value)) {
++      throw new Error("forensic debugging requires AGENTFOX_DEBUG_ACCESS=1");
++    }
++  }
++
++  #ensure() {
++    this.#enabled();
++    if (this.#dbg) {
++      return;
++    }
++    this.#dbg = new Debugger();
++    this.#dbg.allowUnobservedAsmJS = true;
++    this.#dbg.allowUnobservedWasm = true;
++    this.#dbg.collectCoverageInfo = true;
++    this.#dbg.uncaughtExceptionHook = error => console.error("AgentFox debugger hook", error);
++    this.#dbg.onNewScript = script => {
++      if (script.source) this.#rememberSource(script.source, script);
++    };
++    this.#debuggee = this.#dbg.addDebuggee(this.messageHandler.window);
++  }
++
++  #armEnterFrame(callback) {
++    this.#dbg.collectCoverageInfo = false;
++    this.#dbg.onEnterFrame = frame => {
++      this.#dbg.onEnterFrame = undefined;
++      this.#dbg.collectCoverageInfo = true;
++      return callback(frame);
++    };
++  }
++
++  #stop() {
++    if (this.#paused) {
++      try {
++        this.#paused.frame.onStep = undefined;
++        this.#paused.frame.onPop = undefined;
++        Cc["@mozilla.org/jsinspector;1"].getService(Ci.nsIJSInspector).exitNestedEventLoop();
++      } catch {}
++      this.#paused = null;
++    }
++    for (const breakpoint of this.#breakpoints.values()) {
++      for (const script of breakpoint.scripts) {
++        try { script.clearBreakpoint(breakpoint.handler); } catch {}
++      }
++    }
++    this.#breakpoints.clear();
++    this.#watches.clear();
++    if (this.#dbg) {
++      this.#dbg.collectCoverageInfo = false;
++      this.#dbg.onEnterFrame = undefined;
++      this.#dbg.onNewScript = undefined;
++      this.#dbg.removeAllDebuggees();
++      this.#dbg = null;
++      this.#debuggee = null;
++    }
++    this.#sourceIds.clear();
++    this.#sources.clear();
++  }
++
++  #bounded(value) {
++    const text = JSON.stringify(value);
++    if (new TextEncoder().encode(text).byteLength > MAX_OUTPUT_BYTES) {
++      throw new Error("debug result exceeds 2 MiB; lower the requested limit");
++    }
++    return value;
++  }
++
++  #grip(value, depth = 0) {
++    if (value === null || ["boolean", "number", "string", "undefined"].includes(typeof value)) {
++      if (typeof value === "string") {
++        const bytes = new TextEncoder().encode(value);
++        return { type: "string", value: new TextDecoder().decode(bytes.slice(0, 65536)), truncated: bytes.length > 65536 };
++      }
++      return { type: typeof value, value: value ?? null };
++    }
++    if (typeof value === "object" && value?.class) {
++      let nodeId = null;
++      try { nodeId = String(ChromeUtils.getObjectNodeId(value.unsafeDereference())); } catch {}
++      const result = {
++        type: "object",
++        class: value.class,
++        callable: Boolean(value.callable),
++        name: value.name || null,
++        nodeId,
++      };
++      if (depth < 1) {
++        const properties = {};
++        for (const name of value.getOwnPropertyNames().slice(0, 128)) {
++          try {
++            const descriptor = value.getOwnPropertyDescriptor(name);
++            properties[name] = descriptor && "value" in descriptor
++              ? this.#grip(descriptor.value, depth + 1)
++              : { type: "accessor", getter: Boolean(descriptor?.get), setter: Boolean(descriptor?.set) };
++          } catch {
++            properties[name] = { type: "unavailable" };
++          }
++        }
++        result.properties = properties;
++      }
++      return result;
++    }
++    return { type: "unavailable", value: String(value) };
++  }
++
++  #environment(environment, maxScopes = 16) {
++    const scopes = [];
++    let current = environment;
++    while (current && scopes.length < maxScopes) {
++      const variables = {};
++      for (const name of current.names().slice(0, 256)) {
++        try { variables[name] = this.#grip(current.getVariable(name)); }
++        catch { variables[name] = { type: "unavailable" }; }
++      }
++      scopes.push({ type: current.type, callee: current.callee?.name || null, variables });
++      current = current.parent;
++    }
++    return scopes;
++  }
++
++  #watchValues(frame) {
++    const values = [];
++    for (const [id, expression] of this.#watches) {
++      try {
++        const completion = frame.eval(expression);
++        values.push({
++          id,
++          expression,
++          status: "throw" in completion ? "throw" : "normal",
++          value: this.#grip("throw" in completion ? completion.throw : completion.return),
++        });
++      } catch (error) {
++        values.push({ id, expression, status: "unavailable", error: String(error) });
++      }
++    }
++    return values;
++  }
++
++  #frameSnapshot(frame, reason, breakpoint = null) {
++    const frames = [];
++    let current = frame;
++    while (current && frames.length < 32) {
++      frames.push({
++        callee: current.callee?.name || null,
++        column: current.script?.getOffsetMetadata(current.offset)?.columnNumber ?? null,
++        line: current.script?.getOffsetLocation(current.offset)?.lineNumber ?? null,
++        offset: current.offset,
++        source: current.script ? this.#rememberSource(current.script.source, current.script) : null,
++        type: current.type,
++      });
++      current = current.older;
++    }
++    return {
++      breakpoint,
++      frames,
++      reason,
++      scopes: this.#environment(frame.environment),
++      watches: this.#watchValues(frame),
++    };
++  }
++
++  #pause(frame, breakpoint, reason = "breakpoint") {
++    if (this.#paused) {
++      return undefined;
++    }
++    this.#paused = { breakpoint, frame, snapshot: this.#frameSnapshot(frame, reason, breakpoint) };
++    const inspector = Cc["@mozilla.org/jsinspector;1"].getService(Ci.nsIJSInspector);
++    inspector.enterNestedEventLoop(this);
++    this.#paused = null;
++    return undefined;
++  }
++
++  #rememberSource(source, script = null) {
++    let id = this.#sourceIds.get(source);
++    if (!id) {
++      id = `source-${++this.#sourceSequence}`;
++      this.#sourceIds.set(source, id);
++      this.#sources.set(id, { source, scripts: [] });
++    }
++    const record = this.#sources.get(id);
++    if (script && !record.scripts.includes(script)) {
++      record.scripts.push(script);
++    }
++    return id;
++  }
++
++  #sourceEntry(id, record) {
++    const script = record.scripts[0];
++    const source = record.source;
++    let textBytes = null;
++    try { textBytes = new TextEncoder().encode(source.text).byteLength; } catch {}
++    const url = source.displayURL || script?.url || source.url || null;
++    const introductionType = source.introductionType || null;
++    const category = script?.format === "wasm"
++      ? "wasm"
++      : String(url || "").startsWith("blob:")
++        ? "blob"
++        : String(url || "").startsWith("data:")
++          ? "data"
++          : ["eval", "Function", "debugger eval"].includes(introductionType)
++            ? "eval"
++            : introductionType?.toLowerCase().includes("module")
++              ? "module"
++              : "classic";
++    return {
++      id,
++      category,
++      displayURL: source.displayURL || null,
++      format: script?.format || null,
++      introductionType,
++      lineCount: script?.lineCount || null,
++      sourceMapURL: source.sourceMapURL || null,
++      startLine: script?.startLine || null,
++      textBytes,
++      url,
++    };
++  }
++
++  #refreshSources() {
++    if (!this.#dbg) throw new Error("forensic debugger is not attached; run debug start first");
++    for (const script of this.#dbg.findScripts().slice(0, MAX_SOURCES)) {
++      if (script.source) {
++        this.#rememberSource(script.source, script);
++      }
++    }
++  }
++
++  async run(options = {}) {
++    this.#enabled();
++    const action = options.action || "status";
++    if (new TextEncoder().encode(JSON.stringify(options)).byteLength > MAX_OUTPUT_BYTES) {
++      throw new Error("debug parameters exceed 2 MiB");
++    }
++    if (!["status", "start", "stop"].includes(action) && !action.startsWith("heap-") && !this.#dbg) {
++      throw new Error("forensic debugger is not attached; run debug start first");
++    }
++    switch (action) {
++      case "status":
++        return {
++          debuggerAttached: Boolean(this.#dbg),
++          devToolsOpened: ChromeUtils.isDevToolsOpened(),
++          paused: Boolean(this.#paused),
++          breakpointCount: this.#breakpoints.size,
++          heapCount: 0,
++          heapBounds: { maxHandles: MAX_HEAPS, maxTotalBytes: MAX_HEAP_TOTAL_BYTES },
++          cleanup: "explicit stop, navigation, session close, or process loss",
++          scope: "window-context",
++          workerDebugging: false,
++        };
++      case "start":
++        this.#ensure();
++        return {
++          debuggerAttached: true,
++          devToolsOpened: ChromeUtils.isDevToolsOpened(),
++          cleanup: "explicit stop, navigation, session close, or process loss",
++          scope: "window-context",
++          workerDebugging: false,
++        };
++      case "sources": {
++        this.#refreshSources();
++        const offset = Math.max(0, Number(options.offset) || 0);
++        const limit = Math.min(1000, Math.max(1, Number(options.limit) || 100));
++        const all = [...this.#sources].map(([id, record]) => this.#sourceEntry(id, record));
++        return this.#bounded({
++          debuggerAttached: true,
++          sources: all.slice(offset, offset + limit),
++          total: all.length,
++          continuation: offset + limit < all.length ? { offset: offset + limit, limit } : null,
++        });
++      }
++      case "source": {
++        this.#refreshSources();
++        const record = this.#sources.get(options.source);
++        if (!record) { throw new Error("unknown source ID"); }
++        let text;
++        try { text = record.source.text; } catch { throw new Error("source text is unavailable"); }
++        const bytes = new TextEncoder().encode(text);
++        const offset = Math.min(bytes.length, Math.max(0, Number(options.offset) || 0));
++        const maxBytes = Math.min(MAX_SOURCE_BYTES, Math.max(1, Number(options.maxBytes) || MAX_SOURCE_BYTES));
++        const captured = bytes.slice(offset, offset + maxBytes);
++        return { source: options.source, offset, text: new TextDecoder().decode(captured), totalBytes: bytes.length, truncated: offset + captured.length < bytes.length };
++      }
++      case "search": {
++        this.#refreshSources();
++        const query = String(options.query || "");
++        if (!query || query.length > 4096) { throw new Error("query must contain 1 through 4096 characters"); }
++        const limit = Math.min(1000, Math.max(1, Number(options.limit) || 100));
++        const matches = [];
++        for (const [id, record] of this.#sources) {
++          let text;
++          try { text = record.source.text; } catch { continue; }
++          let position = 0;
++          while (matches.length < limit && (position = text.indexOf(query, position)) !== -1) {
++            const before = text.slice(0, position);
++            matches.push({ source: id, line: before.split("\n").length, column: position - before.lastIndexOf("\n") - 1 });
++            position += query.length;
++          }
++        }
++        return { matches, truncated: matches.length === limit };
++      }
++      case "breakpoint-add": {
++        if (this.#breakpoints.size >= 1024) throw new Error("breakpoint limit reached");
++        this.#refreshSources();
++        const record = this.#sources.get(options.source);
++        const line = Number(options.line);
++        if (!record || !Number.isInteger(line) || line < 1) { throw new Error("source and positive line are required"); }
++        const id = `breakpoint-${++this.#breakpointSequence}`;
++        const handler = { hit: frame => this.#pause(frame, id) };
++        const scripts = [];
++        for (const script of record.scripts) {
++          const points = script.getPossibleBreakpoints({ line });
++          const point = Number.isInteger(options.column)
++            ? points.find(value => value.columnNumber >= options.column)
++            : points[0];
++          if (point) {
++            script.setBreakpoint(point.offset, handler);
++            scripts.push(script);
++          }
++        }
++        if (!scripts.length) { throw new Error("no breakable location exists on that line"); }
++        this.#breakpoints.set(id, { handler, scripts });
++        return { breakpoint: id, debuggerAttached: true, locations: scripts.length };
++      }
++      case "breakpoints":
++        return {
++          breakpoints: [...this.#breakpoints].map(([id, record]) => ({ id, locations: record.scripts.length })),
++          total: this.#breakpoints.size,
++          bounds: { maxBreakpoints: 1024 },
++        };
++      case "breakpoint-remove": {
++        const record = this.#breakpoints.get(options.breakpoint);
++        if (!record) { throw new Error("unknown breakpoint ID"); }
++        for (const script of record.scripts) { script.clearBreakpoint(record.handler); }
++        this.#breakpoints.delete(options.breakpoint);
++        return { breakpoint: options.breakpoint, removed: true };
++      }
++      case "pause": {
++        if (this.#paused) return { armed: false, paused: true };
++        this.#armEnterFrame(frame => this.#pause(frame, null, "manual"));
++        return { armed: true, debuggerAttached: true, paused: false };
++      }
++      case "paused":
++      case "frames":
++      case "scopes":
++        return this.#paused ? this.#bounded({ paused: true, ...this.#paused.snapshot }) : { paused: false };
++      case "watch": {
++        const operation = options.operation || "list";
++        if (operation === "add") {
++          const expression = String(options.expression || "");
++          if (!expression || expression.length > 65536 || this.#watches.size >= 64) {
++            throw new Error("watch expression must contain 1..65536 characters and at most 64 watches may exist");
++          }
++          const id = `watch-${++this.#watchSequence}`;
++          this.#watches.set(id, expression);
++          return { added: true, expression, watch: id, mutation: true, trustedInput: false };
++        }
++        if (operation === "remove") {
++          return { removed: this.#watches.delete(options.watch), watch: options.watch, mutation: true, trustedInput: false };
++        }
++        return { watches: [...this.#watches].map(([id, expression]) => ({ id, expression })), total: this.#watches.size, bounds: { maxWatches: 64, maxExpressionChars: 65536 } };
++      }
++      case "coverage": {
++        this.#refreshSources();
++        const source = options.source ? this.#sources.get(options.source) : null;
++        if (options.source && !source) throw new Error("unknown source ID");
++        const scripts = source ? source.scripts : this.#dbg.findScripts().slice(0, MAX_SOURCES);
++        const offset = Math.max(0, Number(options.offset) || 0);
++        const limit = Math.min(10000, Math.max(1, Number(options.limit) || 1000));
++        const entries = [];
++        let skipped = 0, totalObserved = 0;
++        for (const script of scripts) {
++          let coverage;
++          try { coverage = script.getOffsetsCoverage() || []; } catch { continue; }
++          for (const point of coverage) {
++            if (skipped++ < offset) continue;
++            totalObserved++;
++            if (entries.length < limit) {
++              entries.push({
++                column: point.columnNumber,
++                count: point.count,
++                line: point.lineNumber,
++                offset: point.offset,
++                source: script.source ? this.#rememberSource(script.source, script) : null,
++              });
++            }
++          }
++        }
++        return this.#bounded({
++          coverage: entries,
++          debuggerAttached: true,
++          continuation: entries.length === limit ? { offset: offset + entries.length, limit } : null,
++          instrumentationStartedOnAttach: true,
++          observedAfterOffset: totalObserved,
++          truncated: entries.length === limit,
++        });
++      }
++      case "evaluate": {
++        if (!this.#paused) { throw new Error("the target is not paused"); }
++        const completion = this.#paused.frame.eval(String(options.expression || ""));
++        if ("throw" in completion) { return { evaluationStatus: "throw", result: this.#grip(completion.throw) }; }
++        return { evaluationStatus: "normal", result: this.#grip(completion.return) };
++      }
++      case "set-variable": {
++        if (!this.#paused) { throw new Error("the target is not paused"); }
++        const scope = Math.max(0, Number(options.scope) || 0);
++        let environment = this.#paused.frame.environment;
++        for (let index = 0; index < scope && environment; index++) { environment = environment.parent; }
++        if (!environment) { throw new Error("scope index is out of range"); }
++        const name = String(options.name || "");
++        if (!environment.names().includes(name)) { throw new Error("variable is not present in that scope"); }
++        environment.setVariable(name, options.value);
++        return { mutation: true, name, scope, trustedInput: false, value: this.#grip(environment.getVariable(name)) };
++      }
++      case "resume": {
++        if (!this.#paused) { return { paused: false, resumed: false }; }
++        Cc["@mozilla.org/jsinspector;1"].getService(Ci.nsIJSInspector).exitNestedEventLoop();
++        return { paused: false, resumed: true };
++      }
++      case "step":
++      case "step-over":
++      case "step-in":
++      case "step-out": {
++        if (!this.#paused) { throw new Error("the target is not paused"); }
++        const frame = this.#paused.frame;
++        const mode = action === "step" ? "step-over" : action;
++        if (mode === "step-out") {
++          const older = frame.older;
++          if (!older) throw new Error("cannot step out of the oldest frame");
++          frame.onPop = () => {
++            frame.onPop = undefined;
++            older.onStep = () => {
++              older.onStep = undefined;
++              return this.#pause(older, null, "step-out");
++            };
++          };
++        } else if (mode === "step-in") {
++          const stop = next => {
++            frame.onStep = undefined;
++            if (this.#dbg.onEnterFrame) {
++              this.#dbg.onEnterFrame = undefined;
++              this.#dbg.collectCoverageInfo = true;
++            }
++            return this.#pause(next, null, "step-in");
++          };
++          frame.onStep = () => stop(frame);
++          this.#armEnterFrame(entered => stop(entered));
++        } else {
++          frame.onStep = () => {
++            frame.onStep = undefined;
++            return this.#pause(frame, null, "step-over");
++          };
++        }
++        Cc["@mozilla.org/jsinspector;1"].getService(Ci.nsIJSInspector).exitNestedEventLoop();
++        return { mode, resumed: true, step: true };
++      }
++      case "heap-snapshot": {
++        this.#ensure();
++        try {
++          return {
++            heap: `heap-${crypto.randomUUID()}`,
++            debuggerAttached: false,
++            debuggerAttachedDuringCapture: true,
++            format: "fxsnapshot",
++            path: ChromeUtils.saveHeapSnapshot({ debugger: this.#dbg }),
++            scope: "window-context",
++            bounds: { maxHandles: MAX_HEAPS, maxTotalBytes: MAX_HEAP_TOTAL_BYTES },
++          };
++        } finally {
++          this.#stop();
++        }
++      }
++      case "heap-census":
++      case "heap-dominator":
++      case "heap-object":
++      case "heap-retaining-paths":
++      case "heap-read":
++      case "heap-delete":
++        throw new Error("detached heap operations must be handled by the root debug module");
++      case "stop":
++        this.#stop();
++        return { debuggerAttached: false, stopped: true };
++      default:
++        throw new Error(`unsupported debug action ${action}`);
++    }
++  }
++}
++
++export const debug = DebugModule;

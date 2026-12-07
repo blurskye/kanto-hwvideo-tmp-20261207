@@ -1,0 +1,22 @@
+{"vectors": [
+  {"seed": "kanto", "shape": "blob", "color": "#f7891f", "light": false, "eyes": "curious", "blinkDelay": 0},
+  {"seed": "research-companion", "shape": "squircle", "color": "#2f74f0", "light": false, "eyes": "focused", "blinkDelay": 2.6},
+  {"seed": "juno", "shape": "diamond", "color": "#8b5cf6", "light": false, "eyes": "chill", "blinkDelay": 3.3},
+  {"seed": "tinker", "shape": "squircle", "color": "#ef4f9a", "light": false, "eyes": "curious", "blinkDelay": 0.3},
+  {"seed": "quill", "shape": "blob", "color": "#12b5c4", "light": false, "eyes": "focused", "blinkDelay": 2.8},
+  {"seed": "beacon", "shape": "cloud", "color": "#22c983", "light": false, "eyes": "quirky", "blinkDelay": 1.3},
+  {"seed": "forge", "shape": "diamond", "color": "#f6c234", "light": true, "eyes": "calm", "blinkDelay": 4.4},
+  {"seed": "scout", "shape": "cloud", "color": "#2f74f0", "light": false, "eyes": "curious", "blinkDelay": 2.4},
+  {"seed": "atlas", "shape": "squircle", "color": "#f25c4a", "light": false, "eyes": "chill", "blinkDelay": 3.6},
+  {"seed": "nova", "shape": "squircle", "color": "#12b5c4", "light": false, "eyes": "friendly", "blinkDelay": 0.5},
+  {"seed": "pixel", "shape": "squircle", "color": "#f25c4a", "light": false, "eyes": "quirky", "blinkDelay": 2.8},
+  {"seed": "ember", "shape": "blob", "color": "#f25c4a", "light": false, "eyes": "chill", "blinkDelay": 2.5},
+  {"seed": "harbor", "shape": "diamond", "color": "#8fd448", "light": true, "eyes": "focused", "blinkDelay": 0.8},
+  {"seed": "sprout", "shape": "blob", "color": "#5cc8fa", "light": true, "eyes": "chill", "blinkDelay": 3.3},
+  {"seed": "lumen", "shape": "squircle", "color": "#22c983", "light": false, "eyes": "curious", "blinkDelay": 1.2},
+  {"seed": "orbit", "shape": "blob", "color": "#8b5cf6", "light": false, "eyes": "focused", "blinkDelay": 1.6},
+  {"seed": "maple", "shape": "cloud", "color": "#8fd448", "light": true, "eyes": "calm", "blinkDelay": 3.3},
+  {"seed": "cobalt", "shape": "squircle", "color": "#ef4f9a", "light": false, "eyes": "curious", "blinkDelay": 4.9},
+  {"seed": "", "shape": "squircle", "color": "#f6c234", "light": true, "eyes": "curious", "blinkDelay": 2.2},
+  {"seed": "x7k2m9q1", "shape": "blob", "color": "#8b5cf6", "light": false, "eyes": "friendly", "blinkDelay": 2.7}
+]}

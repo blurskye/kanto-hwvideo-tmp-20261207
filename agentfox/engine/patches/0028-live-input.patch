@@ -1,0 +1,1571 @@
+From 2cddedd4cfb73349421f54f7fe83ff7b40bfc682 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:32:26 +0600
+Subject: [PATCH] Live input from the host for an embedded window
+
+---
+ .../AgentFoxVideoStream.cpp                   |  51 +-
+ widget/AgentFoxInput.cpp                      | 939 ++++++++++++++++++
+ widget/AgentFoxInput.h                        | 143 +++
+ widget/cocoa/nsCocoaWindow.mm                 |   8 +
+ widget/moz.build                              |   2 +
+ widget/nsIWidget.h                            |   4 +
+ widget/tests/gtest/TestAgentFoxInput.cpp      | 248 +++++
+ widget/tests/gtest/moz.build                  |   1 +
+ 8 files changed, 1393 insertions(+), 3 deletions(-)
+ create mode 100644 widget/AgentFoxInput.cpp
+ create mode 100644 widget/AgentFoxInput.h
+ create mode 100644 widget/tests/gtest/TestAgentFoxInput.cpp
+
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 099cb613ff..1eec5cde02 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -26,6 +26,7 @@
+ #include "mozilla/Compression.h"
+ #include "mozilla/gfx/2D.h"
+ #include "mozilla/webrender/RenderCompositor.h"
++#include "mozilla/widget/AgentFoxInput.h"
+ #include "prinrval.h"
+ #include "prthread.h"
+ #if defined(XP_WIN) && defined(MOZ_WMF)
+@@ -59,6 +60,9 @@ constexpr uint8_t kFrame = 'F';   // u8 key, u16 w, u16 h, u64 captured, u64
+                                   // AVCC NALs
+ constexpr uint8_t kError = 'E';   // short reason
+ constexpr uint8_t kVerdict = 'V';  // what a wheel at the pointer does
++// u32 seq, u64 handled (AgentFoxMonotonicMicros): a live input message is
++// done (AgentFoxInput.h).
++constexpr uint8_t kAck = 'A';
+ constexpr uint8_t kVersion = 3;
+ 
+ // Layers: a host that composites WebRender's tiles itself. Host command:
+@@ -274,6 +278,7 @@ class Stream final {
+   void Submit(Picture&& aPicture);
+   void Forget(wr::WindowId aWindowId);
+   void SendVerdict(const layers::agentfox::Verdict& aVerdict);
++  void Ack(uint32_t aSeq);
+ 
+   // Layers. Render thread.
+   bool LayersWatching(wr::WindowId aWindowId);
+@@ -297,6 +302,7 @@ class Stream final {
+   static void IoMain(void* aArg);
+   void Io();
+   bool Apply(const uint8_t* aCommand, size_t aLength);
++  void Input(const uint8_t* aMessage, size_t aLength);
+   Maybe<wr::WindowId> TargetLocked() MOZ_REQUIRES(mMutex);
+   void Queue(nsTArray<uint8_t>&& aMessage, bool aDroppable);
+   void Wake();
+@@ -403,6 +409,16 @@ Stream* Stream::Get() {
+                 stream->SendVerdict(aVerdict);
+               }
+             });
++        widget::agentfox::SetInputAck([](uint32_t aSeq) {
++          Stream* stream;
++          {
++            StaticMutexAutoLock lock(sStreamMutex);
++            stream = sStream;
++          }
++          if (stream) {
++            stream->Ack(aSeq);
++          }
++        });
+       }
+     }
+   }
+@@ -436,6 +452,8 @@ void Stream::Io() {
+         continue;
+       }
+       connected = true;
++      // A new host holds nothing yet.
++      widget::agentfox::ResetInput();
+       MutexAutoLock lock(mMutex);
+       mConnected = true;
+       VLOG("AgentFoxVideo: connected");
+@@ -490,22 +508,31 @@ void Stream::Io() {
+         bool started = false;
+         while (used < input.Length()) {
+           size_t need;
++          bool live = false;
+           switch (input[used]) {
+             case kStart: need = 7; break;
+             case kStop: case kKeyframe: need = 1; break;
+             case kCrop: need = 17; break;
+             case kScale: need = 2; break;
+             case kLayers: need = 2; break;
+-            default: need = 0; break;
++            default:
++              need = widget::agentfox::InputMessageLength(
++                  input.Elements() + used, input.Length() - used);
++              live = true;
++              break;
+           }
+-          if (!need) {
++          if (!need || need == SIZE_MAX) {
+             lost = true;  // Not this protocol: stop listening to it.
+             break;
+           }
+           if (input.Length() - used < need) {
+             break;
+           }
+-          Apply(input.Elements() + used, need);
++          if (live) {
++            Input(input.Elements() + used, need);
++          } else {
++            Apply(input.Elements() + used, need);
++          }
+           // A new encoder after 'K' starts a fresh decoder that needs the
+           // wheel answer again, the same as after 'S'.
+           started = started || input[used] == kStart ||
+@@ -553,6 +580,8 @@ void Stream::Io() {
+ }
+ 
+ void Stream::Disconnected() {
++  // What the host held is let go.
++  widget::agentfox::ResetInput();
+   MutexAutoLock lock(mMutex);
+   mConnected = false;
+   mActive = false;
+@@ -640,6 +669,22 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
+   return true;
+ }
+ 
++// Only an embedded window dispatches live input; elsewhere it is dropped.
++void Stream::Input(const uint8_t* aMessage, size_t aLength) {
++  widget::agentfox::InputMessage message;
++  if (widget::agentfox::InputEnabled() &&
++      widget::agentfox::ParseInputMessage(aMessage, aLength, &message)) {
++    widget::agentfox::ReceiveInput(std::move(message));
++  }
++}
++
++void Stream::Ack(uint32_t aSeq) {
++  nsTArray<uint8_t> message = Message(kAck);
++  PutU32(message, aSeq);
++  PutU64(message, AgentFoxMonotonicMicros());
++  Queue(std::move(message), false);
++}
++
+ Maybe<wr::WindowId> Stream::TargetLocked() {
+   if (mTarget) {
+     return mTarget;
+diff --git a/widget/AgentFoxInput.cpp b/widget/AgentFoxInput.cpp
+new file mode 100644
+index 0000000000..3dd3ab15b6
+--- /dev/null
++++ b/widget/AgentFoxInput.cpp
+@@ -0,0 +1,939 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "mozilla/widget/AgentFoxInput.h"
++
++#include <cmath>
++#include <stdlib.h>
++#include <string.h>
++
++#include "InputData.h"
++#include "UnitTransforms.h"
++#include "WidgetUtils.h"
++#include "mozilla/AppShutdown.h"
++#include "mozilla/ClearOnShutdown.h"
++#include "mozilla/MouseEvents.h"
++#include "mozilla/StaticMutex.h"
++#include "mozilla/StaticPtr.h"
++#include "mozilla/TextUtils.h"
++#include "mozilla/TextEventDispatcher.h"
++#include "mozilla/TextEventDispatcherListener.h"
++#include "mozilla/TextEvents.h"
++#include "mozilla/TextInputProcessor.h"
++#include "mozilla/Utf8.h"
++#include "mozilla/dom/KeyboardEventBinding.h"
++#include "mozilla/dom/WheelEventBinding.h"
++#include "mozilla/widget/AgentFoxEmbedded.h"
++#include "mozilla/widget/nsAutoRollup.h"
++#include "nsIWidget.h"
++#include "nsIWindowMediator.h"
++#include "nsITimer.h"
++#include "nsPIDOMWindow.h"
++#include "nsReadableUtils.h"
++#include "nsServiceManagerUtils.h"
++#include "nsThreadUtils.h"
++#include "nsXULPopupManager.h"
++
++namespace mozilla::widget::agentfox {
++
++using dom::KeyboardEvent_Binding::DOM_VK_0;
++using dom::KeyboardEvent_Binding::DOM_VK_A;
++
++namespace {
++
++// The host's wheel line (WHEEL_LINE_PIXELS) and the lines of a mouse notch.
++constexpr float kLinePixels = 19.0f;
++constexpr float kNotchLines = 3.0f;
++// The host does not repeat a held key; the browser does, like a keyboard.
++constexpr uint32_t kRepeatDelayMs = 500;
++constexpr uint32_t kRepeatIntervalMs = 33;
++// Past this many waiting messages the browser is not keeping up: everything
++// is let go rather than the queue growing.
++constexpr size_t kMaxQueued = 1024;
++constexpr float kMaxCoordinate = 1 << 20;
++constexpr float kMaxDelta = 1 << 20;
++
++uint32_t ReadU32(const uint8_t* aIn) {
++  return uint32_t(aIn[0]) | (uint32_t(aIn[1]) << 8) |
++         (uint32_t(aIn[2]) << 16) | (uint32_t(aIn[3]) << 24);
++}
++
++bool ReadF32(const uint8_t* aIn, float aLimit, float* aValue) {
++  uint32_t bits = ReadU32(aIn);
++  memcpy(aValue, &bits, sizeof(bits));
++  return std::isfinite(*aValue) && std::fabs(*aValue) <= aLimit;
++}
++
++int16_t ButtonFlag(int16_t aButton) {
++  switch (aButton) {
++    case MouseButton::ePrimary:
++      return MouseButtonsFlag::ePrimaryFlag;
++    case MouseButton::eMiddle:
++      return MouseButtonsFlag::eMiddleFlag;
++    case MouseButton::eSecondary:
++      return MouseButtonsFlag::eSecondaryFlag;
++    case MouseButton::eX1:
++      return MouseButtonsFlag::e4thFlag;
++    case MouseButton::eX2:
++      return MouseButtonsFlag::e5thFlag;
++  }
++  return 0;
++}
++
++Modifiers ToModifiers(uint8_t aBits) {
++  Modifiers modifiers = MODIFIER_NONE;
++  if (aBits & kModifierShift) {
++    modifiers |= MODIFIER_SHIFT;
++  }
++  if (aBits & kModifierControl) {
++    modifiers |= MODIFIER_CONTROL;
++  }
++  if (aBits & kModifierAlt) {
++    modifiers |= MODIFIER_ALT;
++  }
++  if (aBits & kModifierMeta) {
++    modifiers |= MODIFIER_META;
++  }
++  return modifiers;
++}
++
++LayoutDeviceIntPoint ToPoint(const InputMessage& aMessage) {
++  return LayoutDeviceIntPoint(int32_t(std::lround(aMessage.mX)),
++                              int32_t(std::lround(aMessage.mY)));
++}
++
++bool Alive(nsIWidget* aWidget) { return aWidget && !aWidget->Destroyed(); }
++
++class InputListener final : public TextEventDispatcherListener {
++ public:
++  NS_DECL_ISUPPORTS
++
++  NS_IMETHOD NotifyIME(TextEventDispatcher* aTextEventDispatcher,
++                       const IMENotification& aNotification) override {
++    return NS_OK;
++  }
++  NS_IMETHOD_(IMENotificationRequests) GetIMENotificationRequests() override {
++    return IMENotificationRequests();
++  }
++  NS_IMETHOD_(void)
++  OnRemovedFrom(TextEventDispatcher* aTextEventDispatcher) override {}
++  NS_IMETHOD_(void)
++  WillDispatchKeyboardEvent(TextEventDispatcher* aTextEventDispatcher,
++                            WidgetKeyboardEvent& aKeyboardEvent,
++                            uint32_t aIndexOfKeypress, void* aData) override {}
++
++ private:
++  ~InputListener() = default;
++};
++
++NS_IMPL_ISUPPORTS(InputListener, TextEventDispatcherListener,
++                  nsISupportsWeakReference)
++
++struct HeldKey {
++  KeyNameIndex mKeyName = KEY_NAME_INDEX_Unidentified;
++  CodeNameIndex mCodeName = CODE_NAME_INDEX_UNKNOWN;
++  nsString mKey;
++  uint32_t mKeyCode = 0;
++  uint32_t mLocation = 0;
++
++  bool SameKey(const HeldKey& aOther) const {
++    if (mCodeName != CODE_NAME_INDEX_UNKNOWN) {
++      return mCodeName == aOther.mCodeName;
++    }
++    return aOther.mCodeName == CODE_NAME_INDEX_UNKNOWN &&
++           mKeyName == aOther.mKeyName && mKey == aOther.mKey;
++  }
++};
++
++HeldKey MakeKey(const InputMessage& aMessage) {
++  HeldKey key;
++  NS_ConvertUTF8toUTF16 value(aMessage.mKey);
++  if (!value.IsEmpty()) {
++    key.mKeyName = WidgetKeyboardEvent::GetKeyNameIndex(value);
++  }
++  if (key.mKeyName == KEY_NAME_INDEX_USE_STRING) {
++    key.mKey = value;
++  }
++  if (!aMessage.mCode.IsEmpty()) {
++    key.mCodeName = WidgetKeyboardEvent::GetCodeNameIndex(
++        NS_ConvertASCIItoUTF16(aMessage.mCode));
++    if (key.mCodeName == CODE_NAME_INDEX_USE_STRING) {
++      key.mCodeName = CODE_NAME_INDEX_UNKNOWN;
++    }
++  }
++  key.mLocation =
++      WidgetKeyboardEvent::ComputeLocationFromCodeValue(key.mCodeName);
++  key.mKeyCode = ComputeInputKeyCode(key.mKeyName, aMessage.mCode,
++                                     key.mCodeName, key.mKey, key.mLocation);
++  return key;
++}
++
++// Turns host messages into the events a native widget would dispatch, at the
++// widget level: the owner's own pointer and keyboard are never touched.
++// Main thread.
++class Dispatcher final {
++ public:
++  ~Dispatcher() { StopRepeat(); }
++
++  void Run(const InputMessage& aMessage) {
++    nsCOMPtr<nsIWidget> main = MainWidget();
++    if (aMessage.mKind == InputMessage::Kind::Leave) {
++      Release(main);
++      return;
++    }
++    if (!main) {
++      return;
++    }
++    switch (aMessage.mKind) {
++      case InputMessage::Kind::Move:
++        Move(main, aMessage);
++        break;
++      case InputMessage::Kind::Button:
++        Button(main, aMessage);
++        break;
++      case InputMessage::Kind::Wheel:
++        Wheel(main, aMessage);
++        break;
++      case InputMessage::Kind::Key:
++        Key(main, aMessage);
++        break;
++      case InputMessage::Kind::Leave:
++        break;
++    }
++  }
++
++ private:
++  struct Target {
++    nsCOMPtr<nsIWidget> mWidget;
++    LayoutDeviceIntPoint mPoint;
++    bool mInPopup = false;
++  };
++
++  static already_AddRefed<nsIWidget> MainWidget() {
++    nsCOMPtr<nsIWindowMediator> mediator =
++        do_GetService(NS_WINDOWMEDIATOR_CONTRACTID);
++    if (!mediator) {
++      return nullptr;
++    }
++    nsCOMPtr<mozIDOMWindowProxy> proxy;
++    mediator->GetMostRecentBrowserWindow(getter_AddRefs(proxy));
++    if (!proxy) {
++      mediator->GetMostRecentWindow(nullptr, getter_AddRefs(proxy));
++    }
++    if (!proxy) {
++      return nullptr;
++    }
++    nsCOMPtr<nsIWidget> widget =
++        WidgetUtils::DOMWindowToWidget(nsPIDOMWindowOuter::From(proxy));
++    return Alive(widget) ? widget.forget() : nullptr;
++  }
++
++  // Where a point of the main window lands: an open popup over it, as the
++  // window system would hit it, or the main window.
++  static Target Locate(nsIWidget* aMain, const LayoutDeviceIntPoint& aPoint) {
++    Target target{aMain, aPoint, false};
++    RefPtr<nsXULPopupManager> popups = nsXULPopupManager::GetInstance();
++    if (!popups || !popups->GetRollupWidget()) {
++      return target;
++    }
++    LayoutDeviceIntPoint screen = aPoint + aMain->WidgetToScreenOffset();
++    AutoTArray<nsIWidget*, 5> chain;
++    popups->GetSubmenuWidgetChain(&chain);
++    for (nsIWidget* popup : chain) {
++      if (Alive(popup) && popup->GetScreenBounds().Contains(screen)) {
++        target = {popup, screen - popup->WidgetToScreenOffset(), true};
++        break;
++      }
++    }
++    return target;
++  }
++
++  static Target In(nsIWidget* aWidget, nsIWidget* aMain,
++                   const LayoutDeviceIntPoint& aPoint) {
++    return {aWidget,
++            aPoint + aMain->WidgetToScreenOffset() -
++                aWidget->WidgetToScreenOffset(),
++            aWidget != aMain};
++  }
++
++  // A press outside the open popups closes them, as the native widgets do
++  // (nsWindow::DealWithPopups). True when that uses the press up.
++  static bool RollupOnPress(nsIWidget* aMain,
++                            const LayoutDeviceIntPoint& aPoint,
++                            int16_t aButton) {
++    RefPtr<nsXULPopupManager> popups = nsXULPopupManager::GetInstance();
++    if (!popups || !popups->GetRollupWidget()) {
++      return false;
++    }
++    LayoutDeviceIntPoint screen = aPoint + aMain->WidgetToScreenOffset();
++    bool primary = aButton == MouseButton::ePrimary;
++    nsIRollupListener::RollupOptions options;
++    options.mPoint = primary ? &screen : nullptr;
++    nsIContent* last = nullptr;
++    bool consume = popups->Rollup(options, primary ? &last : nullptr);
++    if (last) {
++      nsAutoRollup::SetLastRollup(last);
++    }
++    return consume && aButton != MouseButton::eSecondary;
++  }
++
++  // A wheel outside the open popups may close them. True when it is used up.
++  static bool RollupOnWheel() {
++    RefPtr<nsXULPopupManager> popups = nsXULPopupManager::GetInstance();
++    if (!popups || !popups->GetRollupWidget()) {
++      return false;
++    }
++    bool consume = popups->ShouldConsumeOnMouseWheelEvent();
++    if (popups->ShouldRollupOnMouseWheelEvent()) {
++      popups->Rollup({});
++    }
++    return consume;
++  }
++
++  void Mouse(nsIWidget* aWidget, EventMessage aMessage,
++             const LayoutDeviceIntPoint& aPoint, int16_t aButton,
++             int32_t aClickCount) {
++    if (!Alive(aWidget)) {
++      return;
++    }
++    WidgetMouseEvent event(true, aMessage, aWidget, WidgetMouseEvent::eReal);
++    event.mRefPoint = aPoint;
++    event.mButton = aButton;
++    event.mButtons = mButtons;
++    event.mClickCount = aClickCount;
++    event.mModifiers = mModifiers;
++    if (aMessage == eMouseExitFromWidget) {
++      event.mExitFrom = Some(WidgetMouseEvent::ePlatformTopLevel);
++    }
++    event.AssignEventTime(WidgetEventTime());
++    aWidget->DispatchInputEvent(&event);
++  }
++
++  void ContextMenu(nsIWidget* aWidget, const LayoutDeviceIntPoint& aPoint,
++                   int32_t aClickCount) {
++    if (!Alive(aWidget)) {
++      return;
++    }
++    WidgetPointerEvent event(true, eContextMenu, aWidget);
++    event.mRefPoint = aPoint;
++    event.mButton = MouseButton::eSecondary;
++    event.mButtons = mButtons;
++    event.mClickCount = aClickCount;
++    event.mModifiers = mModifiers;
++    event.AssignEventTime(WidgetEventTime());
++    aWidget->DispatchInputEvent(&event);
++  }
++
++  // Moves the pointer into aTarget's widget, leaving the one it was in.
++  void Hover(const Target& aTarget, nsIWidget* aMain) {
++    mScreen = aTarget.mPoint + aTarget.mWidget->WidgetToScreenOffset();
++    if (mHover == aTarget.mWidget) {
++      return;
++    }
++    if (Alive(mHover)) {
++      Mouse(mHover, eMouseExitFromWidget,
++            mScreen - mHover->WidgetToScreenOffset(), MouseButton::ePrimary,
++            0);
++    }
++    mHover = aTarget.mWidget;
++    Mouse(mHover, eMouseEnterIntoWidget, aTarget.mPoint,
++          MouseButton::ePrimary, 0);
++  }
++
++  Target Pointer(nsIWidget* aMain, const LayoutDeviceIntPoint& aPoint) {
++    // Held buttons keep the pointer with the widget they pressed in.
++    if (Alive(mCapture)) {
++      return In(mCapture, aMain, aPoint);
++    }
++    return Locate(aMain, aPoint);
++  }
++
++  void Move(nsIWidget* aMain, const InputMessage& aMessage) {
++    Target target = Pointer(aMain, ToPoint(aMessage));
++    Hover(target, aMain);
++    Mouse(target.mWidget, eMouseMove, target.mPoint, MouseButton::ePrimary, 0);
++  }
++
++  void Button(nsIWidget* aMain, const InputMessage& aMessage) {
++    int16_t button = aMessage.mButton;
++    int16_t flag = ButtonFlag(button);
++    LayoutDeviceIntPoint point = ToPoint(aMessage);
++    if (!aMessage.mDown) {
++      if (mSwallowed & flag) {
++        mSwallowed &= ~flag;
++        return;
++      }
++      if (!(mButtons & flag)) {
++        return;
++      }
++      Target target = Pointer(aMain, point);
++      mButtons &= ~flag;
++      if (!mButtons) {
++        mCapture = nullptr;
++      }
++      int32_t clicks = mClicks.Count(button);
++      Hover(target, aMain);
++      Mouse(target.mWidget, eMouseUp, target.mPoint, button, clicks);
++#ifdef XP_WIN
++      // Windows opens context menus once the button is up (WM_CONTEXTMENU).
++      if (button == MouseButton::eSecondary) {
++        ContextMenu(target.mWidget, target.mPoint, clicks);
++      }
++#endif
++      return;
++    }
++    if ((mButtons | mSwallowed) & flag) {
++      return;
++    }
++    nsAutoRollup autoRollup;
++    Target target = Pointer(aMain, point);
++    if (!target.mInPopup && !Alive(mCapture) &&
++        RollupOnPress(aMain, point, button)) {
++      mSwallowed |= flag;
++      return;
++    }
++    if (!Alive(target.mWidget)) {
++      return;
++    }
++    int32_t clicks = mClicks.Press(
++        button, target.mPoint + target.mWidget->WidgetToScreenOffset(),
++        TimeStamp::Now());
++    mButtons |= flag;
++    if (!Alive(mCapture)) {
++      mCapture = target.mWidget;
++    }
++    Hover(target, aMain);
++    Mouse(target.mWidget, eMouseDown, target.mPoint, button, clicks);
++#ifndef XP_WIN
++    if (button == MouseButton::eSecondary) {
++      ContextMenu(target.mWidget, target.mPoint, clicks);
++    }
++#endif
++  }
++
++  void Notch(const Target& aTarget, const InputMessage& aMessage) {
++    WidgetWheelEvent event(true, eWheel, aTarget.mWidget);
++    event.mRefPoint = aTarget.mPoint;
++    event.mButtons = mButtons;
++    event.mModifiers = mModifiers;
++    event.mDeltaMode = dom::WheelEvent_Binding::DOM_DELTA_LINE;
++    event.mDeltaX = aMessage.mDeltaX / kLinePixels;
++    event.mDeltaY = aMessage.mDeltaY / kLinePixels;
++    event.mLineOrPageDeltaX = WholeLines(mLinesX, event.mDeltaX);
++    event.mLineOrPageDeltaY = WholeLines(mLinesY, event.mDeltaY);
++    event.mWheelTicksX = event.mDeltaX / kNotchLines;
++    event.mWheelTicksY = event.mDeltaY / kNotchLines;
++    event.AssignEventTime(WidgetEventTime());
++    aTarget.mWidget->DispatchInputEvent(&event);
++  }
++
++  static int32_t WholeLines(double& aCarry, double aLines) {
++    if ((aCarry > 0 && aLines < 0) || (aCarry < 0 && aLines > 0)) {
++      aCarry = 0;
++    }
++    aCarry += aLines;
++    int32_t whole = int32_t(aCarry);
++    aCarry -= whole;
++    return whole;
++  }
++
++  void Pan(PanGestureInput::PanGestureType aType, const LayoutDeviceIntPoint& aPoint,
++           float aDeltaX, float aDeltaY) {
++    if (!Alive(mPan)) {
++      return;
++    }
++    // CSS pixels of the host's wheel become this window's device pixels.
++    float scale = mPan->GetDefaultScale().scale;
++    ScreenPoint start = ViewAs<ScreenPixel>(
++        LayoutDevicePoint(aPoint.x, aPoint.y),
++        PixelCastJustification::LayoutDeviceIsScreenForUntransformedEvent);
++    PanGestureInput input(aType, TimeStamp::Now(), start,
++                          ScreenPoint(aDeltaX * scale, aDeltaY * scale),
++                          mModifiers);
++    nsCOMPtr<nsIWidget> widget = mPan;
++    widget->DispatchPanGestureInput(input);
++  }
++
++  void Wheel(nsIWidget* aMain, const InputMessage& aMessage) {
++    LayoutDeviceIntPoint point = ToPoint(aMessage);
++    uint8_t kind = aMessage.mWheelKind;
++    bool open = mPan || mPanDropped;
++    if (kind == kWheelPanEnd && !open) {
++      return;
++    }
++    // A pan update with no pan open starts one.
++    bool begin = kind == kWheelPanBegin || (kind == kWheelPanUpdate && !open);
++    if (begin && open) {
++      EndPan();
++    }
++    if (kind == kWheelNotch || begin) {
++      Target target = Locate(aMain, point);
++      if (!target.mInPopup && RollupOnWheel()) {
++        mPanDropped = begin;
++        return;
++      }
++      if (!Alive(target.mWidget)) {
++        return;
++      }
++      if (kind == kWheelNotch) {
++        Notch(target, aMessage);
++        return;
++      }
++      mPan = target.mWidget;
++      mPanScreen = target.mPoint + mPan->WidgetToScreenOffset();
++      Pan(PanGestureInput::PANGESTURE_START, target.mPoint, aMessage.mDeltaX,
++          aMessage.mDeltaY);
++      return;
++    }
++    if (mPanDropped) {
++      mPanDropped = kind != kWheelPanEnd;
++      return;
++    }
++    if (!Alive(mPan)) {
++      mPan = nullptr;
++      return;
++    }
++    mPanScreen = point + aMain->WidgetToScreenOffset();
++    LayoutDeviceIntPoint local = mPanScreen - mPan->WidgetToScreenOffset();
++    if (kind == kWheelPanEnd) {
++      Pan(PanGestureInput::PANGESTURE_END, local, aMessage.mDeltaX,
++          aMessage.mDeltaY);
++      mPan = nullptr;
++      return;
++    }
++    Pan(PanGestureInput::PANGESTURE_PAN, local, aMessage.mDeltaX,
++        aMessage.mDeltaY);
++  }
++
++  void EndPan() {
++    if (Alive(mPan)) {
++      Pan(PanGestureInput::PANGESTURE_END,
++          mPanScreen - mPan->WidgetToScreenOffset(), 0, 0);
++    }
++    mPan = nullptr;
++    mPanDropped = false;
++  }
++
++  bool SendKey(nsIWidget* aWidget, EventMessage aMessage, const HeldKey& aKey,
++               bool aRepeat) {
++    if (!Alive(aWidget)) {
++      return false;
++    }
++    RefPtr<TextEventDispatcher> dispatcher = aWidget->GetTextEventDispatcher();
++    if (!mListener) {
++      mListener = new InputListener();
++    }
++    // Its own listener, as TextInputProcessor has: the native one expects
++    // the window system's own key events.
++    if (NS_FAILED(dispatcher->BeginInputTransaction(mListener))) {
++      return false;
++    }
++    WidgetKeyboardEvent event(true, aMessage, aWidget);
++    event.mKeyNameIndex = aKey.mKeyName;
++    event.mKeyValue = aKey.mKey;
++    event.mCodeNameIndex = aKey.mCodeName;
++    event.mKeyCode = aKey.mKeyCode;
++    event.mLocation = aKey.mLocation;
++    event.mModifiers = mModifiers;
++    event.mIsRepeat = aRepeat;
++    nsEventStatus status = nsEventStatus_eIgnore;
++    if (!dispatcher->DispatchKeyboardEvent(aMessage, event, status)) {
++      return false;
++    }
++    if (aMessage == eKeyDown && Alive(aWidget) &&
++        NS_SUCCEEDED(dispatcher->GetState())) {
++      dispatcher->MaybeDispatchKeypressEvents(event, status);
++    }
++    return true;
++  }
++
++  void Key(nsIWidget* aMain, const InputMessage& aMessage) {
++    HeldKey key = MakeKey(aMessage);
++    Modifiers modifiers = ToModifiers(aMessage.mModifiers);
++    Modifier own = WidgetKeyboardEvent::GetModifierForKeyName(key.mKeyName);
++    // A modifier key counts itself on its way down and not on its way up,
++    // whichever way the host counted it.
++    if (own != MODIFIER_NONE &&
++        !WidgetKeyboardEvent::IsLockableModifier(key.mKeyName)) {
++      modifiers = aMessage.mDown ? modifiers | own : modifiers & ~own;
++    }
++    mModifiers = modifiers;
++    size_t held = mKeys.IndexOf(key, 0, KeyComparator());
++    if (!aMessage.mDown) {
++      if (held == mKeys.NoIndex) {
++        return;
++      }
++      mKeys.RemoveElementAt(held);
++      if (mRepeating && mRepeating->SameKey(key)) {
++        StopRepeat();
++      }
++      SendKey(aMain, eKeyUp, key, false);
++      return;
++    }
++    StopRepeat();
++    bool repeat = held != mKeys.NoIndex;
++    if (!repeat) {
++      mKeys.AppendElement(key);
++    }
++    if (SendKey(aMain, eKeyDown, key, repeat) && own == MODIFIER_NONE) {
++      StartRepeat(key, kRepeatDelayMs);
++    }
++  }
++
++  struct KeyComparator {
++    bool Equals(const HeldKey& aA, const HeldKey& aB) const {
++      return aA.SameKey(aB);
++    }
++  };
++
++  void StartRepeat(const HeldKey& aKey, uint32_t aDelayMs) {
++    mRepeating = Some(aKey);
++    if (mRepeat) {
++      mRepeat->InitWithNamedFuncCallback(RepeatKey, this, aDelayMs,
++                                         nsITimer::TYPE_ONE_SHOT,
++                                         "AgentFoxInputRepeat"_ns);
++      return;
++    }
++    NS_NewTimerWithFuncCallback(getter_AddRefs(mRepeat), RepeatKey, this,
++                                aDelayMs, nsITimer::TYPE_ONE_SHOT,
++                                "AgentFoxInputRepeat"_ns);
++  }
++
++  void StopRepeat() {
++    mRepeating.reset();
++    if (mRepeat) {
++      mRepeat->Cancel();
++    }
++  }
++
++  static void RepeatKey(nsITimer* aTimer, void* aClosure) {
++    auto* self = static_cast<Dispatcher*>(aClosure);
++    if (!self->mRepeating) {
++      return;
++    }
++    HeldKey key = *self->mRepeating;
++    nsCOMPtr<nsIWidget> main = MainWidget();
++    if (!self->SendKey(main, eKeyDown, key, true)) {
++      self->StopRepeat();
++      return;
++    }
++    // The page may have let go of the key meanwhile.
++    if (self->mRepeating && self->mRepeating->SameKey(key)) {
++      self->StartRepeat(key, kRepeatIntervalMs);
++    }
++  }
++
++  // Lets go of every held key, button and pan, then the pointer leaves.
++  void Release(nsIWidget* aMain) {
++    StopRepeat();
++    while (!mKeys.IsEmpty()) {
++      HeldKey key = mKeys.PopLastElement();
++      Modifier own = WidgetKeyboardEvent::GetModifierForKeyName(key.mKeyName);
++      if (!WidgetKeyboardEvent::IsLockableModifier(key.mKeyName)) {
++        mModifiers &= ~own;
++      }
++      SendKey(aMain, eKeyUp, key, false);
++    }
++    mModifiers = MODIFIER_NONE;
++    nsCOMPtr<nsIWidget> capture = Alive(mCapture) ? mCapture.get() : aMain;
++    for (int16_t button = MouseButton::ePrimary; button <= MouseButton::eX2;
++         button++) {
++      int16_t flag = ButtonFlag(button);
++      if (!(mButtons & flag)) {
++        continue;
++      }
++      mButtons &= ~flag;
++      if (Alive(capture)) {
++        Mouse(capture, eMouseUp, mScreen - capture->WidgetToScreenOffset(),
++              button, 0);
++      }
++    }
++    mButtons = 0;
++    mSwallowed = 0;
++    mCapture = nullptr;
++    mClicks.Reset();
++    EndPan();
++    mLinesX = mLinesY = 0;
++    if (Alive(mHover)) {
++      Mouse(mHover, eMouseExitFromWidget,
++            mScreen - mHover->WidgetToScreenOffset(), MouseButton::ePrimary,
++            0);
++    }
++    mHover = nullptr;
++  }
++
++  RefPtr<InputListener> mListener;
++  // The widget the pointer is in, and where it is on the screen.
++  nsCOMPtr<nsIWidget> mHover;
++  LayoutDeviceIntPoint mScreen;
++  // The widget the held buttons pressed in.
++  nsCOMPtr<nsIWidget> mCapture;
++  int16_t mButtons = 0;
++  // Buttons whose press only closed popups: their release goes nowhere.
++  int16_t mSwallowed = 0;
++  ClickCounter mClicks;
++  Modifiers mModifiers = MODIFIER_NONE;
++  nsTArray<HeldKey> mKeys;
++  nsCOMPtr<nsITimer> mRepeat;
++  Maybe<HeldKey> mRepeating;
++  nsCOMPtr<nsIWidget> mPan;
++  LayoutDeviceIntPoint mPanScreen;
++  // A pan whose start only closed popups: the rest of it goes nowhere.
++  bool mPanDropped = false;
++  double mLinesX = 0;
++  double mLinesY = 0;
++};
++
++StaticMutex sMutex;
++InputQueue* sQueue MOZ_GUARDED_BY(sMutex) = nullptr;
++bool sPosted MOZ_GUARDED_BY(sMutex) = false;
++InputAck sAck MOZ_GUARDED_BY(sMutex) = nullptr;
++// Main thread.
++StaticAutoPtr<Dispatcher> sDispatcher;
++
++void RunQueue();
++
++void PostLocked() MOZ_REQUIRES(sMutex) {
++  if (sPosted) {
++    return;
++  }
++  sPosted = NS_SUCCEEDED(NS_DispatchToMainThread(
++      NS_NewRunnableFunction("AgentFoxInput", &RunQueue)));
++}
++
++InputQueue& QueueLocked() MOZ_REQUIRES(sMutex) {
++  if (!sQueue) {
++    // Lives for the rest of the process, like the picture stream.
++    sQueue = new InputQueue();
++  }
++  return *sQueue;
++}
++
++void RunQueue() {
++  MOZ_ASSERT(NS_IsMainThread());
++  size_t count;
++  {
++    StaticMutexAutoLock lock(sMutex);
++    sPosted = false;
++    count = QueueLocked().Length();
++  }
++  if (AppShutdown::IsInOrBeyond(ShutdownPhase::XPCOMShutdown)) {
++    return;
++  }
++  if (!sDispatcher) {
++    sDispatcher = new Dispatcher();
++    ClearOnShutdown(&sDispatcher);
++  }
++  // What came in after this run started waits for the next one, so a busy
++  // host cannot keep the main thread from painting.
++  for (size_t i = 0; i < count; i++) {
++    InputQueue::Item item;
++    InputAck ack;
++    {
++      StaticMutexAutoLock lock(sMutex);
++      if (!QueueLocked().Pop(&item)) {
++        break;
++      }
++      ack = sAck;
++    }
++    sDispatcher->Run(item.mMessage);
++    if (ack) {
++      for (uint32_t seq : item.mSeqs) {
++        ack(seq);
++      }
++    }
++  }
++  StaticMutexAutoLock lock(sMutex);
++  if (!QueueLocked().IsEmpty()) {
++    PostLocked();
++  }
++}
++
++}  // namespace
++
++size_t InputMessageLength(const uint8_t* aData, size_t aLength) {
++  if (!aLength) {
++    return 0;
++  }
++  switch (aData[0]) {
++    case kInputMove:
++      return 13;
++    case kInputButton:
++      return 15;
++    case kInputWheel:
++      return 22;
++    case kInputLeave:
++      return 5;
++    case kInputKey: {
++      if (aLength < 8) {
++        return 8;
++      }
++      size_t code = aData[7];
++      if (code > kMaxKeyText) {
++        return SIZE_MAX;
++      }
++      if (aLength < 9 + code) {
++        return 9 + code;
++      }
++      size_t key = aData[8 + code];
++      if (key > kMaxKeyText) {
++        return SIZE_MAX;
++      }
++      return 9 + code + key;
++    }
++  }
++  return 0;
++}
++
++bool ParseInputMessage(const uint8_t* aData, size_t aLength,
++                       InputMessage* aMessage) {
++  MOZ_ASSERT(aLength && aLength == InputMessageLength(aData, aLength));
++  InputMessage& message = *aMessage;
++  auto point = [&](const uint8_t* aIn) {
++    return ReadF32(aIn, kMaxCoordinate, &message.mX) &&
++           ReadF32(aIn + 4, kMaxCoordinate, &message.mY);
++  };
++  switch (aData[0]) {
++    case kInputMove:
++      message.mKind = InputMessage::Kind::Move;
++      message.mSeq = ReadU32(aData + 9);
++      return point(aData + 1);
++    case kInputButton:
++      message.mKind = InputMessage::Kind::Button;
++      message.mButton = aData[9];
++      message.mDown = aData[10];
++      message.mSeq = ReadU32(aData + 11);
++      return point(aData + 1) && message.mButton <= MouseButton::eX2;
++    case kInputWheel:
++      message.mKind = InputMessage::Kind::Wheel;
++      message.mWheelKind = aData[17];
++      message.mSeq = ReadU32(aData + 18);
++      return point(aData + 1) &&
++             ReadF32(aData + 9, kMaxDelta, &message.mDeltaX) &&
++             ReadF32(aData + 13, kMaxDelta, &message.mDeltaY) &&
++             message.mWheelKind <= kWheelPanEnd;
++    case kInputKey: {
++      message.mKind = InputMessage::Kind::Key;
++      message.mDown = aData[1];
++      message.mModifiers = aData[2] & (kModifierShift | kModifierControl |
++                                       kModifierAlt | kModifierMeta);
++      message.mSeq = ReadU32(aData + 3);
++      size_t code = aData[7];
++      const char* text = reinterpret_cast<const char*>(aData);
++      message.mCode.Assign(text + 8, code);
++      message.mKey.Assign(text + 9 + code, aData[8 + code]);
++      for (char c : message.mCode.View()) {
++        if (c <= ' ' || c > '~') {
++          return false;
++        }
++      }
++      return IsUtf8(message.mKey);
++    }
++    case kInputLeave:
++      message.mKind = InputMessage::Kind::Leave;
++      message.mSeq = ReadU32(aData + 1);
++      return true;
++  }
++  return false;
++}
++
++void InputQueue::Push(InputMessage&& aMessage) {
++  if (aMessage.mKind == InputMessage::Kind::Move && !mItems.IsEmpty() &&
++      mItems.LastElement().mMessage.mKind == InputMessage::Kind::Move) {
++    Item& last = mItems.LastElement();
++    last.mMessage.mX = aMessage.mX;
++    last.mMessage.mY = aMessage.mY;
++    last.mSeqs.AppendElement(aMessage.mSeq);
++    return;
++  }
++  Item* item = mItems.AppendElement();
++  item->mSeqs.AppendElement(aMessage.mSeq);
++  item->mMessage = std::move(aMessage);
++}
++
++void InputQueue::Reset() {
++  mItems.Clear();
++  // A leave with no seq: nothing to ack.
++  mItems.AppendElement();
++}
++
++bool InputQueue::Pop(Item* aItem) {
++  if (mItems.IsEmpty()) {
++    return false;
++  }
++  *aItem = std::move(mItems[0]);
++  mItems.RemoveElementAt(0);
++  return true;
++}
++
++int32_t ClickCounter::Press(int16_t aButton, const LayoutDeviceIntPoint& aPoint,
++                            const TimeStamp& aTime) {
++  bool again = mCount && aButton == mButton &&
++               abs(aPoint.x - mPoint.x) <= kDistance &&
++               abs(aPoint.y - mPoint.y) <= kDistance && aTime >= mTime &&
++               (aTime - mTime).ToMilliseconds() <= kIntervalMs;
++  mCount = again ? mCount + 1 : 1;
++  mButton = aButton;
++  mPoint = aPoint;
++  mTime = aTime;
++  return mCount;
++}
++
++uint32_t ComputeInputKeyCode(KeyNameIndex aKeyName, const nsACString& aCode,
++                             CodeNameIndex aCodeName, const nsAString& aKey,
++                             uint32_t aLocation) {
++  if (aKeyName != KEY_NAME_INDEX_USE_STRING) {
++    return WidgetKeyboardEvent::ComputeKeyCodeFromKeyNameIndex(aKeyName);
++  }
++  // The digit row gives digit key codes whatever it types, as on Windows.
++  if (aCode.Length() == 6 && StringBeginsWith(aCode, "Digit"_ns) &&
++      IsAsciiDigit(aCode[5])) {
++    return DOM_VK_0 + (aCode[5] - '0');
++  }
++  if (aKey.Length() == 1 && IsAsciiAlpha(aKey[0])) {
++    return DOM_VK_A + ((aKey[0] & ~char16_t(0x20)) - 'A');
++  }
++  if (uint32_t keyCode =
++          TextInputProcessor::GuessKeyCodeOfPrintableKeyInUSEnglishLayout(
++              aKey, Some(aLocation))) {
++    return keyCode;
++  }
++  // Letters of other alphabets take the code of the US letter in their place.
++  if (aCode.Length() == 4 && StringBeginsWith(aCode, "Key"_ns) &&
++      IsAsciiUppercaseAlpha(aCode[3])) {
++    return DOM_VK_A + (aCode[3] - 'A');
++  }
++  return WidgetKeyboardEvent::GetFallbackKeyCodeOfPunctuationKey(aCodeName);
++}
++
++bool InputEnabled() { return IsAgentFoxEmbedded(); }
++
++void SetInputAck(InputAck aAck) {
++  StaticMutexAutoLock lock(sMutex);
++  sAck = aAck;
++}
++
++void ReceiveInput(InputMessage&& aMessage) {
++  if (!InputEnabled()) {
++    return;
++  }
++  StaticMutexAutoLock lock(sMutex);
++  InputQueue& queue = QueueLocked();
++  if (queue.Length() >= kMaxQueued) {
++    queue.Reset();
++  }
++  queue.Push(std::move(aMessage));
++  PostLocked();
++}
++
++void ResetInput() {
++  if (!InputEnabled()) {
++    return;
++  }
++  StaticMutexAutoLock lock(sMutex);
++  QueueLocked().Reset();
++  PostLocked();
++}
++
++}  // namespace mozilla::widget::agentfox
+diff --git a/widget/AgentFoxInput.h b/widget/AgentFoxInput.h
+new file mode 100644
+index 0000000000..0dd655d0eb
+--- /dev/null
++++ b/widget/AgentFoxInput.h
+@@ -0,0 +1,143 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_widget_AgentFoxInput_h
++#define mozilla_widget_AgentFoxInput_h
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "Units.h"
++#include "mozilla/EventForwards.h"
++#include "mozilla/TimeStamp.h"
++#include "nsString.h"
++#include "nsTArray.h"
++
++// Live input from the host that embeds this browser, sent on the picture
++// socket (AGENTFOX_VIDEO_SOCKET). Only an embedded window takes it
++// (AGENTFOX_EMBEDDED_WINDOW); elsewhere the host drives the browser through
++// virtual devices, and these messages are read and dropped.
++//
++// Host messages: one opcode byte and a little-endian payload. Points are
++// window device pixels, the picture's own space.
++//   'm' move     f32 x, f32 y, u32 seq
++//   'b' button   f32 x, f32 y, u8 DOM button, u8 down, u32 seq
++//   'w' wheel    f32 x, f32 y, f32 dx, f32 dy (CSS px, positive scrolls down
++//                and right), u8 kind, u32 seq
++//   'k' key      u8 down, u8 modifiers, u32 seq, u8 n, DOM code[n] (ASCII),
++//                u8 m, DOM key[m] (UTF-8)
++//   'l' leave    u32 seq: the pointer leaves, everything held is let go
++// The engine answers each message it reads with an ack once it is handled.
++
++namespace mozilla::widget::agentfox {
++
++constexpr uint8_t kInputMove = 'm';
++constexpr uint8_t kInputButton = 'b';
++constexpr uint8_t kInputWheel = 'w';
++constexpr uint8_t kInputKey = 'k';
++constexpr uint8_t kInputLeave = 'l';
++
++// Wheel kinds: a mouse notch, or the three steps of a touchpad pan. The host
++// ends a pan when the wheel goes quiet.
++constexpr uint8_t kWheelNotch = 0;
++constexpr uint8_t kWheelPanBegin = 1;
++constexpr uint8_t kWheelPanUpdate = 2;
++constexpr uint8_t kWheelPanEnd = 3;
++
++// Key modifier bits: what is held once this key is down or up.
++constexpr uint8_t kModifierShift = 1;
++constexpr uint8_t kModifierControl = 2;
++constexpr uint8_t kModifierAlt = 4;
++constexpr uint8_t kModifierMeta = 8;
++
++constexpr size_t kMaxKeyText = 32;
++
++struct InputMessage {
++  enum class Kind : uint8_t { Move, Button, Wheel, Key, Leave };
++  Kind mKind = Kind::Leave;
++  uint32_t mSeq = 0;
++  float mX = 0;
++  float mY = 0;
++  float mDeltaX = 0;
++  float mDeltaY = 0;
++  uint8_t mButton = 0;
++  bool mDown = false;
++  uint8_t mWheelKind = kWheelNotch;
++  uint8_t mModifiers = 0;
++  nsCString mCode;
++  nsCString mKey;
++};
++
++// The size of the input message aData starts with: 0 when aData[0] is not an
++// input opcode, SIZE_MAX when a text length in it is too long, and more than
++// aLength while the rest has not arrived.
++size_t InputMessageLength(const uint8_t* aData, size_t aLength);
++
++// Reads a whole message of InputMessageLength bytes. False when a field is
++// out of range; the message is then dropped without an ack.
++bool ParseInputMessage(const uint8_t* aData, size_t aLength,
++                       InputMessage* aMessage);
++
++// Messages waiting for the main thread. A move right after a move replaces
++// it, keeping both seqs for the acks.
++class InputQueue {
++ public:
++  struct Item {
++    InputMessage mMessage;
++    nsTArray<uint32_t> mSeqs;
++  };
++
++  void Push(InputMessage&& aMessage);
++  // Forgets what has not run and lets go of everything held.
++  void Reset();
++  bool Pop(Item* aItem);
++  size_t Length() const { return mItems.Length(); }
++  bool IsEmpty() const { return mItems.IsEmpty(); }
++
++ private:
++  nsTArray<Item> mItems;
++};
++
++// Counts clicks the way the native widgets do: a press of the same button,
++// close to the last one and soon after it, counts on from it.
++class ClickCounter {
++ public:
++  static constexpr double kIntervalMs = 500;
++  static constexpr int32_t kDistance = 4;
++
++  int32_t Press(int16_t aButton, const LayoutDeviceIntPoint& aPoint,
++                const TimeStamp& aTime);
++  int32_t Count(int16_t aButton) const {
++    return aButton == mButton ? mCount : 1;
++  }
++  void Reset() { mCount = 0; }
++
++ private:
++  int16_t mButton = -1;
++  int32_t mCount = 0;
++  LayoutDeviceIntPoint mPoint;
++  TimeStamp mTime;
++};
++
++// The legacy keyCode of a key: its key name's for named keys, else its
++// character's on a US keyboard, else the US key's at the same place.
++uint32_t ComputeInputKeyCode(KeyNameIndex aKeyName, const nsACString& aCode,
++                             CodeNameIndex aCodeName, const nsAString& aKey,
++                             uint32_t aLocation);
++
++// Whether this browser dispatches the messages. Any thread.
++bool InputEnabled();
++
++// Called on the main thread once a message has been handled.
++using InputAck = void (*)(uint32_t aSeq);
++void SetInputAck(InputAck aAck);
++
++// Connection thread.
++void ReceiveInput(InputMessage&& aMessage);
++// A connection that is new or lost: what the host held is let go.
++void ResetInput();
++
++}  // namespace mozilla::widget::agentfox
++
++#endif  // mozilla_widget_AgentFoxInput_h
+diff --git a/widget/cocoa/nsCocoaWindow.mm b/widget/cocoa/nsCocoaWindow.mm
+index d0b1caf739..42ce148f47 100644
+--- a/widget/cocoa/nsCocoaWindow.mm
++++ b/widget/cocoa/nsCocoaWindow.mm
+@@ -7390,6 +7390,14 @@ bool nsCocoaWindow::GetEditCommands(NativeKeyBindingsType aType,
+     }
+   }
+ 
++  // The host's keys come without a Cocoa event to interpret, so they get the
++  // standard macOS bindings.
++  if (!aEvent.mNativeKeyEvent && IsAgentFoxEmbedded()) {
++    NativeKeyBindings::GetEditCommandsForTests(aType, aEvent, writingMode,
++                                               aCommands);
++    return true;
++  }
++
+   NativeKeyBindings* keyBindings = NativeKeyBindings::GetInstance(aType);
+   keyBindings->GetEditCommands(aEvent, writingMode, aCommands);
+   return true;
+diff --git a/widget/moz.build b/widget/moz.build
+index 21a3031dec..8bf60a8654 100644
+--- a/widget/moz.build
++++ b/widget/moz.build
+@@ -209,6 +209,7 @@ EXPORTS.mozilla += [
+ 
+ EXPORTS.mozilla.widget += [
+     "AgentFoxEmbedded.h",
++    "AgentFoxInput.h",
+     "CompositorWidget.h",
+     "GfxInfoDeviceVendorDefs.inc",
+     "GfxInfoDriverVendorDefs.inc",
+@@ -325,6 +326,7 @@ if CONFIG["NS_PRINTING"]:
+ # nsIWidget.cpp needs to be built separately because of name clashes in the OS X headers
+ # nsBaseDragService.cpp moved out of UNIFIED to fix xgill crash (bug 1259850) after moving widget/ContentHelper -> apz/util/TouchActionHelper
+ SOURCES += [
++    "AgentFoxInput.cpp",
+     "nsBaseDragService.cpp",
+     "nsIWidget.cpp",
+     "ScreenManager.cpp",
+diff --git a/widget/nsIWidget.h b/widget/nsIWidget.h
+index c56c6358c0..cb0902a90e 100644
+--- a/widget/nsIWidget.h
++++ b/widget/nsIWidget.h
+@@ -1363,6 +1363,8 @@
+    */
+   void DispatchTouchInput(mozilla::MultiTouchInput& aInput);
+ 
++ public:
++  // AgentFox: an embedded window's live input sends touchpad pans this way.
+   /**
+    * Dispatch the given PanGestureInput through APZ to Gecko (if APZ is enabled)
+    * or directly to gecko (if APZ is not enabled). This function must only
+@@ -1372,6 +1374,8 @@
+   void DispatchPanGestureInput(
+       mozilla::PanGestureInput& aInput,
+       nsISynthesizedEventCallback* aCallback = nullptr);
++
++ protected:
+   void DispatchPinchGestureInput(mozilla::PinchGestureInput& aInput);
+ 
+   static bool ConvertStatus(nsEventStatus aStatus) {
+diff --git a/widget/tests/gtest/TestAgentFoxInput.cpp b/widget/tests/gtest/TestAgentFoxInput.cpp
+new file mode 100644
+index 0000000000..8a953c5c07
+--- /dev/null
++++ b/widget/tests/gtest/TestAgentFoxInput.cpp
+@@ -0,0 +1,248 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <cmath>
++#include <string.h>
++
++#include "gtest/gtest.h"
++#include "mozilla/TextEvents.h"
++#include "mozilla/dom/KeyboardEventBinding.h"
++#include "mozilla/widget/AgentFoxInput.h"
++
++using namespace mozilla;
++using namespace mozilla::widget::agentfox;
++using namespace mozilla::dom::KeyboardEvent_Binding;
++
++static void Put32(nsTArray<uint8_t>& aOut, uint32_t aValue) {
++  for (int i = 0; i < 4; i++) {
++    aOut.AppendElement(uint8_t(aValue >> (8 * i)));
++  }
++}
++
++static void PutF32(nsTArray<uint8_t>& aOut, float aValue) {
++  uint32_t bits;
++  memcpy(&bits, &aValue, sizeof(bits));
++  Put32(aOut, bits);
++}
++
++static nsTArray<uint8_t> Move(float aX, float aY, uint32_t aSeq) {
++  nsTArray<uint8_t> out{kInputMove};
++  PutF32(out, aX);
++  PutF32(out, aY);
++  Put32(out, aSeq);
++  return out;
++}
++
++static nsTArray<uint8_t> Key(bool aDown, uint8_t aModifiers, uint32_t aSeq,
++                             const char* aCode, const char* aKey) {
++  nsTArray<uint8_t> out{kInputKey, uint8_t(aDown), aModifiers};
++  Put32(out, aSeq);
++  out.AppendElement(uint8_t(strlen(aCode)));
++  out.AppendElements(reinterpret_cast<const uint8_t*>(aCode), strlen(aCode));
++  out.AppendElement(uint8_t(strlen(aKey)));
++  out.AppendElements(reinterpret_cast<const uint8_t*>(aKey), strlen(aKey));
++  return out;
++}
++
++static bool Parse(const nsTArray<uint8_t>& aBytes, InputMessage* aMessage) {
++  EXPECT_EQ(InputMessageLength(aBytes.Elements(), aBytes.Length()),
++            aBytes.Length());
++  return ParseInputMessage(aBytes.Elements(), aBytes.Length(), aMessage);
++}
++
++TEST(AgentFoxInput, Lengths)
++{
++  uint8_t bytes[80] = {};
++  bytes[0] = kInputMove;
++  EXPECT_EQ(InputMessageLength(bytes, 1), 13u);
++  bytes[0] = kInputButton;
++  EXPECT_EQ(InputMessageLength(bytes, 1), 15u);
++  bytes[0] = kInputWheel;
++  EXPECT_EQ(InputMessageLength(bytes, 1), 22u);
++  bytes[0] = kInputLeave;
++  EXPECT_EQ(InputMessageLength(bytes, 1), 5u);
++  bytes[0] = 'S';
++  EXPECT_EQ(InputMessageLength(bytes, 7), 0u);
++
++  bytes[0] = kInputKey;
++  EXPECT_EQ(InputMessageLength(bytes, 3), 8u);
++  bytes[7] = 4;
++  EXPECT_EQ(InputMessageLength(bytes, 8), 13u);
++  bytes[12] = 3;
++  EXPECT_EQ(InputMessageLength(bytes, 13), 16u);
++  bytes[12] = 33;
++  EXPECT_EQ(InputMessageLength(bytes, 13), SIZE_MAX);
++  bytes[7] = 33;
++  EXPECT_EQ(InputMessageLength(bytes, 8), SIZE_MAX);
++}
++
++TEST(AgentFoxInput, ParseMessages)
++{
++  InputMessage message;
++  ASSERT_TRUE(Parse(Move(10.5f, 20.25f, 7), &message));
++  EXPECT_EQ(message.mKind, InputMessage::Kind::Move);
++  EXPECT_EQ(message.mX, 10.5f);
++  EXPECT_EQ(message.mY, 20.25f);
++  EXPECT_EQ(message.mSeq, 7u);
++
++  nsTArray<uint8_t> button{kInputButton};
++  PutF32(button, 1);
++  PutF32(button, 2);
++  button.AppendElements(nsTArray<uint8_t>{2, 1});
++  Put32(button, 8);
++  ASSERT_TRUE(Parse(button, &message));
++  EXPECT_EQ(message.mKind, InputMessage::Kind::Button);
++  EXPECT_EQ(message.mButton, 2);
++  EXPECT_TRUE(message.mDown);
++  EXPECT_EQ(message.mSeq, 8u);
++
++  nsTArray<uint8_t> wheel{kInputWheel};
++  PutF32(wheel, 3);
++  PutF32(wheel, 4);
++  PutF32(wheel, 0);
++  PutF32(wheel, 120);
++  wheel.AppendElement(kWheelPanUpdate);
++  Put32(wheel, 9);
++  ASSERT_TRUE(Parse(wheel, &message));
++  EXPECT_EQ(message.mKind, InputMessage::Kind::Wheel);
++  EXPECT_EQ(message.mDeltaY, 120.0f);
++  EXPECT_EQ(message.mWheelKind, kWheelPanUpdate);
++  EXPECT_EQ(message.mSeq, 9u);
++
++  ASSERT_TRUE(Parse(Key(true, kModifierShift | 0x30, 10, "KeyA", "A"),
++                    &message));
++  EXPECT_EQ(message.mKind, InputMessage::Kind::Key);
++  EXPECT_TRUE(message.mDown);
++  EXPECT_EQ(message.mModifiers, kModifierShift);
++  EXPECT_TRUE(message.mCode.EqualsLiteral("KeyA"));
++  EXPECT_TRUE(message.mKey.EqualsLiteral("A"));
++  EXPECT_EQ(message.mSeq, 10u);
++
++  ASSERT_TRUE(Parse(Key(true, 0, 11, "KeyE", "\xc3\xa9"), &message));
++  EXPECT_EQ(message.mKey.Length(), 2u);
++
++  nsTArray<uint8_t> leave{kInputLeave};
++  Put32(leave, 12);
++  ASSERT_TRUE(Parse(leave, &message));
++  EXPECT_EQ(message.mKind, InputMessage::Kind::Leave);
++  EXPECT_EQ(message.mSeq, 12u);
++}
++
++TEST(AgentFoxInput, ParseRejects)
++{
++  InputMessage message;
++  EXPECT_FALSE(Parse(Move(std::nanf(""), 0, 1), &message));
++  EXPECT_FALSE(Parse(Move(INFINITY, 0, 1), &message));
++  EXPECT_FALSE(Parse(Move(1e9f, 0, 1), &message));
++
++  nsTArray<uint8_t> button{kInputButton};
++  PutF32(button, 1);
++  PutF32(button, 2);
++  button.AppendElements(nsTArray<uint8_t>{5, 1});
++  Put32(button, 1);
++  EXPECT_FALSE(Parse(button, &message));
++
++  nsTArray<uint8_t> wheel{kInputWheel};
++  for (int i = 0; i < 4; i++) {
++    PutF32(wheel, 0);
++  }
++  wheel.AppendElement(4);
++  Put32(wheel, 1);
++  EXPECT_FALSE(Parse(wheel, &message));
++
++  EXPECT_FALSE(Parse(Key(true, 0, 1, "Key A", "a"), &message));
++  EXPECT_FALSE(Parse(Key(true, 0, 1, "KeyA", "\xff"), &message));
++}
++
++TEST(AgentFoxInput, QueueMergesAdjacentMoves)
++{
++  InputQueue queue;
++  InputMessage message;
++  ASSERT_TRUE(Parse(Move(1, 1, 1), &message));
++  queue.Push(std::move(message));
++  ASSERT_TRUE(Parse(Move(2, 3, 2), &message));
++  queue.Push(std::move(message));
++  ASSERT_TRUE(Parse(Key(true, 0, 3, "KeyA", "a"), &message));
++  queue.Push(std::move(message));
++  ASSERT_TRUE(Parse(Move(4, 5, 4), &message));
++  queue.Push(std::move(message));
++  ASSERT_EQ(queue.Length(), 3u);
++
++  InputQueue::Item item;
++  ASSERT_TRUE(queue.Pop(&item));
++  EXPECT_EQ(item.mMessage.mKind, InputMessage::Kind::Move);
++  EXPECT_EQ(item.mMessage.mX, 2.0f);
++  EXPECT_EQ(item.mMessage.mY, 3.0f);
++  EXPECT_EQ(item.mSeqs, (nsTArray<uint32_t>{1, 2}));
++  ASSERT_TRUE(queue.Pop(&item));
++  EXPECT_EQ(item.mMessage.mKind, InputMessage::Kind::Key);
++  EXPECT_EQ(item.mSeqs, (nsTArray<uint32_t>{3}));
++  ASSERT_TRUE(queue.Pop(&item));
++  EXPECT_EQ(item.mSeqs, (nsTArray<uint32_t>{4}));
++  EXPECT_FALSE(queue.Pop(&item));
++}
++
++TEST(AgentFoxInput, QueueReset)
++{
++  InputQueue queue;
++  InputMessage message;
++  ASSERT_TRUE(Parse(Move(1, 1, 1), &message));
++  queue.Push(std::move(message));
++  queue.Reset();
++  ASSERT_TRUE(Parse(Move(2, 2, 2), &message));
++  queue.Push(std::move(message));
++  ASSERT_EQ(queue.Length(), 2u);
++  InputQueue::Item item;
++  ASSERT_TRUE(queue.Pop(&item));
++  EXPECT_EQ(item.mMessage.mKind, InputMessage::Kind::Leave);
++  EXPECT_TRUE(item.mSeqs.IsEmpty());
++  ASSERT_TRUE(queue.Pop(&item));
++  EXPECT_EQ(item.mSeqs, (nsTArray<uint32_t>{2}));
++}
++
++TEST(AgentFoxInput, ClickCount)
++{
++  ClickCounter clicks;
++  TimeStamp now = TimeStamp::Now();
++  auto later = [&](double aMs) {
++    return now + TimeDuration::FromMilliseconds(aMs);
++  };
++  EXPECT_EQ(clicks.Press(0, LayoutDeviceIntPoint(10, 10), now), 1);
++  EXPECT_EQ(clicks.Press(0, LayoutDeviceIntPoint(12, 9), later(200)), 2);
++  EXPECT_EQ(clicks.Count(0), 2);
++  EXPECT_EQ(clicks.Press(0, LayoutDeviceIntPoint(12, 9), later(400)), 3);
++  EXPECT_EQ(clicks.Press(0, LayoutDeviceIntPoint(30, 9), later(500)), 1);
++  EXPECT_EQ(clicks.Press(2, LayoutDeviceIntPoint(30, 9), later(600)), 1);
++  EXPECT_EQ(clicks.Press(2, LayoutDeviceIntPoint(30, 9), later(1200)), 1);
++  clicks.Reset();
++  EXPECT_EQ(clicks.Press(2, LayoutDeviceIntPoint(30, 9), later(1300)), 1);
++}
++
++static uint32_t KeyCode(const char* aCode, const char16_t* aKey) {
++  nsDependentString key(aKey);
++  KeyNameIndex keyName = WidgetKeyboardEvent::GetKeyNameIndex(key);
++  CodeNameIndex codeName =
++      WidgetKeyboardEvent::GetCodeNameIndex(NS_ConvertASCIItoUTF16(aCode));
++  nsString value;
++  if (keyName == KEY_NAME_INDEX_USE_STRING) {
++    value = key;
++  }
++  return ComputeInputKeyCode(
++      keyName, nsDependentCString(aCode), codeName, value,
++      WidgetKeyboardEvent::ComputeLocationFromCodeValue(codeName));
++}
++
++TEST(AgentFoxInput, KeyCodes)
++{
++  EXPECT_EQ(KeyCode("KeyA", u"a"), DOM_VK_A);
++  EXPECT_EQ(KeyCode("KeyA", u"Q"), DOM_VK_Q);
++  EXPECT_EQ(KeyCode("KeyA", u"\x0444"), DOM_VK_A);
++  EXPECT_EQ(KeyCode("Digit1", u"&"), DOM_VK_1);
++  EXPECT_EQ(KeyCode("Digit1", u"!"), DOM_VK_1);
++  EXPECT_EQ(KeyCode("Semicolon", u";"), DOM_VK_SEMICOLON);
++  EXPECT_EQ(KeyCode("Numpad5", u"5"), DOM_VK_NUMPAD5);
++  EXPECT_EQ(KeyCode("Space", u" "), DOM_VK_SPACE);
++  EXPECT_EQ(KeyCode("Enter", u"Enter"), DOM_VK_RETURN);
++  EXPECT_EQ(KeyCode("ArrowLeft", u"ArrowLeft"), DOM_VK_LEFT);
++}
+diff --git a/widget/tests/gtest/moz.build b/widget/tests/gtest/moz.build
+index 4e73b6d15f..c698840176 100644
+--- a/widget/tests/gtest/moz.build
++++ b/widget/tests/gtest/moz.build
+@@ -3,6 +3,7 @@
+ # file, you can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ UNIFIED_SOURCES = [
++    "TestAgentFoxInput.cpp",
+     "TestGfxInfo.cpp",
+     "TestTimeConverter.cpp",
+     "TestTouchResampler.cpp",

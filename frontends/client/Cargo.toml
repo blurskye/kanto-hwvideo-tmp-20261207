@@ -1,0 +1,66 @@
+[package]
+name = "kanto-client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kanto-contracts = { workspace = true }
+kanto-frontend-shared = { workspace = true }
+kanto-platform = { workspace = true, features = ["saved-avatar"] }
+base64 = { workspace = true }
+# Live page layers arrive LZ4-compressed.
+lz4_flex = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Pure captured-source digest validation; no parser or backend implementation.
+sha2 = { workspace = true }
+url = { workspace = true }
+reqwest = { workspace = true, optional = true }
+kanto-iroh-transport = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+futures-timer = { workspace = true, optional = true }
+futures-channel = { workspace = true, optional = true }
+# The live browser picture native apps share: its input peer and decoding pipeline.
+kanto-live = { workspace = true, optional = true }
+
+# Microphone capture for desktop dictation. Linux keeps its system recorders: cpal there needs
+# the ALSA development library to build.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+cpal = { version = "0.18.2", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = ["Window", "Storage", "Crypto", "Performance", "Location", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "RequestCache", "Headers", "Response", "ReadableStream", "ReadableStreamDefaultReader", "AbortController", "AbortSignal"] }
+
+[dev-dependencies]
+rand = { workspace = true }
+axum = { workspace = true }
+futures-util = { workspace = true }
+# Framing fixtures must match the pinned Dioxus fullstack wire; native local
+# attach tests drive a real axum router over the private Unix socket.
+dioxus = { workspace = true, features = ["fullstack", "server"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+default = []
+# Explicit native HTTP connection. No backend execution or canonical storage.
+native-client = ["dep:reqwest", "dep:tokio"]
+# Private installation files and client directory resolution (Unix).
+native-files = ["kanto-platform/installation"]
+# Local daemon discovery/attach/start plus protected native credentials.
+local-client = ["native-client", "native-files"]
+# Rust browser Fetch/streaming over same-origin cookies; no canonical runtime.
+browser-client = ["dep:futures-util", "dep:futures-timer", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
+# Type-erased in-process dispatch owned by the daemon server-rendering composition.
+in-process-client = ["dep:futures-channel", "dep:futures-util"]
+# Dictation clips: 16 kHz mono WAV, recorded through cpal on Windows and macOS.
+audio-capture = ["dep:cpal"]
+# The live browser picture and input peer (native apps and the latency check). It runs over
+# NativeConnection, which exists with the Iroh transport.
+live-browser = ["native-client", "iroh-client", "dep:kanto-live", "kanto-live/native"]
+# Paired-machine Iroh transport and native pairing/profile custody.
+iroh-client = ["dep:kanto-iroh-transport", "kanto-platform/installation", "dep:tokio", "dep:rand", "dep:futures-util"]

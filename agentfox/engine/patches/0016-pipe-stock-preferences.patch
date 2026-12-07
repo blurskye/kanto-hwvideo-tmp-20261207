@@ -1,0 +1,122 @@
+From 392d990214d285eb25cf24748f78f10d30e8baa1 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:58:26 +0600
+Subject: [PATCH] Limit pipe startup preferences to chrome and control
+ requirements
+
+---
+ remote/components/RemoteAgent.sys.mjs        |  6 ++-
+ remote/shared/RecommendedPreferences.sys.mjs | 47 ++++++++++++++++++--
+ remote/webdriver-bidi/WebDriverBiDi.sys.mjs  |  4 +-
+ 3 files changed, 49 insertions(+), 8 deletions(-)
+
+diff --git a/remote/components/RemoteAgent.sys.mjs b/remote/components/RemoteAgent.sys.mjs
+index f6211b6..1f35128 100644
+--- a/remote/components/RemoteAgent.sys.mjs
++++ b/remote/components/RemoteAgent.sys.mjs
+@@ -467,8 +467,10 @@ class RemoteAgentParentProcess {
+           Services.obs.addObserver(this, "xpcom-shutdown");
+           Services.obs.addObserver(this, "xpcom-shutdown-threads");
+ 
+-          // Apply the common set of preferences for all supported protocols
+-          lazy.RecommendedPreferences.applyPreferences();
++          // Apply startup preferences before Firefox opens its first window.
++          lazy.RecommendedPreferences.applyPreferences(undefined, {
++            pipe: this.#pipeEnabled,
++          });
+ 
+           this.#webDriverBiDi = new lazy.WebDriverBiDi(this);
+           lazy.logger.debug("WebDriver BiDi enabled");
+diff --git a/remote/shared/RecommendedPreferences.sys.mjs b/remote/shared/RecommendedPreferences.sys.mjs
+index 81633cc..2f4a124 100644
+--- a/remote/shared/RecommendedPreferences.sys.mjs
++++ b/remote/shared/RecommendedPreferences.sys.mjs
+@@ -423,6 +423,36 @@ const COMMON_PREFERENCES = new Map([
+   ["widget.windows.window_occlusion_tracking.enabled", false],
+ ]);
+ 
++// The pipe retains browser-chrome and control requirements, not test defaults
++// that change web APIs or suppress background network services. Keep this list
++// explicit so new upstream recommendations are not silently applied.
++const PIPE_PREFERENCE_NAMES = new Set([
++  "browser.backup.enabled",
++  "browser.contentblocking.introCount",
++  "browser.download.panel.shown",
++  "browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features",
++  "browser.sessionstore.resume_from_crash",
++  "browser.shell.checkDefaultBrowser",
++  "browser.startup.couldRestoreSession.count",
++  "browser.startup.homepage_override.mstone",
++  "browser.tabs.warnOnClose",
++  "browser.tabs.warnOnCloseOtherTabs",
++  "browser.tabs.warnOnOpen",
++  "browser.warnOnQuit",
++  "datareporting.policy.dataSubmissionPolicyBypassNotification",
++  "dom.file.createInChild",
++  "dom.max_chrome_script_run_time",
++  // Repeat dialogs otherwise become "alertCheck" prompts, which WebDriver
++  // BiDi cannot report or handle; the checkbox is chrome-only UI.
++  "dom.successive_dialog_time_limit",
++  "extensions.update.notifyUser",
++  "focusmanager.testmode",
++  "startup.homepage_welcome_url",
++  "startup.homepage_welcome_url.additional",
++  "termsofuse.bypassNotification",
++  "toolkit.startup.max_resumed_crashes",
++]);
++
+ export const RecommendedPreferences = {
+   alteredPrefs: new Set(),
+   originalPreferences: new Map(),
+@@ -436,8 +463,11 @@ export const RecommendedPreferences = {
+    *
+    * @param {Map<string, object>=} preferences
+    *     Map of preference name to preference value.
++   * @param {object=} options
++   * @param {boolean=} options.pipe
++   *     Whether to restrict common preferences to those needed by the pipe.
+    */
+-  applyPreferences(preferences = new Map()) {
++  applyPreferences(preferences = new Map(), { pipe = false } = {}) {
+     if (!lazy.useRecommendedPrefs) {
+       // If remote.prefs.recommended is set to false, do not set any preference
+       // here. Needed for our Firefox CI.
+@@ -447,9 +477,15 @@ export const RecommendedPreferences = {
+     // Only apply common recommended preferences on first call to
+     // applyPreferences.
+     if (!this.isInitialized) {
+-      // Merge common preferences and optionally provided preferences in a
+-      // single map. Hereby the extra preferences have higher priority.
+-      preferences = new Map([...COMMON_PREFERENCES, ...preferences]);
++      const common = pipe
++        ? [...COMMON_PREFERENCES].filter(
++            ([name, value]) =>
++              PIPE_PREFERENCE_NAMES.has(name) ||
++              (name === "dom.push.connection.enabled" && value === true)
++          )
++        : COMMON_PREFERENCES;
++      // Callers' protocol-specific preferences have higher priority.
++      preferences = new Map([...common, ...preferences]);
+ 
+       Services.obs.addObserver(this, "xpcom-shutdown");
+       this.isInitialized = true;
+diff --git a/remote/webdriver-bidi/WebDriverBiDi.sys.mjs b/remote/webdriver-bidi/WebDriverBiDi.sys.mjs
+index e564524..3ff99f3 100644
+--- a/remote/webdriver-bidi/WebDriverBiDi.sys.mjs
++++ b/remote/webdriver-bidi/WebDriverBiDi.sys.mjs
+@@ -223,13 +223,13 @@ export class WebDriverBiDi {
+     this.#pipeMode = pipe;
+     this.#running = true;
+ 
+-    lazy.RecommendedPreferences.applyPreferences(RECOMMENDED_PREFS);
+-
+     if (this.#pipeMode) {
+       Cu.printStderr("WebDriver BiDi listening on the AgentFox pipe\n");
+       return;
+     }
+ 
++    lazy.RecommendedPreferences.applyPreferences(RECOMMENDED_PREFS);
++
+     // Install a HTTP handler for direct WebDriver BiDi connection requests.
+     this.#agent.server.registerPathHandler(
+       "/session",

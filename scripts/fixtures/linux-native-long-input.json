@@ -1,0 +1,13 @@
+[
+  {"kind":"click","x":500,"y":470},
+  {"kind":"type","text":"First line: this native draft must remain editable."},
+  {"kind":"key","text":"shift+Return"},
+  {"kind":"type","text":"This deliberately long second line exercises soft wrapping as the same draft moves between wide and compact windows. Every word must remain editable and the final line must be reachable without covering the toolbar or losing the caret."},
+  {"kind":"key","text":"shift+Return"},
+  {"kind":"type","text":"Final line must stay reachable."},
+  {"kind":"resize","width":640,"height":720},
+  {"kind":"click","x":200,"y":634},
+  {"kind":"key","text":"ctrl+End"},
+  {"kind":"type","text":" EDIT"},
+  {"kind":"resize","width":1200,"height":800}
+]

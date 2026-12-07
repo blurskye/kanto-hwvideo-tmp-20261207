@@ -1,0 +1,37 @@
+[package]
+name = "kanto-daemon"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kanto-api = { workspace = true, features = ["server"] }
+# Authenticated SSR talks to the runtime through the in-process client.
+kanto-client = { workspace = true, features = ["in-process-client", "local-client"] }
+kanto-contracts = { workspace = true }
+kanto-platform = { workspace = true, features = ["installation"] }
+kanto-runtime = { workspace = true }
+anyhow = { workspace = true }
+data-encoding = { workspace = true }
+dioxus = { workspace = true, features = ["fullstack", "server"] }
+futures-util = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", features = ["fs", "process"] }
+
+[dev-dependencies]
+# Disposable presentation fixtures: raw driver handles and fixture-only store
+# constructors stay test-only; production SQL lives in `kanto-runtime`.
+kanto-runtime = { workspace = true, features = ["test-support"] }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+sqlx = { workspace = true }
+
+[features]
+# Machine pairing and the Iroh application transport.
+iroh = ["kanto-api/iroh"]

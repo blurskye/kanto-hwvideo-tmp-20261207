@@ -1,0 +1,6 @@
+[
+  {"kind":"expect-fixture","state":{"viewport_width":960}},
+  {"kind":"click","x":76,"y":766},
+  {"kind":"click","x":90,"y":198},
+  {"kind":"click","x":765,"y":350}
+]

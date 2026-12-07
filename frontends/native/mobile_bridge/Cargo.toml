@@ -1,0 +1,42 @@
+[package]
+name = "kanto-mobile-bridge"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kanto_mobile_bridge"
+# The cdylib is the Android library Flutter loads; rlib serves host tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.12.0"
+base64 = { workspace = true }
+# Versions match the ones already in Cargo.lock through the runtime and chrono.
+chrono-tz = "=0.10.4"
+iana-time-zone = "=0.1.65"
+kanto-client = { workspace = true, features = ["native-client", "iroh-client", "live-browser"] }
+kanto-contracts = { workspace = true }
+# The shared live picture core: decoding on the phone's video hardware and the input channel.
+kanto-live = { workspace = true, features = ["native"] }
+kanto-video = { workspace = true }
+kanto-frontend-shared = { workspace = true }
+kanto-iroh-transport = { workspace = true }
+futures-channel = { workspace = true }
+futures-util = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+kanto-client = { workspace = true, features = ["in-process-client"] }
+# Encodes the test stream the live picture tests decode.
+kanto-video = { workspace = true, features = ["encode"] }
+
+# Android needs the application context for ndk-context and the TLS platform
+# verifier; the Flutter host hands it over.
+# Versions match the ones already in Cargo.lock through kanto-client.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.22.4"
+ndk-context = "=0.1.1"
+rustls-platform-verifier = "=0.7.0"

@@ -1,0 +1,30 @@
+/* Settings › Memory on both layouts, from the crisp mock (settings/MemoryPanel, memory/memory.css). */
+.settings-release .mem-page {
+  .mem-reads { margin: 8px 2px 0; }
+  /* A problem line with its fix beside it. */
+  .sk-context-alert { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .sk-context-alert > .sk-alert { flex: 1; }
+  .sk-section-head h2 > .sk-count { margin-left: 6px; font-weight: 400; }
+  .mem-facts .sk-row-title { font-weight: 400; white-space: normal; }
+  /* The memory agent at work, then its answer. */
+  .mem-searching { display: flex; align-items: center; gap: 8px; }
+  .mem-searching svg { animation: mem-spin 0.9s linear infinite; }
+  .mem-answer > p { margin: 0; padding: 12px 14px; color: var(--text, var(--kanto-text-primary)); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* The search, like a small composer: question, how to search, send. */
+  .mem-composer { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 0 10px; padding: 6px 6px 6px 14px; border: 1px solid var(--line, var(--kanto-border)); border-radius: 12px; background: var(--input, var(--kanto-panel)); color: var(--muted, var(--kanto-text-muted)); }
+  .mem-composer:focus-within { border-color: var(--secondary, var(--kanto-text-secondary)); }
+  .mem-composer:has(.mem-composer-input:focus-visible) { outline: 2px solid var(--focus-ring, var(--secondary)); outline-offset: 2px; }
+  .mem-composer-input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; color: var(--text, var(--kanto-text-primary)); font-size: 14px; box-shadow: none; }
+  .mem-composer .mem-composer-input:is(:focus, :focus-visible) { outline: none; border: 0; box-shadow: none; }
+  .mem-composer-input::placeholder { color: var(--muted, var(--kanto-text-muted)); }
+  .mem-composer-input::-webkit-search-cancel-button { display: none; }
+  .mem-composer-how { flex-shrink: 0; width: 136px; }
+  .mem-composer-send { display: grid; flex-shrink: 0; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 999px; background: var(--text, var(--kanto-text-primary)); color: var(--bg, var(--kanto-canvas)); cursor: pointer; }
+  .mem-composer-send:disabled { opacity: .35; cursor: default; }
+}
+.settings-release[data-compact="true"] .mem-page {
+  .mem-composer-input { font-size: 16px; }
+  .mem-composer-how { width: auto; }
+}
+@keyframes mem-spin { to { transform: rotate(360deg); } }

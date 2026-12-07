@@ -1,0 +1,65 @@
+/* Desktop chrome only. The phone rail and composer keep their own geometry. */
+/* The mock's palette (search.css) at natural px. */
+.desktop-command-palette { width:520px; border-radius:20px; }
+.desktop-command-palette .kanto-search-input-row { padding:8px 12px; }
+.desktop-command-palette .kanto-search-input { height:32px; font-size:14px; }
+.desktop-command-palette .kanto-search-results { max-height:min(480px,calc(100dvh - 120px)); padding:0 4px 10px; scrollbar-gutter:stable; }
+.desktop-command-palette .kanto-search-heading { margin:10px 8px 4px; font-size:12px; line-height:20px; font-weight:400; }
+.desktop-command-palette .kanto-search-heading:first-child { margin-top:0; }
+.desktop-command-palette .kanto-search-row { min-height:31px; gap:8px; padding:5px 8px; border-radius:10px; font-size:14px; line-height:21px; }
+.desktop-command-palette .kanto-search-shortcut { font-size:12px; line-height:20px; }
+.desktop-command-palette .kanto-search-close { display:none; }
+.desktop-command-palette .kanto-search-results { scrollbar-width:thin; scrollbar-color:var(--kanto-text-muted) transparent; }
+.desktop-command-palette .kanto-search-results::-webkit-scrollbar { display:block; width:9px; }
+.desktop-command-palette .kanto-search-results::-webkit-scrollbar-thumb { border:2px solid var(--kanto-raised); border-radius:9px; background:var(--kanto-text-muted); }
+.desktop-command-palette:focus-within { border-color:var(--kanto-border); }
+.desktop-command-palette { box-shadow:0 16px 40px rgb(0 0 0 / .18); }
+.desktop-sidebar-tool { display:grid; place-items:center; flex:none; width:30px; height:30px; border:0; border-radius:8px; background:transparent; color:var(--kanto-text-muted); }
+.desktop-sidebar-tool:hover { background:var(--kanto-hover); color:var(--kanto-text-primary); }
+.desktop-scheduled-view { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+.desktop-scheduled-view[hidden], .desktop-chat-view[hidden] { display:none; }
+.composer-stage .composer-checkout { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-height:30px; margin-top:4px; padding:0 10px; }
+/* The worktree on the right. */
+.composer-stage .composer-checkout .composer-checkout-end { display:flex; align-items:center; flex:0 0 auto; gap:4px; margin-left:auto; }
+.composer-stage .composer-checkout .composer-picker-worktree { width:max-content; max-width:100%; }
+.composer-stage .composer-checkout .composer-picker-label { white-space:normal; overflow-wrap:anywhere; max-height:none; }
+.composer-stage .composer-checkout .composer-runtime-menu { max-width:min(360px,calc(100vw - 48px)); }
+/* Stats take the middle of the project row at full width; the row wraps before anything is cut. */
+.composer-checkout .request-stats { flex:1 0 auto; padding:0 8px; text-align:center; color:var(--kanto-text-muted); font-size:11px; line-height:1.6; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.desktop-scheduled-scroll { flex:1; min-height:0; overflow:auto; }
+.desktop-scheduled-inner { width:100%; max-width:1240px; margin:0 auto; padding:24px 32px 40px; }
+/* Desktop calibration is local: saved UI scale and phone hit targets are unchanged. */
+.desktop-sidebar-tool svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; }
+.responsive-web-shell[data-phone="false"], .desktop-sidebar-motion:not([data-compact="true"]) + .kanto-main-pane { --kanto-canvas:var(--kanto-desktop-canvas); }
+.kanto-main-pane .composer-stage { width:min(var(--desktop-chat-width,840px),calc(100% - 40px)); }
+.responsive-web-shell[data-phone="false"] .responsive-transcript .chat-message-column { width:min(var(--desktop-chat-width,840px),calc(100% - 40px)); }
+.kanto-main-pane .composer-surface { border-radius:23.4px; min-height:83px; padding:11px 13px 8px; }
+.kanto-main-pane .composer-text-input { font-size:14.4px; line-height:21.6px; }
+.kanto-main-pane .composer-toolbar { font-size:10.8px; min-height:32px; margin-top:7px; }
+.kanto-main-pane .composer-text-input { min-height:27px; }
+.kanto-main-pane .composer-add { width:32px; height:32px; }
+.kanto-main-pane .composer-files-slot { width:32px; }
+.kanto-main-pane .runtime-split > .runtime-agent { flex-shrink:0; max-width:none; }
+.kanto-main-pane .composer-greeting h1 { font-size:24.3px; }
+.kanto-main-pane .composer-checkout { min-height:27px; font-size:10.8px; }
+.kanto-main-pane .composer-checkout .composer-picker-project, .kanto-main-pane .composer-checkout .composer-picker-worktree { font-size:11.7px; }
+.kanto-main-pane .runtime-trigger { font-size:10.8px; }
+.kanto-main-pane .composer-send { width:32px; height:32px; }
+/* The narrow native window's header row. */
+.kanto-main-pane .kanto-top-bar { height:47px; min-height:47px; gap:7px; padding:0 11px; background:var(--kanto-content); }
+.kanto-main-pane .kanto-top-bar > button { width:29px; height:29px; }
+.kanto-main-pane .kanto-top-bar svg { width:14.4px; height:14.4px; }
+/* The wide window: the chrome title row and sidebar around one inset content panel. */
+.desktop-window { display:contents; }
+.kanto-app[data-phone=false] :is(.desktop-window[data-compact=false], .responsive-web-shell > .mobile-shell > .mobile-composer-stage) { display:grid; flex:1; grid-template-columns:auto minmax(0,1fr); grid-template-rows:47px minmax(0,1fr); min-width:0; height:100%; background:var(--chrome); }
+.kanto-app[data-phone=false] .desktop-sidebar-motion, .kanto-app[data-phone=false] .desktop-sidebar-motion > aside { transition-duration:340ms; transition-timing-function:cubic-bezier(.22,1,.36,1); }
+.kanto-app[data-phone=false] .desktop-navigation { border-right:0; background:var(--chrome); }
+.kanto-app[data-phone=false] .kanto-main-pane { margin:0 8px 8px 0; border:1px solid var(--panel-edge); border-radius:var(--radius-panel); background:var(--bg); transition:margin-left 340ms cubic-bezier(.22,1,.36,1); }
+.kanto-app[data-phone=false] .desktop-sidebar-motion[data-collapsed=true] + .kanto-main-pane { margin-left:8px; }
+
+/* Which pane has the keyboard, once the keyboard is what moved it there (mock
+   LeaderMenu). Isolated so the editor's layers can't paint over the line. */
+.kanto-app[data-phone=false][data-focus-rings=on] [data-focus-region]:not(.kanto-browser-address, textarea):focus-within { outline:1px solid var(--kanto-accent); outline-offset:-1px; isolation:isolate; }
+/* The composer's pane is its text box; the ring goes on the card around it. */
+.kanto-app[data-phone=false][data-focus-rings=on] .request-composer:has(textarea[data-focus-region]:focus) { outline:1px solid var(--kanto-accent); outline-offset:-1px; }
+

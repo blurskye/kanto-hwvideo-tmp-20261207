@@ -1,0 +1,11 @@
+[
+  {"kind": "click", "x": 500, "y": 470},
+  {"kind": "type", "text": "WebView input works"},
+  {"kind": "click", "x": 439, "y": 517},
+  {"kind": "click", "x": 750, "y": 270},
+  {"kind": "click", "x": 76, "y": 766},
+  {"kind": "click", "x": 91, "y": 22},
+  {"kind": "resize", "width": 960, "height": 720},
+  {"kind": "resize", "width": 640, "height": 720},
+  {"kind": "resize", "width": 1200, "height": 800}
+]
