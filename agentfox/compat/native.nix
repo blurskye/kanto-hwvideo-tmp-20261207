@@ -346,6 +346,25 @@ let
     nativeBuildInputs = [ pkgs.wayland-scanner ];
     COMPAT_RPATH = "$ORIGIN/lib";
     licenseFiles = [ "LICENSE" ];
+    # This wlroots has no session and no DRM backend, so it installs neither header.
+    # cage uses the DRM lease only under WLR_HAS_DRM_BACKEND, and the session only to
+    # switch VTs, which the browser's headless cage never does.
+    postPatch = ''
+      substituteInPlace server.h --replace-fail '#include <wlr/types/wlr_drm_lease_v1.h>' \
+        '#if WLR_HAS_DRM_BACKEND
+      #include <wlr/types/wlr_drm_lease_v1.h>
+      #endif'
+      substituteInPlace seat.c \
+        --replace-fail '#include <wlr/backend/session.h>' '#include <wlr/config.h>
+      #if WLR_HAS_SESSION
+      #include <wlr/backend/session.h>
+      #endif' \
+        --replace-fail 'wlr_session_change_vt(server->session, vt);' '#if WLR_HAS_SESSION
+      wlr_session_change_vt(server->session, vt);
+      #else
+      (void)vt;
+      #endif'
+    '';
     mesonOptions = [
       "-Dman-pages=disabled"
       "-Dprefer_static=true"
