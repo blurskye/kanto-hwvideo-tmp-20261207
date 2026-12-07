@@ -177,15 +177,7 @@ impl Bindings {
                 NAVIGATION_SHORTCUTS.contains(spec) && !self.is_custom(spec.action);
             for chord in self.chords(spec.action, platform) {
                 if let Some((_, title, _)) = seen.iter().find(|(other, _, was_default)| {
-                    !is_new_default
-                        && !was_default
-                        && other.effective().matches(
-                            &chord.key,
-                            chord.control,
-                            chord.meta,
-                            chord.alt,
-                            chord.shift,
-                        )
+                    !is_new_default && !was_default && other.effective().matches(chord.effective())
                 }) {
                     return Err(format!("{} is assigned to both {title} and {}. Change or remove the other shortcut first.", chord.label(platform), spec.title));
                 }
@@ -229,30 +221,19 @@ impl Bindings {
         // Leave retained legacy collisions to the same validation used when loading a map.
         let previous = self.chords(action, platform);
         let added = |chord: &Chord| {
-            !previous.iter().any(|other| {
-                other.effective().matches(
-                    &chord.key,
-                    chord.control,
-                    chord.meta,
-                    chord.alt,
-                    chord.shift,
-                )
-            })
+            !previous
+                .iter()
+                .any(|other| other.effective().matches(chord.effective()))
         };
         for spec in NAVIGATION_SHORTCUTS
             .iter()
             .filter(|spec| spec.action != action)
         {
             if let Some(conflict) = self.chords(spec.action, platform).iter().find(|other| {
-                chords.iter().filter(|chord| added(chord)).any(|chord| {
-                    other.effective().matches(
-                        &chord.key,
-                        chord.control,
-                        chord.meta,
-                        chord.alt,
-                        chord.shift,
-                    )
-                })
+                chords
+                    .iter()
+                    .filter(|chord| added(chord))
+                    .any(|chord| other.effective().matches(chord.effective()))
             }) {
                 return Err(format!(
                     "{} is already assigned to {}.",
@@ -288,12 +269,10 @@ impl Bindings {
         &self,
         platform: ShortcutPlatform,
         context: ShortcutContext,
-        key: &str,
-        control: bool,
-        meta: bool,
-        alt: bool,
-        shift: bool,
+        event: EffectiveBinding<'_>,
     ) -> Option<ShortcutAction> {
+        let key = event.key.to_lowercase();
+        let event = EffectiveBinding { key: &key, ..event };
         resolve_shortcut_with(
             ShortcutContext {
                 editable: false,
@@ -303,11 +282,9 @@ impl Bindings {
                 if context.editable && !available_while_typing(spec.action) {
                     return false;
                 }
-                self.chords(spec.action, platform).iter().any(|chord| {
-                    chord
-                        .effective()
-                        .matches(&key.to_lowercase(), control, meta, alt, shift)
-                })
+                self.chords(spec.action, platform)
+                    .iter()
+                    .any(|chord| chord.effective().matches(event))
             },
         )
     }
@@ -345,15 +322,10 @@ impl ShortcutSequence {
             self.cancel();
         }
         let matches = |action| {
-            bindings.chords(action, platform).iter().any(|chord| {
-                chord.effective().matches(
-                    event.key,
-                    event.control,
-                    event.meta,
-                    event.alt,
-                    event.shift,
-                )
-            })
+            bindings
+                .chords(action, platform)
+                .iter()
+                .any(|chord| chord.effective().matches(event))
         };
         let prefix = !context.surface_open
             && available(ShortcutAction::Leader)
@@ -372,15 +344,7 @@ impl ShortcutSequence {
                 .map_or(Resolution::Consumed, Resolution::Action);
         }
         if let Some(action) = bindings
-            .resolve(
-                platform,
-                context,
-                event.key,
-                event.control,
-                event.meta,
-                event.alt,
-                event.shift,
-            )
+            .resolve(platform, context, event)
             .filter(|action| available(*action))
         {
             return Resolution::Action(action);
@@ -522,11 +486,13 @@ mod tests {
             bindings.resolve(
                 PLATFORM,
                 ShortcutContext::default(),
-                "p",
-                true,
-                false,
-                false,
-                true
+                EffectiveBinding {
+                    key: "p",
+                    control: true,
+                    meta: false,
+                    alt: false,
+                    shift: true,
+                },
             ),
             Some(ShortcutAction::CommandPalette)
         );
@@ -542,11 +508,13 @@ mod tests {
             changed.resolve(
                 PLATFORM,
                 ShortcutContext::default(),
-                "j",
-                true,
-                false,
-                true,
-                false
+                EffectiveBinding {
+                    key: "j",
+                    control: true,
+                    meta: false,
+                    alt: true,
+                    shift: false,
+                },
             ),
             Some(ShortcutAction::NewChat)
         );
@@ -554,11 +522,13 @@ mod tests {
             changed.resolve(
                 PLATFORM,
                 ShortcutContext::default(),
-                "o",
-                true,
-                false,
-                false,
-                true
+                EffectiveBinding {
+                    key: "o",
+                    control: true,
+                    meta: false,
+                    alt: false,
+                    shift: true,
+                },
             ),
             None
         );
@@ -584,11 +554,13 @@ mod tests {
             defaults.resolve(
                 PLATFORM,
                 ShortcutContext::default(),
-                "o",
-                true,
-                false,
-                false,
-                true
+                EffectiveBinding {
+                    key: "o",
+                    control: true,
+                    meta: false,
+                    alt: false,
+                    shift: true,
+                },
             ),
             Some(ShortcutAction::NewChat)
         );
@@ -637,11 +609,13 @@ mod tests {
                     editable: true,
                     ..Default::default()
                 },
-                "j",
-                true,
-                false,
-                true,
-                false
+                EffectiveBinding {
+                    key: "j",
+                    control: true,
+                    meta: false,
+                    alt: true,
+                    shift: false,
+                },
             ),
             Some(ShortcutAction::NewChat)
         );
@@ -652,11 +626,13 @@ mod tests {
                     editable: true,
                     ..Default::default()
                 },
-                "f",
-                true,
-                false,
-                false,
-                false
+                EffectiveBinding {
+                    key: "f",
+                    control: true,
+                    meta: false,
+                    alt: false,
+                    shift: false,
+                },
             ),
             None
         );
@@ -674,11 +650,7 @@ mod tests {
                         editable: true,
                         ..Default::default()
                     },
-                    &chord.key,
-                    chord.control,
-                    chord.meta,
-                    chord.alt,
-                    chord.shift
+                    chord.effective(),
                 ),
                 Some(action)
             );
@@ -691,11 +663,13 @@ mod tests {
                     surface_open: true,
                     run_active: true
                 },
-                "Escape",
-                false,
-                false,
-                false,
-                false
+                EffectiveBinding {
+                    key: "Escape",
+                    control: false,
+                    meta: false,
+                    alt: false,
+                    shift: false,
+                },
             ),
             Some(ShortcutAction::SurfaceClose)
         );
@@ -707,11 +681,13 @@ mod tests {
                     run_active: true,
                     ..Default::default()
                 },
-                "Escape",
-                false,
-                false,
-                false,
-                false
+                EffectiveBinding {
+                    key: "Escape",
+                    control: false,
+                    meta: false,
+                    alt: false,
+                    shift: false,
+                },
             ),
             Some(ShortcutAction::RunStop)
         );

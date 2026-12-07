@@ -110,7 +110,7 @@ pub fn read_page(raw: &str) -> Option<ReadPage> {
         source.push_str(line);
         number = number.checked_add(1)?;
     }
-    (number == after_last).then(|| ReadPage {
+    (number == after_last).then_some(ReadPage {
         first_line: first,
         source,
         more,

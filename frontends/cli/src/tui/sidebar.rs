@@ -1636,16 +1636,12 @@ impl TuiApp {
             }
             // Model/agent/help/command shortcuts still open the ordinary TOP
             // surface while navigation owns focus; no second settings store.
-            if let Some((name, shift)) = super::terminal_shortcut_key(key) {
+            if let Some(chord) = super::leader::chord(key) {
                 if let Some(action) = super::resolve_shortcut(
                     super::ShortcutSurface::Tui,
                     super::tui_shortcut_platform(),
                     super::ShortcutContext::default(),
-                    &name,
-                    key.modifiers.contains(KeyModifiers::CONTROL),
-                    key.modifiers.contains(KeyModifiers::SUPER),
-                    key.modifiers.contains(KeyModifiers::ALT),
-                    shift,
+                    chord.effective(),
                 ) {
                     self.handle_shortcut(action)?;
                     return Ok(true);

@@ -23,6 +23,7 @@ class AccessProtocolGuardTest(unittest.TestCase):
         paths = {
             "shared/contracts/src/daemon.rs", "shared/contracts/src/runs.rs",
             "frontends/client/src/local.rs", "backend/api/src/application_rpc.rs",
+            "backend/api/src/host.rs", "backend/daemon/src/installation/package.rs",
             "frontends/cli/src/app.rs", "frontends/cli/src/tui.rs",
         }
         for api, _, client in gate.ROUTES.values():
@@ -45,15 +46,32 @@ class AccessProtocolGuardTest(unittest.TestCase):
         self.assertEqual(gate.check_sources(self.fixture()), [])
 
     def test_old_server_path_or_client_fallback_is_refused(self):
-        for name, (api, _, client) in gate.ROUTES.items():
-            contracts = (gate.ROOT / "shared/contracts/src/daemon.rs").read_text()
+        contracts = (gate.ROOT / "shared/contracts/src/daemon.rs").read_text()
+        for name, (api, handler, client) in gate.ROUTES.items():
             route = contracts.split(f'pub const {name}: &str = "', 1)[1].split('"', 1)[0]
             with self.subTest(route=route):
-                self.assertTrue(self.mutate(api, route, "/api/retired"))
+                if name == "SUBMIT_COMPOSER":
+                    errors = self.mutate(
+                        "backend/api/src/host.rs",
+                        "kanto_contracts::daemon::admission::SUBMIT_COMPOSER,",
+                        '"/api/retired",',
+                    )
+                else:
+                    errors = self.mutate(api, route, "/api/retired")
+                self.assertIn(f"{api}: {handler} must register only {route}", errors)
                 root = self.fixture()
                 path = root / client
                 path.write_text(path.read_text() + '\nconst LEGACY: &str = "/api/agent/run/start";\n')
-                self.assertTrue(gate.check_sources(root))
+                self.assertIn(f"{client}: legacy mutation URL/fallback present", gate.check_sources(root))
+
+    def test_composer_cannot_also_be_registered_via_attribute(self):
+        api, handler, _ = gate.ROUTES["SUBMIT_COMPOSER"]
+        root = self.fixture()
+        contracts = (root / "shared/contracts/src/daemon.rs").read_text()
+        route = contracts.split('pub const SUBMIT_COMPOSER: &str = "', 1)[1].split('"', 1)[0]
+        target = root / api
+        target.write_text(target.read_text() + f'\n#[post("{route}")]\npub async fn {handler}() {{}}\n')
+        self.assertEqual(gate.check_sources(root), [f"{api}: {handler} must register only {route}"])
 
     def test_scope_omission_cannot_be_defaulted_or_optional(self):
         field = "pub access_scope: access::AccessScope,"

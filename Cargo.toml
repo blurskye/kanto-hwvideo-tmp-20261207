@@ -19,6 +19,7 @@ members = [
     "frontends/native/mobile_bridge",
     "shared/transport/iroh",
     "agentfox",
+    "vendor/gpui",
 ]
 # Built by the AgentFox engine build with its own lock file.
 exclude = ["agentfox/engine/adblock"]

@@ -140,20 +140,20 @@ impl Original {
             .prepare_compaction(&self.model, &self.request)
             .unwrap()
             .unwrap();
-        kanto_runtime::providers::inference::compaction::Prepared {
-            adapter: adapter(),
-            network: self.network.clone(),
-            authenticated: AuthenticatedRequest {
+        kanto_runtime::providers::inference::compaction::Prepared::for_authority_test(
+            &self.resources.store.database,
+            adapter(),
+            self.network.clone(),
+            AuthenticatedRequest {
                 endpoint: wire.endpoint,
                 body: wire.body,
                 headers: vec![],
                 updated_credential: None,
             },
-            request: self.request.clone(),
-            model: self.model.clone(),
-            started: Instant::now(),
-            dispatch_guard: Arc::new(self.caller.clone()),
-        }
+            self.request.clone(),
+            self.model.clone(),
+            self.caller.clone(),
+        )
     }
     async fn finish(self) {
         assert_eq!(

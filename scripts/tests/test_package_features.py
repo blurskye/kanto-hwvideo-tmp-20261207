@@ -54,13 +54,27 @@ class PackageFeaturesTest(unittest.TestCase):
         source = (ROOT / "frontends/client/src/lib.rs").read_text()
         self.assertIn('#[cfg(all(feature = "browser-client", target_arch = "wasm32"))]\npub mod browser;', source)
         self.assertIn('#[cfg(all(feature = "native-client", not(target_arch = "wasm32")))]\npub mod http;', source)
-        self.assertIn('#[cfg(all(target_os = "linux", feature = "local-client"))]\npub mod local;', source)
+        self.assertIn('#[cfg(all(any(unix, windows), feature = "local-client"))]\npub mod local;', source)
 
-    def test_ingress_removed_stale_dependencies_and_client_forwarding(self):
+    def test_ingress_client_edge_is_only_for_iroh_and_fixtures(self):
         document = manifest("backend/api")
         removed = {"fastembed", "qdrant-edge", "rusqlite", "wasmi", "rustls", "webpki-roots", "tokio-tungstenite", "futures-timer"}
         self.assertTrue(removed.isdisjoint(document["dependencies"]))
-        self.assertNotIn("kanto-client", document["dependencies"])
+        client = document["dependencies"]["kanto-client"]
+        self.assertTrue(client["optional"])
+        self.assertEqual(client["features"], ["iroh-client"])
+        # Browser machine management may connect as an Iroh client. The ordinary
+        # ingress and the empty fixture feature must not activate that edge.
+        features = document["features"]
+        self.assertNotIn("kanto-client", features)
+        self.assertIn("dep:kanto-client", features["iroh"])
+        for feature, enabled in features.items():
+            if feature != "iroh":
+                self.assertTrue(
+                    {"iroh", "dep:kanto-client"}.isdisjoint(enabled)
+                    and not any(edge.startswith(("kanto-client/", "kanto-client?/")) for edge in enabled),
+                    f"{feature} must not enable the Iroh client edge",
+                )
         self.assertNotIn("kanto-frontend-shared", document["dependencies"])
         self.assertIn("kanto-client", document["dev-dependencies"])
         self.assertIn("kanto-frontend-shared", document["dev-dependencies"])

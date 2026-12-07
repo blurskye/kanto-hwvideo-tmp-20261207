@@ -55,6 +55,8 @@ class FoundationsWiringTest(unittest.TestCase):
             ("kanto-cli", "x86_64-unknown-linux-gnu", ""),
             ("kanto-api", "x86_64-unknown-linux-gnu", "server"),
             ("kanto-api", "x86_64-unknown-linux-gnu", "iroh"),
+            ("agentfox", "x86_64-pc-windows-gnu", ""),
+            ("agentfox", "aarch64-apple-darwin", ""),
         }
         actual = set()
         for command in checks:

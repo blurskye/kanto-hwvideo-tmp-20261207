@@ -471,7 +471,7 @@ impl TuiApp {
                 self.open_picker(PickerKind::Machines.into(), false)?;
                 return Ok(false);
             }
-            if let Some((name, shift)) = terminal_shortcut_key(key) {
+            if let Some(chord) = leader::chord(key) {
                 if let Some(action) = resolve_shortcut(
                     ShortcutSurface::Tui,
                     tui_shortcut_platform(),
@@ -480,11 +480,7 @@ impl TuiApp {
                         surface_open: false,
                         run_active: self.selected().can_stop_run(),
                     },
-                    &name,
-                    ctrl,
-                    key.modifiers.contains(KeyModifiers::SUPER),
-                    key.modifiers.contains(KeyModifiers::ALT),
-                    shift,
+                    chord.effective(),
                 ) {
                     self.handle_shortcut(action)?;
                     return Ok(false);

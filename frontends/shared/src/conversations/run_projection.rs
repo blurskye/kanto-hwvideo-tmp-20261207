@@ -452,9 +452,7 @@ impl RunProjection {
                 update.messages.push(MessageChange::ToolChanged(index));
             }
             AgentEvent::BotAskUpdated { ask, waiting, .. } => {
-                if waiting.is_some() {
-                    self.set_activity(ask.lead().into(), &mut update);
-                } else if self.activity.as_deref() == Some("Waiting for your OK") {
+                if waiting.is_some() || self.activity.as_deref() == Some("Waiting for your OK") {
                     self.set_activity(ask.lead().into(), &mut update);
                 }
                 let call_id = ask.call_id.as_deref().unwrap_or(&ask.id);

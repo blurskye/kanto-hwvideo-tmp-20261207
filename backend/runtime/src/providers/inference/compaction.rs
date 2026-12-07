@@ -146,6 +146,30 @@ impl crate::configuration::network::HttpDispatchGuard for AuxiliaryDispatch {
 }
 
 impl Prepared {
+    /// Build the bare-login refusal fixture without creating an accepted generation effect.
+    #[cfg(feature = "test-support")]
+    pub fn for_authority_test(
+        database: &Database,
+        adapter: &'static dyn crate::providers::adapter::ProviderAdapter,
+        network: crate::configuration::network::CapturedHttpClient,
+        authenticated: crate::providers::adapter::AuthenticatedRequest,
+        request: ChatRequest,
+        model: kanto_contracts::providers::metadata::Model,
+        caller: crate::identity::caller::AuthenticatedCaller,
+    ) -> Self {
+        Self {
+            adapter,
+            network,
+            authenticated,
+            request,
+            model,
+            database: database.clone(),
+            pins: Vec::new(),
+            started: Instant::now(),
+            dispatch_guard: std::sync::Arc::new(caller),
+        }
+    }
+
     pub async fn send(self) -> anyhow::Result<(Vec<providers::ChatMessage>, RequestMetrics)> {
         let Self {
             adapter,

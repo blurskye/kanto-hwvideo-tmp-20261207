@@ -359,7 +359,7 @@ pub(crate) async fn run(
     // Every later exit, including a serve error, stops it through
     // `stop_owned_work` before the installation lock is released.
     #[cfg(target_os = "linux")]
-    let dispatchers = start_dispatchers(&resources, connectors.clone()).await;
+    let dispatchers = start_dispatchers(&resources, connectors).await;
     #[cfg(not(target_os = "linux"))]
     let dispatchers = crate::lifecycle::task_dispatcher(&resources);
     let tasks = match dispatchers {

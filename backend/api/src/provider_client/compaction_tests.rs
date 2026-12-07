@@ -14,7 +14,6 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-use std::time::Instant;
 
 mod generation_authority;
 

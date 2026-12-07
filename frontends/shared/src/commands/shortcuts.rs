@@ -215,12 +215,12 @@ pub struct EffectiveBinding<'a> {
 }
 
 impl EffectiveBinding<'_> {
-    pub fn matches(self, key: &str, control: bool, meta: bool, alt: bool, shift: bool) -> bool {
-        self.key.eq_ignore_ascii_case(key)
-            && self.control == control
-            && self.meta == meta
-            && self.alt == alt
-            && self.shift == shift
+    pub fn matches(self, event: EffectiveBinding<'_>) -> bool {
+        self.key.eq_ignore_ascii_case(event.key)
+            && self.control == event.control
+            && self.meta == event.meta
+            && self.alt == event.alt
+            && self.shift == event.shift
     }
 
     pub fn label(self, platform: ShortcutPlatform) -> String {
@@ -778,18 +778,12 @@ pub fn resolve_shortcut(
     surface: ShortcutSurface,
     platform: ShortcutPlatform,
     context: ShortcutContext,
-    key: &str,
-    control: bool,
-    meta: bool,
-    alt: bool,
-    shift: bool,
+    event: EffectiveBinding<'_>,
 ) -> Option<ShortcutAction> {
     resolve_shortcut_with(context, |spec| {
-        spec.bindings(surface).iter().any(|binding| {
-            binding
-                .effective(platform)
-                .matches(key, control, meta, alt, shift)
-        })
+        spec.bindings(surface)
+            .iter()
+            .any(|binding| binding.effective(platform).matches(event))
     })
 }
 
@@ -885,11 +879,13 @@ mod tests {
                 ShortcutSurface::App,
                 ShortcutPlatform::WindowsLinux,
                 editable,
-                "n",
-                true,
-                false,
-                false,
-                false,
+                EffectiveBinding {
+                    key: "n",
+                    control: true,
+                    meta: false,
+                    alt: false,
+                    shift: false,
+                },
             ),
             None
         );
@@ -898,11 +894,13 @@ mod tests {
                 ShortcutSurface::App,
                 ShortcutPlatform::WindowsLinux,
                 editable,
-                "o",
-                true,
-                false,
-                false,
-                false
+                EffectiveBinding {
+                    key: "o",
+                    control: true,
+                    meta: false,
+                    alt: false,
+                    shift: false,
+                },
             ),
             Some(ShortcutAction::ToggleTools)
         );
@@ -914,11 +912,13 @@ mod tests {
                     run_active: true,
                     ..editable
                 },
-                "Escape",
-                false,
-                false,
-                false,
-                false,
+                EffectiveBinding {
+                    key: "Escape",
+                    control: false,
+                    meta: false,
+                    alt: false,
+                    shift: false,
+                },
             ),
             Some(ShortcutAction::RunStop)
         );
@@ -932,11 +932,13 @@ mod tests {
                     ShortcutSurface::Tui,
                     platform,
                     ShortcutContext::default(),
-                    "b",
-                    true,
-                    false,
-                    false,
-                    false
+                    EffectiveBinding {
+                        key: "b",
+                        control: true,
+                        meta: false,
+                        alt: false,
+                        shift: false,
+                    },
                 ),
                 Some(ShortcutAction::ToggleSidebar)
             );
@@ -945,11 +947,13 @@ mod tests {
                     ShortcutSurface::Tui,
                     platform,
                     ShortcutContext::default(),
-                    "b",
-                    false,
-                    false,
-                    false,
-                    false
+                    EffectiveBinding {
+                        key: "b",
+                        control: false,
+                        meta: false,
+                        alt: false,
+                        shift: false,
+                    },
                 ),
                 None
             );
@@ -964,11 +968,13 @@ mod tests {
                     ShortcutSurface::Tui,
                     platform,
                     ShortcutContext::default(),
-                    "F4",
-                    false,
-                    false,
-                    false,
-                    false
+                    EffectiveBinding {
+                        key: "F4",
+                        control: false,
+                        meta: false,
+                        alt: false,
+                        shift: false,
+                    },
                 ),
                 Some(ShortcutAction::SelectModel)
             );
@@ -978,11 +984,13 @@ mod tests {
                         ShortcutSurface::Tui,
                         platform,
                         ShortcutContext::default(),
-                        key,
-                        true,
-                        false,
-                        false,
-                        false
+                        EffectiveBinding {
+                            key,
+                            control: true,
+                            meta: false,
+                            alt: false,
+                            shift: false,
+                        },
                     ),
                     None
                 );
@@ -1006,11 +1014,13 @@ mod tests {
                 surface_open: true,
                 run_active: true,
             },
-            "Escape",
-            false,
-            false,
-            false,
-            false,
+            EffectiveBinding {
+                key: "Escape",
+                control: false,
+                meta: false,
+                alt: false,
+                shift: false,
+            },
         );
         assert_eq!(action, Some(ShortcutAction::SurfaceClose));
     }

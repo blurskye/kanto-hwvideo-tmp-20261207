@@ -169,6 +169,10 @@ impl Buffer {
     pub fn len(&self) -> usize {
         self.current.text.len()
     }
+    /// Whether the current buffer has no text.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     pub fn boundary(&self, byte: usize) -> bool {
         self.current.text.boundary(byte)
     }

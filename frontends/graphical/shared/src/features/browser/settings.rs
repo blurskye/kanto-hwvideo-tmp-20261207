@@ -821,7 +821,7 @@ fn ProfilePage(
     });
     let lead = rsx! { span { class: "sk-hero-icon", SkIcon { name: "window", size: 20 } } };
     let body = rsx! {
-        if let Some(profile) = existing.clone() {
+        if let Some(profile) = existing {
             SkSection { title: "Profile",
                 SkCard {
                     SkRow { title: "Default profile", icon: "check", meta: "Opens when you start the browser",

@@ -693,7 +693,7 @@ async fn move_leaves_the_original_when_a_filename_cannot_be_copied() {
     use std::os::unix::ffi::OsStrExt;
 
     for (folder, reason) in [
-        ("refs", "filename that cannot be copied"),
+        ("refs", "entries that cannot be moved safely"),
         (".git", "contains a .git folder"),
     ] {
         let sandbox = Sandbox::new(true);
@@ -726,7 +726,7 @@ async fn move_leaves_the_original_when_a_filename_cannot_be_copied() {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains(reason));
+        assert!(error.to_string().contains(reason), "{folder}: {error:#}");
         assert_eq!(fs::read_to_string(raw).unwrap(), "notes");
         assert!(skill.join("SKILL.md").is_file());
         assert!(!sandbox.root.join("project/.agents/skills/alpha").exists());

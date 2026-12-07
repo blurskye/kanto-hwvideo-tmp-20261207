@@ -197,7 +197,7 @@ pub fn text_events(text: &str) -> Option<Vec<BrowserInputEvent>> {
 /// went. Returns what did not go, for the caller to type as a command: all of it when it
 /// has a control character, so its order holds, or the rest from the first event that did
 /// not go.
-pub fn send_text<'a>(text: &'a str, mut send: impl FnMut(BrowserInputEvent) -> bool) -> &'a str {
+pub fn send_text(text: &str, mut send: impl FnMut(BrowserInputEvent) -> bool) -> &str {
     let Some(events) = text_events(text) else {
         return text;
     };

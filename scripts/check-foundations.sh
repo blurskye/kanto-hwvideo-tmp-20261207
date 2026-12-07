@@ -66,8 +66,8 @@ cargo check --locked --offline -p kanto-api --target x86_64-unknown-linux-gnu --
 cargo check --locked --offline -p kanto-daemon --target x86_64-unknown-linux-gnu --no-default-features
 cargo check --locked --offline -p kanto-daemon --target x86_64-unknown-linux-gnu --no-default-features --features iroh
 # AgentFox runs on Linux only, but the workspace member must still build elsewhere.
-cargo check --locked --offline -p agentfox --target x86_64-pc-windows-gnu
-cargo check --locked --offline -p agentfox --target aarch64-apple-darwin
+cargo check --locked --offline -p agentfox --target x86_64-pc-windows-gnu --no-default-features
+cargo check --locked --offline -p agentfox --target aarch64-apple-darwin --no-default-features
 # Reject success from a stale filter or fixtures silently gated out. pipefail
 # preserves Cargo failure; each command's own log must contain a passed test.
 test_sequence=0

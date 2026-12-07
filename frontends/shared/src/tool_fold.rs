@@ -80,7 +80,7 @@ pub fn call(tool: &ToolCall) -> Option<Call<'_>> {
                 | ToolStatus::Cancelled
                 | ToolStatus::Unknown
         ),
-        visible: presentation.as_ref().map_or(true, visible),
+        visible: presentation.as_ref().is_none_or(visible),
     })
 }
 

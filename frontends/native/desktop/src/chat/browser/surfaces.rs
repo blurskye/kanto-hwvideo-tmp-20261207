@@ -242,16 +242,18 @@ impl Surfaces {
 
     /// Whether the window still draws pictures this way.
     fn allows(&self, way: Way) -> bool {
-        let gpu = self.gpu.clone().unwrap_or_else(assumed);
         match way {
             #[cfg(target_os = "linux")]
-            Way::Dmabuf => gpu.dmabuf.is_some(),
+            Way::Dmabuf => self.gpu.as_ref().is_some_and(|gpu| gpu.dmabuf.is_some()),
             #[cfg(target_os = "windows")]
-            Way::D3d11 => gpu.d3d11_adapter.is_some(),
+            Way::D3d11 => self
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.d3d11_adapter.is_some()),
             #[cfg(target_os = "macos")]
             Way::PixelBuffer => self.pixel_buffers,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            Way::Planes => gpu.planes,
+            Way::Planes => self.gpu.as_ref().is_none_or(|gpu| gpu.planes),
         }
     }
 

@@ -3,7 +3,7 @@
 //! desktop client draws the same words from the same recorded call.
 
 use crate::conversations::run_projection::{ToolCall, ToolStatus};
-use kanto_contracts::tools::{project::ProjectToolDetails, ToolPresentation};
+use kanto_contracts::tools::ToolPresentation;
 use std::collections::HashSet;
 
 /// Script output longer than this many lines folds behind "Show all n lines".

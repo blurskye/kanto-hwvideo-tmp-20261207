@@ -13,6 +13,19 @@ fn buffer(text: &str) -> Buffer {
     .unwrap()
 }
 #[test]
+fn emptiness_follows_current_text_through_an_edit_and_undo() {
+    let mut b = buffer("");
+    assert!(b.is_empty());
+
+    b.insert(0, "λ").unwrap();
+    assert!(!b.is_empty());
+    assert_eq!(b.len(), "λ".len());
+
+    assert!(b.undo(b.revision()).unwrap());
+    assert!(b.is_empty());
+}
+
+#[test]
 fn inspected_checkpoint_allows_a_revision_checked_save_without_losing_text_or_undo() {
     let mut b = buffer("original");
     b.insert(0, "local ").unwrap();
