@@ -40,6 +40,7 @@ let
     set -u
     sysroot=''${COMPAT_SYSROOT:?set COMPAT_SYSROOT to a compat sysroot}
     link=1 shared=0 output= previous= runs_here=0 use_ld=0
+    kept=()
     for arg in "$@"; do
       [[ $previous == -o ]] && output=$arg
       case $arg in
@@ -48,7 +49,21 @@ let
         -fuse-ld=*) use_ld=1 ;;
         -o?*) output=''${arg#-o} ;;
       esac
+      # rustc's own linker folder (lib/rustlib/<target>/bin/gcc-ld, its rust-lld) is left
+      # out, so -fuse-ld=lld finds this toolchain's lld. rust-overlay's rust-lld goes
+      # through nixpkgs' linker wrapper: no program interpreter, and RUNPATH entries
+      # for $out/lib and every -L folder (/nix/store, the checkout).
+      if [[ $arg == -B*/lib/rustlib/*/bin/gcc-ld ]]; then
+        previous=$arg
+        continue
+      fi
+      if [[ $previous == -B && $arg == */lib/rustlib/*/bin/gcc-ld ]]; then
+        unset 'kept[-1]'
+        previous=$arg
+        continue
+      fi
       previous=$arg
+      kept+=("$arg")
     done
     args=(--target=${t} --sysroot="$sysroot" -Qunused-arguments
       -ffile-prefix-map="$sysroot"= -ffile-prefix-map=${resourceDir}=/usr/lib/clang)
@@ -68,7 +83,7 @@ let
         args+=("-Wl,-rpath,$COMPAT_RPATH")
       fi
     fi
-    exec ${clang}/bin/${program} "''${args[@]}" "$@" "''${last[@]}"
+    exec ${clang}/bin/${program} "''${args[@]}" "''${kept[@]}" "''${last[@]}"
   '';
   pkgConfig = ''
     #!${bash}
