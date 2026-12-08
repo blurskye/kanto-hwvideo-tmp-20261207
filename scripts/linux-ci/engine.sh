@@ -89,10 +89,13 @@ case $action in
   pack)
     [[ -n $arg && -d $CARGO_TARGET_DIR/$state ]] || { echo "no build state in $CARGO_TARGET_DIR/$state" >&2; exit 1; }
     mkdir -p "$(dirname "$arg")"
-    # Not the downloads (fetched again when needed), the scratch folder or the other
-    # architecture's state.
-    tar -C "$CARGO_TARGET_DIR" --exclude="$state/downloads" --exclude="$state/.tmp" \
-      --exclude=agentfox-engine/aarch64 -cf - "$state" | zstd -T0 -3 -q -o "$arg"
+    # Not the downloads (fetched again when needed) or the scratch folder. x86_64's state
+    # folder holds aarch64's (agentfox-engine/aarch64), which stays out of x86_64's.
+    excludes=(--exclude="$state/downloads" --exclude="$state/.tmp")
+    if [[ $arch == x86_64 ]]; then
+      excludes+=(--exclude=agentfox-engine/aarch64)
+    fi
+    tar -C "$CARGO_TARGET_DIR" "${excludes[@]}" -cf - "$state" | zstd -T0 -3 -q -o "$arg"
     ls -l "$arg"
     ;;
   unpack)
