@@ -1,0 +1,46 @@
+/* Component-owned global chat tabs in the wide layout's title row; workspace
+   and file tabs stay in their owners. */
+/* Browser tabs, as the mock's title bar draws them: the title alone, sized to it between 120 and 264px. The open tab
+   is outlined in the panel's edge and joins the panel below through two curved feet; the others are quiet text split
+   by thin dividers. Switching is instant: no colour fades. */
+.chat-app-tabs { display:flex; flex:1; align-items:stretch; gap:0; min-width:0; height:100%; margin-bottom:-1px; padding:7px 10px 0; overflow:hidden; }
+.chat-app-tab-scroller { display:flex; flex:0 1 auto; align-items:stretch; gap:0; min-width:0; padding:0 10px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scroll-padding-inline:10px; scrollbar-width:none; }
+.chat-app-tab-scroller::-webkit-scrollbar { display:none; }
+.chat-app-tab { position:relative; display:flex; flex:0 1 auto; align-items:center; gap:6px; min-width:120px; max-width:264px; padding:0 6px 0 12px; border:1px solid transparent; border-bottom:0; border-radius:9px 9px 0 0; color:var(--muted); background:transparent; }
+/* A new tab grows in from nothing; a closed one shrinks away from its last width, edges and all, fading as it goes. */
+.chat-app-tab.opening { overflow:clip; overflow-clip-margin:9px; animation:chat-app-tab-open 220ms cubic-bezier(.33,1,.68,1); }
+.chat-app-tab.leaving { flex:none; min-width:0; max-width:none; overflow:clip; overflow-clip-margin:9px; pointer-events:none; animation:chat-app-tab-close 180ms cubic-bezier(.33,1,.68,1) forwards; }
+@keyframes chat-app-tab-close { from { width:var(--tab-width, 120px); } to { width:0; padding-inline:0; border-inline-width:0; opacity:0; } }
+.chat-app-tab-scroller[data-moving=true] .chat-app-tab-label { text-overflow:clip; }
+/* A new tab grows from nothing to its title's width, so the tabs beside it and + slide instead of snapping. */
+@keyframes chat-app-tab-open { from { min-width:0; max-width:0; padding-inline:0; } }
+.chat-app-tab:hover:not(.selected) { background:linear-gradient(color-mix(in srgb, var(--text) 6%, transparent), color-mix(in srgb, var(--text) 6%, transparent)) top / 100% calc(100% - 1px) no-repeat; color:var(--secondary); }
+.chat-app-tab.selected { z-index:1; border-color:var(--panel-edge); background:var(--bg); color:var(--text); }
+.chat-app-tab + .chat-app-tab::before { content:""; position:absolute; top:11px; bottom:11px; left:-1px; width:1px; background:color-mix(in srgb, var(--text) 22%, transparent); }
+.chat-app-tab.selected::before, .chat-app-tab.selected + .chat-app-tab::before, .chat-app-tab:hover::before, .chat-app-tab:hover + .chat-app-tab::before { display:none; }
+.chat-app-tab.selected::after { content:""; position:absolute; right:-9px; bottom:0; left:-9px; height:9px; pointer-events:none;
+  background:radial-gradient(circle at 0 0, transparent 8px, var(--panel-edge) 8px 9px, var(--bg) 9px) left bottom / 9px 9px no-repeat, radial-gradient(circle at 100% 0, transparent 8px, var(--panel-edge) 8px 9px, var(--bg) 9px) right bottom / 9px 9px no-repeat, linear-gradient(var(--bg), var(--bg)) center bottom / calc(100% - 18px) 1px no-repeat; }
+.chat-app-tab-select, .chat-app-tab-close, .chat-app-new-tab { padding:0; border:0; background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.chat-app-tab-select { display:flex; flex:1 1 auto; align-items:center; gap:0; height:100%; min-width:0; font-size:13px; font-weight:400; text-align:left; }
+.chat-app-tab-select:focus-visible { outline:0; }
+.chat-app-tab:has(> .chat-app-tab-select:focus-visible) { outline:2px solid var(--accent); outline-offset:-2px; }
+.chat-app-tab-mark { display:flex; flex:none; margin-right:7px; --face-ring:var(--chrome); }
+.chat-app-tab.selected .chat-app-tab-mark { --face-ring:var(--bg); }
+.chat-app-tab-label { min-width:0; overflow:clip; overflow-clip-margin:.4em; white-space:nowrap; text-overflow:ellipsis; text-box:trim-both cap alphabetic; }
+.chat-app-tab-close { display:grid; flex:none; place-items:center; width:20px; height:20px; margin:0; border-radius:50%; color:var(--muted); opacity:0; }
+.chat-app-tab:hover .chat-app-tab-close, .chat-app-tab.selected .chat-app-tab-close, .chat-app-tab-close:focus-visible { opacity:1; }
+.chat-app-tab-close:hover { background:var(--hover); color:var(--text); }
+.chat-app-tab-close svg { width:12px; height:12px; }
+/* A running chat's tab: a soft gloss sweeps across it. */
+.chat-app-tab-gloss { position:absolute; inset:0; border-radius:inherit; pointer-events:none; background:linear-gradient(100deg, transparent 44%, color-mix(in srgb, var(--text) 14%, transparent) 50%, transparent 56%) 100% 0 / 300% 100% no-repeat; animation:chat-app-tab-gloss 1.8s ease-in-out infinite alternate; }
+@keyframes chat-app-tab-gloss { to { background-position:0 0; } }
+.chat-app-new-tab { display:grid; flex:none; align-self:center; place-items:center; width:28px; height:28px; margin:0 0 1px; border-radius:6px; color:var(--secondary); }
+.chat-app-new-tab:hover { background:var(--hover); color:var(--text); }
+.chat-app-new-tab svg { width:14px; height:14px; }
+.chat-app-tabs button:disabled { opacity:.5; cursor:default; }
+/* Retain the actual DOM nodes/Undo stack; never publish another owner's editor. */
+.chat-message-editor-bank, .chat-message-editor-owner { display:flex; flex:1; min-width:0; }
+.chat-message-editor-owner[hidden] { display:none; }
+/* Hide desktop tabs on the first compact SSR paint, before the Rust viewport
+   owner removes the strip. Native mobile never mounts it, including landscape. */
+@media (max-width:768px) { .chat-app-tabs { display:none; } }

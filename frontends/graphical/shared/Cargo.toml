@@ -1,0 +1,69 @@
+[package]
+name = "kanto-ui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kanto-contracts = { workspace = true }
+kanto-client = { workspace = true }
+kanto-frontend-shared = { workspace = true }
+# The live browser picture's input rules, channel messages and stream rules; the web
+# decodes with WebCodecs, so without the native decoding thread and peer.
+kanto-live = { workspace = true }
+kanto-platform = { workspace = true }
+dioxus = { workspace = true, features = ["router", "fullstack"] }
+base64 = { workspace = true }
+# SVG avatar projection: pure Rust, MIT/Apache-2.0, so SVG never reaches a
+# browser document. Reuses the locked usvg/tiny-skia stack; no embedded images.
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+unicode-segmentation = "=1.13.2"
+futures-timer = { workspace = true }
+# Existing workspace channel: root-owned account requests outlive transient forms.
+futures-channel = { workspace = true }
+futures-util = { workspace = true }
+# Existing lockfile dependency: queue selections without limiting file count.
+async-lock = "=3.4.2"
+pulldown-cmark = { workspace = true }
+# Already locked for the daemon's pairing QR; setup shows the same ticket.
+qrcodegen = "=1.8.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Server rendering and host rendering fixtures use this typed adapter; wasm must
+# not enable the in-process adapter through this fallback.
+kanto-client = { workspace = true, features = ["in-process-client"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dioxus = { workspace = true, features = ["web"] }
+kanto-client = { workspace = true, features = ["browser-client"] }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = "0.3"
+web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "Blob", "File", "Url", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "Window", "Crypto", "Performance", "CssStyleDeclaration", "Navigator", "Clipboard", "ClipboardEvent", "DataTransfer", "FileList", "FocusEvent", "Storage", "MediaQueryList", "Notification", "NotificationOptions", "NotificationPermission", "Document", "Selection", "Range", "CharacterData", "HtmlDocument", "VisualViewport", "Event", "EventTarget", "StorageEvent", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Location", "Element", "DomRect", "Node", "NodeList", "ResizeObserver", "MutationObserver", "MutationObserverInit", "AudioContext", "AudioContextState", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioParam", "GainNode", "OscillatorNode", "OscillatorType", "AudioProcessingEvent", "MediaDevices", "MediaDeviceInfo", "MediaDeviceKind", "MediaTrackConstraints", "ConstrainDomStringParameters", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "ScriptProcessorNode", "RtcConfiguration", "RtcDataChannel", "RtcDataChannelState", "RtcIceGatheringState", "RtcPeerConnection", "RtcPeerConnectionState", "RtcSdpType", "RtcSessionDescription", "RtcSessionDescriptionInit", "WebGlRenderingContext", "WebGlTexture", "WebGlProgram", "WebGlShader", "WebGlBuffer", "WebGlUniformLocation"] }
+
+# This custom test executable compiles the same crate root, so fixtures can use
+# private shared components without exposing a production bootstrap bypass.
+[[test]]
+name = "rendering_fixture"
+path = "src/lib.rs"
+harness = false
+test = false
+
+[dev-dependencies]
+dioxus = { workspace = true, features = ["ssr"] }
+# DOM event fixtures also run without a web renderer.
+dioxus-html = { version = "=0.7.10", default-features = false, features = ["serialize"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tokio = { workspace = true }
+# Only host fixtures export hydrated SSR through the framework server.
+# Production UI server rendering still receives its client from the daemon.
+dioxus = { workspace = true, features = ["server"] }
+
+[features]
+# Server rendering is composed by the daemon; the UI only needs the injected
+# in-process client, never backend ingress.
+server = ["kanto-client/in-process-client"]
+

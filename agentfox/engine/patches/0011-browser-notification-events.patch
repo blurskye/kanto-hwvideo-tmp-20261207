@@ -1,0 +1,143 @@
+diff --git a/toolkit/components/alerts/nsAlertsService.cpp b/toolkit/components/alerts/nsAlertsService.cpp
+index 9c03261ec6..636ac7ad34 100644
+--- a/toolkit/components/alerts/nsAlertsService.cpp
++++ b/toolkit/components/alerts/nsAlertsService.cpp
+@@ -27,6 +27,46 @@
+ 
+ using namespace mozilla;
+ 
++class AgentFoxAlertObserver final : public nsIObserver {
++ public:
++  NS_DECL_ISUPPORTS
++
++  AgentFoxAlertObserver(nsIAlertNotification* aAlert, nsIObserver* aInner)
++      : mAlert(aAlert), mInner(aInner) {}
++
++  NS_IMETHOD Observe(nsISupports* aSubject, const char* aTopic,
++                     const char16_t* aData) override {
++    nsAutoString action;
++    if (!strcmp(aTopic, "alertshow")) {
++      action.AssignLiteral("shown");
++    } else if (!strcmp(aTopic, "alertclickcallback")) {
++      action.AssignLiteral("clicked");
++    } else if (!strcmp(aTopic, "alertfinished")) {
++      if (aData && nsDependentString(aData) == u"close"_ns) {
++        action.AssignLiteral("closed");
++      } else {
++        action.AssignLiteral("finished");
++      }
++    }
++    if (!action.IsEmpty()) {
++      if (nsCOMPtr<nsIObserverService> observers =
++              mozilla::services::GetObserverService()) {
++        observers->NotifyObservers(mAlert, "agentfox-web-notification",
++                                   action.get());
++      }
++    }
++    return mInner ? mInner->Observe(aSubject, aTopic, aData) : NS_OK;
++  }
++
++ private:
++  ~AgentFoxAlertObserver() = default;
++
++  nsCOMPtr<nsIAlertNotification> mAlert;
++  nsCOMPtr<nsIObserver> mInner;
++};
++
++NS_IMPL_ISUPPORTS(AgentFoxAlertObserver, nsIObserver)
++
+ NS_IMPL_ISUPPORTS(nsAlertsService, nsIAlertsService, nsIAlertsDoNotDisturb,
+                   nsIObserver)
+ 
+@@ -85,6 +125,15 @@ NS_IMETHODIMP nsAlertsService::ShowAlert(nsIAlertNotification* aAlert,
+                                          nsIObserver* aAlertListener) {
+   NS_ENSURE_ARG(aAlert);
+ 
++  RefPtr<AgentFoxAlertObserver> agentFoxObserver =
++      new AgentFoxAlertObserver(aAlert, aAlertListener);
++  aAlertListener = agentFoxObserver;
++  if (nsCOMPtr<nsIObserverService> observers =
++          mozilla::services::GetObserverService()) {
++    observers->NotifyObservers(aAlert, "agentfox-web-notification",
++                               u"requested");
++  }
++
+   nsAutoString cookie;
+   nsresult rv = aAlert->GetCookie(cookie);
+   NS_ENSURE_SUCCESS(rv, rv);
+--- a/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+@@ -30,7 +30,15 @@
+   #webSocketHistories = new Map();
+   #webSocketObserver = null;
+ 
++  constructor(messageHandler) {
++    super(messageHandler);
++    Services.obs.addObserver(this, "agentfox-web-notification");
++  }
++
+   destroy() {
++    try {
++      Services.obs.removeObserver(this, "agentfox-web-notification");
++    } catch {}
+     if (this.#workerConsoleTimer) {
+       this.#workerConsoleTimer.cancel();
+       this.#workerConsoleTimer = null;
+@@ -43,6 +51,49 @@
+     this.#stopWebSocketObserver();
+   }
+ 
++  observe(subject, topic, action) {
++    if (topic !== "agentfox-web-notification") {
++      return;
++    }
++    let alert;
++    try {
++      alert = subject.QueryInterface(Ci.nsIAlertNotification);
++    } catch {
++      return;
++    }
++    let origin = "";
++    let privateBrowsing = true;
++    try {
++      origin = alert.origin;
++      privateBrowsing = alert.inPrivateBrowsing;
++    } catch {}
++    if (privateBrowsing || !/^https?:\/\//.test(origin)) {
++      return;
++    }
++    let url = null;
++    try {
++      const spec = alert.URI?.spec;
++      if (spec && new URL(spec).origin === origin) {
++        url = spec;
++      }
++    } catch {}
++    try {
++      this.emitEvent("agentfox:browser.notification", {
++        action,
++        body: alert.text.slice(0, 16384),
++        origin,
++        tag: alert.name.slice(0, 4096),
++        timestamp: Date.now(),
++        title: alert.title.slice(0, 4096),
++        url,
++      });
++    } catch {}
++  }
++
++  notificationEventsStart() {
++    return { recording: true };
++  }
++
+   workerConsoleStart(options = {}) {
+     const { contexts, maxEntries = 2048 } = options;
+     if (!Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 2048) {
+@@ -669,6 +720,7 @@
+   static get supportedEvents() {
+     return [
+       "agentfox:browser.eventSourceEvent",
++      "agentfox:browser.notification",
+       "agentfox:browser.webSocketEvent",
+       "agentfox:browser.workerLogEntryAdded",
+     ];

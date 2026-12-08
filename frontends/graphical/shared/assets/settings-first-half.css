@@ -1,0 +1,67 @@
+/* Desktop corrections; compact settings keep their own layout. */
+.settings-release:not([data-compact="true"]) :is(.phone-settings-bar,.phone-settings-list,.phone-settings-notice) { display:none; }
+.settings-release:not([data-compact="true"]) .settings-model-search { width:100%; height:31px; padding:5px 9px; border:1px solid var(--kanto-border); border-radius:8px; background:transparent; color:var(--kanto-text-primary); font-size:13px; }
+.settings-release:not([data-compact="true"]) .settings-display-copy { display:grid; gap:2px; }
+.settings-release:not([data-compact="true"]) .settings-display-copy small { line-height:16px; }
+.settings-release:not([data-compact="true"]) .settings-notification-options { margin-top:28px; }
+.settings-release[data-compact="true"] .settings-composer-more { display:contents; }
+.settings-release[data-compact="true"] .settings-composer-more > summary { display:none; }
+.settings-release:not([data-compact="true"]) .settings-release-detail { background:var(--settings-page-bg,var(--kanto-canvas)); }
+.settings-release:not([data-compact="true"]) .settings-release-detail-header { padding-block:22px 16px; height:89px; min-height:89px; }
+.settings-release:not([data-compact="true"]) .settings-release-detail-header:has(.settings-desktop-scope) { height:95px; min-height:95px; }
+.settings-release:not([data-compact="true"]) .settings-release-detail-header:not(:has(.settings-desktop-scope)) { min-height:89px; }
+.settings-release:not([data-compact="true"]) .settings-release-group { margin-bottom:20px; }
+.settings-release:not([data-compact="true"]) .settings-release-nav-row { flex:none; }
+.settings-release:not([data-compact="true"]) .settings-release-choice-group .settings-release-action { line-height:18px; }
+.settings-release:not([data-compact="true"]) .settings-release-action:has(svg) { display:inline-flex; align-items:center; gap:6px; }
+.settings-release:not([data-compact="true"]) .settings-defaults .inline-dropdown > button { height:29px; min-height:29px; padding-block:3px; line-height:21px; }
+.settings-release:not([data-compact="true"]) .settings-defaults .kanto-setting-row :is(select,input) { height:29px; min-height:29px; padding-block:3px; }
+.settings-release:not([data-compact="true"]) .settings-defaults .kanto-setting-row { line-height:18px; }
+.settings-release:not([data-compact="true"]) .settings-defaults .kanto-setting-row > div:last-child > span { min-height:29px; padding:3px 8px; border-radius:5px; }
+.settings-release:not([data-compact="true"]) .settings-row-avatar { width:29px; height:29px; }
+.settings-release:not([data-compact="true"]) .kanto-pools .pool-master-detail > aside > .settings-empty { min-height:49px; padding:14px 16px; }
+.settings-release:not([data-compact="true"]) [data-destination="app"] .transcript-visibility-settings { margin-top:28px; }
+.settings-release:not([data-compact="true"]) .settings-general-heading { margin:0 0 10px; color:var(--kanto-text-muted); font-size:13px; font-weight:500; }
+.settings-release:not([data-compact="true"]) .settings-composer-more > summary::after { content:"›"; margin-left:8px; }
+.settings-release:not([data-compact="true"]) .settings-composer-more[open] > summary::after { transform:rotate(90deg); }
+.settings-release:not([data-compact="true"]) [data-destination="app"] .transcript-visibility-settings > label { min-height:49px; padding:8px 13px; border:1px solid var(--kanto-border); border-radius:12px; background:var(--settings-card-bg,var(--kanto-panel)); }
+.settings-release:not([data-compact="true"]) .settings-defaults .kanto-setting-row > div:first-of-type > div:first-child { font-size:13px; font-weight:500; }
+.settings-release:not([data-compact="true"]) .settings-defaults .kanto-setting-row > div:first-of-type > div:last-child:only-child { display:block; }
+.settings-release:not([data-compact="true"]) .kanto-pools .pool-search { margin:0 0 12px; }
+.settings-release:not([data-compact="true"]) .kanto-pools .pool-master-detail > aside > .settings-empty { border:1px solid var(--kanto-border); border-radius:12px; background:var(--settings-card-bg,var(--kanto-panel)); }
+.settings-release:not([data-compact="true"]) .kanto-pools .settings-section-head > button { display:inline-flex; align-items:center; gap:6px; min-height:29px; padding:4px 12px; border-color:var(--kanto-text-primary); background:var(--kanto-text-primary); color:var(--kanto-canvas); line-height:19px; }
+.settings-release:not([data-compact="true"]) .kanto-pools .settings-row-button { border:0; border-bottom:1px solid var(--kanto-border); }
+.settings-release:not([data-compact="true"]) .kanto-pools .settings-card > :last-child { border-bottom:0; }
+.settings-release:not([data-compact="true"]) .settings-release-title h1 { line-height:25px; }
+.settings-release:not([data-compact="true"]) .settings-release-nav-copy { line-height:20px; }
+.settings-release:not([data-compact="true"]) .settings-card .settings-row-copy { line-height:16px; }
+.settings-release:not([data-compact="true"]) .settings-card .settings-row-copy small { line-height:16px; }
+.settings-release:not([data-compact="true"]) .settings-media-row select { appearance:none; height:29px; padding:3px 28px 3px 8px; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23999999' stroke-width='1.2'/%3E%3C/svg%3E"); background-position:right 6px center; background-repeat:no-repeat; background-size:14px; border-radius:5px; }
+.settings-release:not([data-compact="true"]) .settings-section-head .settings-release-action { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+.settings-release:not([data-compact="true"]) .settings-empty { display:grid; justify-items:center; gap:8px; margin:0; padding:32px 16px; color:var(--kanto-text-muted); font-size:13px; text-align:center; }
+.settings-release:not([data-compact="true"]) .shortcut-setting-row { min-height:58px; }
+.settings-release:not([data-compact="true"]) .shortcut-search { margin-bottom:25px; }
+.settings-release:not([data-compact="true"]) .settings-release-index { background:var(--settings-sidebar-bg,var(--kanto-sidebar)); }
+.settings-release:not([data-compact="true"]) .settings-release-nav-row { height:31px; line-height:20px; padding-block:5px; }
+.settings-release:not([data-compact="true"]) .settings-release-group { margin-bottom:20px; }
+.settings-release:not([data-compact="true"]) .settings-card { background:var(--settings-card-bg,var(--kanto-panel)); }
+.settings-release:not([data-compact="true"]) .settings-card :is(.settings-release-fact,.settings-release-switch-row) { align-items:center; }
+.settings-release:not([data-compact="true"]) input[type="checkbox"][role="switch"]:not(:checked) { background:var(--kanto-border); }
+.settings-release:not([data-compact="true"]) .settings-card :is(.settings-row-button,.settings-release-fact,.settings-media-row,.settings-release-switch-row) { height:auto; min-height:49px; line-height:18px; }
+.settings-release:not([data-compact="true"]) :is(.settings-section-head,.settings-provider-toolbar) .settings-release-action { min-height:29px; padding:4px 12px; line-height:20px; }
+.settings-release:not([data-compact="true"]) .settings-row-chevron { display:grid; flex:none; place-items:center; width:14px; height:14px; }
+.settings-release:not([data-compact="true"]) .settings-row-chevron > svg { width:14px; height:14px; }
+.settings-release:not([data-compact="true"]) .settings-provider-toolbar input { min-height:32px; padding:5px 9px; border-radius:8px; background:transparent; }
+.settings-release:not([data-compact="true"]) .settings-provider-toolbar { margin:0; }
+.settings-release:not([data-compact="true"]) .settings-provider-toolbar > button { display:inline-flex; flex:none; align-items:center; gap:6px; white-space:nowrap; }
+.settings-release:not([data-compact="true"]) .shortcut-group { margin-bottom:24px; }
+.settings-release:not([data-compact="true"]) .shortcut-list { overflow:visible; padding:0; border:0; border-radius:0; background:none; }
+.settings-release:not([data-compact="true"]) .shortcut-bindings { margin-left:auto; align-items:flex-end; }
+.settings-release:not([data-compact="true"]) .shortcut-binding { position:relative; min-height:20px; }
+.settings-release:not([data-compact="true"]) .shortcut-pill { max-width:none; white-space:nowrap; overflow-wrap:normal; }
+.settings-release:not([data-compact="true"]) .shortcut-built-in { font-size:11px; }
+.settings-release:not([data-compact="true"]) .shortcut-search { margin-top:-1px; padding:10px; }
+.settings-release:not([data-compact="true"]) .shortcut-search-input { height:31px; min-height:31px; padding-left:32px; }
+.settings-release:not([data-compact="true"]) .shortcut-search-icon { display:flex; position:absolute; margin-left:10px; }
+.settings-release:not([data-compact="true"]) .shortcut-search .settings-release-action { display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:4px 12px; }
+.settings-release:not([data-compact="true"]) .shortcut-search > .shortcut-icon-button { border:1px solid var(--kanto-border); width:30px; height:30px; }

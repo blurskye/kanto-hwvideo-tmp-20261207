@@ -1,0 +1,14 @@
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/objdir
+ac_add_options --enable-application=browser
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --disable-tests
+ac_add_options --disable-bootstrap
+ac_add_options --enable-release
+ac_add_options --enable-hardening
+# No ONNX Runtime and so no local models: the machine-learning features are off
+# (patch 0033), and --enable-bootstrap (Windows, macOS) would otherwise fetch
+# Mozilla's build of it.
+ac_add_options --without-onnx-runtime

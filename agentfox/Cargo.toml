@@ -1,0 +1,66 @@
+[package]
+name = "agentfox"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+description = "Direct Firefox automation CLI, daemon, and MCP server over inherited WebDriver BiDi."
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["firefox", "webdriver", "bidi", "mcp", "automation"]
+categories = ["command-line-utilities", "web-programming"]
+include = ["/build.rs", "/THIRD_PARTY.md", "/src/**", "/engine/**", "!/engine/adblock/target/**", "/skills/agentfox/**", "/docs/**", "/README.md", "/SECURITY.md", "/LICENSE"]
+
+[[bin]]
+name = "agentfox"
+path = "src/main.rs"
+
+# The CLI, daemon and MCP server are Linux only; `agentfox embed` runs everywhere.
+[dependencies]
+adblock = "=0.12.1"
+# The FxHasher of adblock's serialized hash index: the frame format names it.
+rustc-hash = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "signal", "fs"] }
+axum = { version = "0.8", features = ["http1"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+sha1 = "0.10"
+sha2 = "0.10"
+url = "2"
+percent-encoding = "2"
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# The contract test checks every canonical schema with an independent validator.
+# The Kanto workspace's version, spelled out so the engine job builds this crate alone.
+jsonschema = { version = "=0.59.0", default-features = false }
+
+# Built alone (the engine job): adblock hashes with rustc-hash 2, as in the engine.
+# The Kanto workspace root patches it the same way.
+[patch.crates-io]
+rustc-hash = { path = "engine/adblock/rustc-hash" }
+
+[profile.release]
+opt-level = 2
+strip = "symbols"

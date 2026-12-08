@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+export DISPLAY=:79
+export PATH=/usr/bin:/bin
+case "$1" in
+  start)
+    umask 077
+    Xvfb "$DISPLAY" -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
+    i=0
+    until xdpyinfo >/dev/null 2>&1; do
+      i=$((i+1)); [ "$i" -lt 30 ] || exit 1
+      sleep 0.1
+    done
+    openbox >/dev/null 2>&1 &
+    exec xterm -title Desktop
+    ;;
+  frame)
+    exec ffmpeg -nostdin -loglevel error -f x11grab -video_size 1024x768 \
+      -i "$DISPLAY" -frames:v 1 -c:v mjpeg -f image2pipe pipe:1
+    ;;
+  video)
+    exec ffmpeg -nostdin -loglevel error -f x11grab -framerate 10 -video_size 1024x768 \
+      -i "$DISPLAY" -an -c:v libx264 -threads 2 -pix_fmt yuv420p -preset ultrafast \
+      -tune zerolatency -g 10 -flush_packets 1 -f flv pipe:1
+    ;;
+  ready)
+    # The display socket is ready before the first window can accept input.
+    exec xdotool search --onlyvisible --class '^XTerm$'
+    ;;
+  click) exec xdotool mousemove "$2" "$3" click 1 ;;
+  type) exec xdotool type -- "$2" ;;
+  key)
+    case "$2" in
+      Return|Escape|Tab|BackSpace|Delete|Left|Right|Up|Down) exec xdotool key "$2" ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  *) exit 2 ;;
+esac

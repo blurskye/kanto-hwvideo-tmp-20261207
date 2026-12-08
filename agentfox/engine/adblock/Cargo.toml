@@ -1,0 +1,26 @@
+[package]
+name = "agentfox-adblock"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+# The one copy to edit is Kanto's agentfox/engine/adblock. Patch 0015 carries it into
+# the engine's libxul (browser/components/adblock/agentfox-adblock), Cargo.toml
+# without its standalone section: agentfox/engine/scripts/sync-adblock.sh.
+[dependencies]
+# Firefox's own adblock pin and features (toolkit/library/rust/shared): the engine
+# shares that copy, and Gecko's eTLD service answers the public suffix lookups.
+adblock = { version = "=0.12.1", default-features = false, features = ["full-regex-handling", "single-thread"] }
+base64 = "0.22"
+# The FxHasher of adblock's serialized hash index; the frame format names it.
+rustc-hash = "1"
+serde_json = "1"
+
+# Standalone build only (unit tests); the engine's copy ends above this line.
+# Hash like the engine, where Gecko patches rustc-hash 1 to 2 the same way.
+[patch.crates-io]
+rustc-hash = { path = "rustc-hash" }
+
+# Its own root: built alone, with its own Cargo.lock, never by the Kanto workspace.
+[workspace]

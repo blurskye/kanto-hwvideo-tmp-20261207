@@ -1,0 +1,30 @@
+[package]
+name = "kanto-platform"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kanto-contracts = { workspace = true }
+anyhow = { workspace = true }
+dirs = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+# Validation of saved device pixels; no UI projection or default codecs.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
+base64 = { workspace = true, optional = true }
+
+[dev-dependencies]
+fdeflate = "=0.3.7"
+
+[features]
+# Shared descriptor-safe installation metadata, never canonical store/startup policy.
+installation = ["dep:dirs", "dep:rand"]
+# Enabled by the client feature that owns protected pairing/device profiles.
+saved-avatar = ["dep:image", "dep:base64"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+rand = { workspace = true }
+rustix = { version = "1.1.4", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

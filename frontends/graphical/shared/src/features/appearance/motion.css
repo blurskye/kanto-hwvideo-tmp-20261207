@@ -1,0 +1,5 @@
+--kanto-motion-fast: 150ms;
+--kanto-motion-base: 180ms;
+--kanto-motion-slow: 220ms;
+--kanto-ease-out: cubic-bezier(.22,1,.36,1);
+--kanto-ease-in: cubic-bezier(.4,0,1,1);

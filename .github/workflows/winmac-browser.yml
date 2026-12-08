@@ -1,0 +1,570 @@
+name: winmac-browser
+
+# The browser launch check on Windows and macOS. The AgentFox engine builds with Mozilla's
+# bootstrap; the daemon, the agentfox launcher and kanto-browser-latency build with cargo;
+# then scripts/tests/browser_launch_check.py opens and closes the browser many ways, checks
+# nothing is left behind, and drives a local page and a public one with keys, wheel and
+# clicks. Linux runs the same check on the builder in the release script.
+#
+# A cold engine build outlasts one job (6 h), so it runs in up to three phases: each stops
+# in time, keeps its source and objdir (file times intact) as an artifact, and the next
+# phase builds on from them. resume_run_id starts from an earlier run's objdir, so only what
+# changed since recompiles; engine_run_id skips the engine build and checks that run's
+# engine. The engine configures with agentfox/engine/mozconfig.windows or mozconfig.macos
+# (engine.sh sets MOZCONFIG); macOS runs on macos-26 (arm64) and macos-26-intel (x86_64)
+# for their MacOSX 26.4+ SDK. The check job puts the pieces together as the package ships
+# (ZC7: the daemon with browser/ next to it), checks that nothing outside it but the OS
+# is loaded, and runs the launch check from it with no KANTO_BROWSER_* override.
+on:
+  workflow_dispatch:
+    inputs:
+      resume_run_id:
+        description: Build the engine on from this run's objdir
+        required: false
+        default: ""
+      engine_run_id:
+        description: Skip the engine build and check this run's engine
+        required: false
+        default: ""
+      targets:
+        description: Only these targets, comma-separated (windows-x86_64, macos-arm64, macos-x86_64); empty for all
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The systems this run covers: every target, or the ones named in "targets".
+  # macos-26 is Apple silicon; macos-26-intel builds and checks the Intel package natively
+  # on the same macOS and Xcode, so no cross-compiling setup and the check runs on real
+  # Intel hardware (its own VideoToolbox encoders).
+  systems:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          all='[{"os":"windows-2025","target":"windows-x86_64"},{"os":"macos-26","target":"macos-arm64"},{"os":"macos-26-intel","target":"macos-x86_64"}]'
+          include=$(jq -c --arg only "$TARGETS" '
+            ($only | gsub(" "; "") | split(",") | map(select(. != ""))) as $names
+            | if ($names | length) == 0 then . else
+                ($names - map(.target)) as $unknown
+                | if ($unknown | length) > 0 then error("unknown targets: \($unknown | join(", "))")
+                  else map(select(.target as $t | $names | index($t))) end
+              end' <<< "$all")
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+          echo "targets: $include"
+
+  engine:
+    needs: systems
+    if: ${{ inputs.engine_run_id == '' }}
+    strategy: &systems
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.systems.outputs.include) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 358
+    env:
+      OS: ${{ matrix.os }}
+      PHASE: "1"
+      PREVIOUS: ""
+    steps: &engine-steps
+      - name: The earlier phase's state
+        if: env.PHASE != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-state-${{ matrix.os }}-p${{ env.PREVIOUS }}
+          path: ${{ runner.temp }}/previous
+      - name: The earlier run's states
+        if: env.PHASE == '1' && inputs.resume_run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: engine-state-${{ matrix.os }}-p*
+          path: ${{ runner.temp }}/earlier
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
+      - name: Phase
+        id: go
+        env:
+          RESUME_RUN: ${{ inputs.resume_run_id }}
+        run: |
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+          run=no from='' from_run=$GITHUB_RUN_ID work=''
+          if [[ $PHASE == 1 ]]; then
+            run=yes
+            if [[ -n $RESUME_RUN ]]; then
+              # The newest source and objdir that run kept.
+              for phase in 3 2 1; do
+                state=$RUNNER_TEMP/earlier/engine-state-$OS-p$phase
+                if [[ -f $state/work ]]; then
+                  from=objdir-$OS-p$phase from_run=$RESUME_RUN work=$(cat "$state/work")
+                  break
+                fi
+              done
+              if [[ -z $from ]]; then
+                echo "::warning::run $RESUME_RUN kept no engine objdir for $OS; building from the start"
+              fi
+            fi
+          elif [[ $(cat "$RUNNER_TEMP/previous/state" 2> /dev/null) == resume ]]; then
+            run=yes from=objdir-$OS-p$PREVIOUS work=$(cat "$RUNNER_TEMP/previous/work")
+          fi
+          # The objdir holds absolute paths, so a phase builds where the one before it did.
+          if [[ -n $work ]]; then echo "WORK=$work" >> "$GITHUB_ENV"; fi
+          { echo "run=$run"; echo "from=$from"; echo "from-run=$from_run"; } >> "$GITHUB_OUTPUT"
+          echo "phase $PHASE on $OS: run=$run, building on: ${from:-nothing}"
+      - name: Git keeps line endings
+        if: steps.go.outputs.run == 'yes'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        if: steps.go.outputs.run == 'yes'
+      # Firefox needs the MacOSX 26.4 SDK or newer: the image's Xcode when it has one, else
+      # the newest release Xcode that does. Bootstrap fetches the SDK when none does.
+      - name: Xcode (macOS)
+        if: steps.go.outputs.run == 'yes' && runner.os == 'macOS'
+        run: |
+          at_least() {
+            local IFS=. i
+            local -a have want
+            read -r -a have <<< "$1"
+            read -r -a want <<< "$2"
+            for i in 0 1 2; do
+              if (( 10#${have[i]:-0} != 10#${want[i]:-0} )); then
+                (( 10#${have[i]:-0} > 10#${want[i]:-0} ))
+                return
+              fi
+            done
+            return 0
+          }
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          if ! at_least "$sdk" 26.4; then
+            best='' best_sdk=0
+            for app in /Applications/Xcode_*.app; do
+              if [[ -L $app || $app == *[Bb]eta* ]]; then continue; fi
+              found=$(DEVELOPER_DIR=$app/Contents/Developer xcrun --sdk macosx --show-sdk-version 2> /dev/null) || continue
+              if at_least "$found" 26.4 && at_least "$found" "$best_sdk"; then
+                best=$app best_sdk=$found
+              fi
+            done
+            if [[ -n $best ]]; then
+              sudo xcode-select -s "$best"
+              sdk=$best_sdk
+            else
+              echo "::warning::no Xcode here has the MacOSX 26.4 SDK; the build needs bootstrap to fetch it"
+            fi
+          fi
+          echo "Xcode $(xcode-select -p), MacOSX SDK $sdk"
+      - name: Disk (macOS)
+        if: steps.go.outputs.run == 'yes' && runner.os == 'macOS'
+        run: |
+          df -h /
+          # Preinstalled SDKs the engine build never uses. The selected Xcode stays.
+          keep=$(cd "$(xcode-select -p)/../.." && pwd -P)
+          for app in /Applications/Xcode*.app; do
+            if [[ -L $app || $app -ef $keep ]]; then continue; fi
+            sudo rm -rf "$app"
+          done
+          xcrun simctl runtime delete all > /dev/null 2>&1 || true
+          sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/.ghcup" || true
+          if [[ -z ${WORK:-} ]]; then echo "WORK=$HOME/af" >> "$GITHUB_ENV"; fi
+          df -h /
+      - name: Disk (Windows)
+        if: steps.go.outputs.run == 'yes' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          # Defender scans every new file: it slows the build and holds files open, and a
+          # folder with a file being scanned cannot be renamed.
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          # Preinstalled SDKs the engine build never uses.
+          $unused = 'C:\Android', 'C:\ghcup', 'C:\Strawberry', 'C:\Miniconda', 'C:\Program Files\dotnet',
+            'C:\hostedtoolcache\windows\go', 'C:\hostedtoolcache\windows\Ruby',
+            'C:\hostedtoolcache\windows\PyPy', 'C:\hostedtoolcache\windows\CodeQL'
+          foreach ($dir in $unused) {
+            if (Test-Path $dir) { cmd /c rmdir /s /q $dir }
+          }
+          # The drive with the most room, unless an earlier phase already chose one.
+          if (-not $env:WORK) {
+            $drive = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Name -in 'C', 'D' } |
+              Sort-Object Free -Descending | Select-Object -First 1
+            "WORK=$($drive.Name):/af" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          exit 0
+      - name: Work directory
+        if: steps.go.outputs.run == 'yes'
+        run: |
+          mkdir -p "$WORK"
+          {
+            echo "MOZBUILD_STATE_PATH=$WORK/mozbuild"
+            echo "SCCACHE_DIR=$WORK/sccache"
+            echo "SCCACHE_CACHE_SIZE=4500M"
+          } >> "$GITHUB_ENV"
+          echo "building in $WORK"
+      - name: Tools (macOS)
+        if: steps.go.outputs.run == 'yes' && runner.os == 'macOS'
+        # The engine scripts use bash 4, GNU make (.ONESHELL), GNU sed, tar and coreutils.
+        run: |
+          brew install bash coreutils gnu-tar gnu-sed make rsync zstd
+          for formula in coreutils gnu-tar gnu-sed make; do
+            echo "$(brew --prefix "$formula")/libexec/gnubin" >> "$GITHUB_PATH"
+          done
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      # configure runs "rustup which rustc" for the rustc it found. On macos-26 that was
+      # Homebrew's rustup, whose "rustup" on PATH ran rustc itself; rustup's own install in
+      # ~/.cargo/bin, first on PATH, gives one consistent rustup, rustc and cargo.
+      - name: Rust (macOS)
+        if: steps.go.outputs.run == 'yes' && runner.os == 'macOS'
+        run: |
+          type -a rustup rustc cargo || true
+          if [[ ! -x $HOME/.cargo/bin/rustup ]]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
+          fi
+          "$HOME/.cargo/bin/rustup" toolchain install stable --profile minimal
+          "$HOME/.cargo/bin/rustup" default stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@v5
+        if: steps.go.outputs.run == 'yes' && runner.os == 'macOS'
+        with:
+          python-version: "3.12"
+      - name: MSYS2 for the source steps (Windows)
+        id: msys2
+        if: steps.go.outputs.run == 'yes' && runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          path-type: inherit
+          install: make rsync zstd tar xz git diffutils patch curl
+      - name: MozillaBuild for mach (Windows)
+        if: steps.go.outputs.run == 'yes' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe -OutFile "$env:RUNNER_TEMP\mozillabuild.exe"
+          Start-Process -Wait -FilePath "$env:RUNNER_TEMP\mozillabuild.exe" -ArgumentList '/S'
+          if (-not (Test-Path 'C:\mozilla-build\msys2\usr\bin\bash.exe')) { throw 'MozillaBuild did not install' }
+          "MSYS2_ROOT=${{ steps.msys2.outputs.msys2-location }}" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: The objdir to build on
+        if: steps.go.outputs.run == 'yes' && steps.go.outputs.from != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.go.outputs.from }}
+          path: ${{ env.WORK }}/incoming
+          run-id: ${{ steps.go.outputs.from-run }}
+          github-token: ${{ github.token }}
+      - name: Unpack it
+        if: steps.go.outputs.run == 'yes' && steps.go.outputs.from != ''
+        run: |
+          bash scripts/winmac/engine.sh "$WORK" unpack "$WORK/incoming/source.tar.zst"
+          rm -rf "$WORK/incoming"
+      - name: Source and patches
+        if: steps.go.outputs.run == 'yes'
+        run: bash scripts/winmac/engine.sh "$WORK" prepare
+      - name: Bootstrap
+        if: steps.go.outputs.run == 'yes'
+        # Toolchain downloads take minutes; a hang ends here, with its log, not at the
+        # job's six hours.
+        timeout-minutes: 90
+        run: bash scripts/winmac/engine.sh "$WORK" bootstrap
+      - name: Restore sccache
+        if: steps.go.outputs.run == 'yes'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WORK }}/sccache
+          key: sccache-${{ matrix.os }}-${{ github.run_id }}-p${{ env.PHASE }}
+          restore-keys: sccache-${{ matrix.os }}-
+      - name: Build
+        id: build
+        if: steps.go.outputs.run == 'yes'
+        # Stops by minute 290 of the job, leaving time to pack and upload.
+        run: |
+          minutes=$(( 290 - ($(date +%s) - JOB_START) / 60 ))
+          status=0
+          bash scripts/winmac/engine.sh "$WORK" build "$minutes" || status=$?
+          state=$(cat "$WORK/state" 2> /dev/null || echo failed)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "- engine on $OS, phase $PHASE: $state after $(( ($(date +%s) - JOB_START) / 60 )) min" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Save sccache
+        if: always() && steps.go.outputs.run == 'yes' && env.WORK != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WORK }}/sccache
+          key: sccache-${{ matrix.os }}-${{ github.run_id }}-p${{ env.PHASE }}
+      - name: Package the engine
+        if: steps.build.outputs.state == 'done'
+        run: |
+          bash scripts/winmac/engine.sh "$WORK" package
+          bash scripts/winmac/engine.sh "$WORK" archive "$GITHUB_WORKSPACE/engine-out"
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.state == 'done'
+        with:
+          name: engine-${{ matrix.os }}
+          path: engine-out
+          if-no-files-found: error
+          retention-days: 7
+      # A finished tree is kept too, so the next run's resume_run_id rebuilds only changes;
+      # also when packaging or the compile failed, so a fix does not rebuild the whole engine.
+      # Later phases of this run go on only from "resume".
+      - name: Pack source and objdir
+        if: ${{ !cancelled() && contains(fromJSON('["done","resume","failed"]'), steps.build.outputs.state) }}
+        run: |
+          bash scripts/winmac/engine.sh "$WORK" pack "$WORK/outgoing/source.tar.zst"
+          mkdir -p "$RUNNER_TEMP/state"
+          cp "$WORK/state" "$RUNNER_TEMP/state/state"
+          echo "$WORK" > "$RUNNER_TEMP/state/work"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && contains(fromJSON('["done","resume","failed"]'), steps.build.outputs.state) }}
+        with:
+          name: objdir-${{ matrix.os }}-p${{ env.PHASE }}
+          path: ${{ env.WORK }}/outgoing/source.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && contains(fromJSON('["done","resume","failed"]'), steps.build.outputs.state) }}
+        with:
+          name: engine-state-${{ matrix.os }}-p${{ env.PHASE }}
+          path: ${{ runner.temp }}/state
+          if-no-files-found: error
+          retention-days: 3
+      # Last, so a failing smoke still leaves the engine and its tree uploaded.
+      - name: Engine smokes (BiDi pipe, adblock, ML off)
+        if: steps.build.outputs.state == 'done'
+        run: bash scripts/winmac/engine.sh "$WORK" smoke
+
+  engine-p2:
+    needs: [systems, engine]
+    if: ${{ !cancelled() && inputs.engine_run_id == '' }}
+    strategy: *systems
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 358
+    env:
+      OS: ${{ matrix.os }}
+      PHASE: "2"
+      PREVIOUS: "1"
+    steps: *engine-steps
+
+  engine-p3:
+    needs: [systems, engine-p2]
+    if: ${{ !cancelled() && inputs.engine_run_id == '' }}
+    strategy: *systems
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 358
+    env:
+      OS: ${{ matrix.os }}
+      PHASE: "3"
+      PREVIOUS: "2"
+    steps: *engine-steps
+
+  kanto:
+    needs: systems
+    strategy: *systems
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - name: Git keeps line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
+      - uses: cargo-bins/cargo-binstall@main
+      - name: dx (the workspace pins dioxus 0.7.10)
+        run: cargo binstall -y --force dioxus-cli@0.7.10
+      # sync-temp-repo.sh trims Cargo.lock without cargo; cargo settles it once here (it
+      # only drops what the trimmed workspace no longer needs), then everything is locked.
+      - name: Cargo.lock as cargo settles it
+        run: |
+          cargo metadata --format-version 1 > /dev/null
+          if ! git diff --quiet Cargo.lock; then
+            echo "::warning::cargo changed the trimmed Cargo.lock"
+            git diff --stat Cargo.lock
+          fi
+      - name: Dependencies
+        run: cargo fetch --locked
+      # dx strips the daemon with the toolchain's rust-objcopy. On macOS that loads
+      # @rpath/libLLVM.dylib from rustlib/<host>/lib, but the toolchain keeps LLVM in its
+      # own lib (dx's LD_LIBRARY_PATH hint means nothing to macOS), so it gets a link there.
+      - name: rust-objcopy finds LLVM (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sysroot=$(rustc --print sysroot)
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          objcopy=$sysroot/lib/rustlib/$host/bin/rust-objcopy
+          if ! "$objcopy" --version > /dev/null 2>&1; then
+            llvm=$(find "$sysroot/lib" -name 'libLLVM*.dylib' ! -path "*/rustlib/$host/lib/*" | sort | head -n 1)
+            if [[ -z $llvm ]]; then
+              echo "::error::no libLLVM dylib under $sysroot/lib for rust-objcopy"
+              exit 1
+            fi
+            mkdir -p "$sysroot/lib/rustlib/$host/lib"
+            ln -sf "$llvm" "$sysroot/lib/rustlib/$host/lib/libLLVM.dylib"
+          fi
+          "$objcopy" --version | head -n 1
+      - name: Daemon
+        run: |
+          dx build --package kanto-web --platform web --renderer web --release --profile daemon \
+            --frozen --fullstack true --force-sequential --codesign false
+          # The bundle goes to the check job, which packages it with the browser; pkg is the
+          # daemon alone, for this job's audit.
+          mkdir -p "$RUNNER_TEMP/kanto"
+          cp -R target/dx/kanto-web/release/web "$RUNNER_TEMP/kanto/bundle"
+          python -I scripts/winmac/package-daemon.py "$RUNNER_TEMP/kanto/bundle" "$RUNNER_TEMP/kanto/pkg"
+      - name: agentfox and kanto-browser-latency
+        if: ${{ !cancelled() }}
+        run: |
+          exe='' out=target/daemon
+          if [[ $RUNNER_OS == Windows ]]; then
+            # These two carry the C runtime inside them (no DLLs beside agentfox in browser/).
+            # The daemon cannot: ort-sys's prebuilt ONNX Runtime is built for the DLL runtime,
+            # so package-daemon.py puts those DLLs beside it. With --target, RUSTFLAGS
+            # leaves build scripts alone.
+            exe=.exe out=target/x86_64-pc-windows-msvc/daemon
+            RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --profile daemon \
+              --target x86_64-pc-windows-msvc -p agentfox -p kanto-browser-latency
+          else
+            cargo build --locked --profile daemon -p agentfox -p kanto-browser-latency
+          fi
+          mkdir -p "$RUNNER_TEMP/kanto/bins"
+          cp "$out/agentfox$exe" "$out/kanto-browser-latency$exe" "$RUNNER_TEMP/kanto/bins/"
+      # One tarball keeps the executables' permissions, which artifacts drop.
+      - name: Pack
+        id: pack
+        run: tar -C "$RUNNER_TEMP" -cf kanto.tar kanto
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kanto-${{ matrix.os }}
+          path: kanto.tar
+          if-no-files-found: error
+          retention-days: 7
+      # Last, so the check job still gets the programs when this finds something.
+      - name: Nothing loaded from outside the app but the OS
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        run: python -I scripts/winmac/bundle-audit.py "$RUNNER_TEMP/kanto"
+
+  check:
+    needs: [systems, engine, engine-p2, engine-p3, kanto]
+    if: ${{ !cancelled() && needs.kanto.result == 'success' }}
+    strategy: *systems
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      OS: ${{ matrix.os }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Git keeps line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: kanto-${{ matrix.os }}
+          path: ${{ runner.temp }}/download/kanto
+      - name: The engine
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-${{ matrix.os }}
+          path: ${{ runner.temp }}/download/engine
+          run-id: ${{ inputs.engine_run_id != '' && inputs.engine_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      # The package as it ships (ZC7): the daemon's folder with browser/ next to the daemon,
+      # on Windows browser\agentfox.exe and browser\engine\ (the engine's own folder), on
+      # macOS browser/agentfox and browser/AgentFox.app. The daemon finds it from its own
+      # path. The latency tool is the check's, not the package's.
+      - name: The package
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -xf download/kanto/kanto.tar
+          mkdir -p engine
+          tar -xzf download/engine/engine.tar.gz -C engine
+          exe=
+          if [[ $RUNNER_OS == Windows ]]; then exe=.exe; fi
+          pkg=$RUNNER_TEMP/package/kanto-$TARGET
+          mkdir -p "$RUNNER_TEMP/package"
+          if [[ $RUNNER_OS == Windows ]]; then engine_in=engine/agentfox; else engine_in=engine/AgentFox.app; fi
+          # The same layout as Linux's package-daemon.sh: share/licenses/,
+          # runtime-dependencies.txt and bundle.json (written last, listing browser/ too).
+          python -I "$GITHUB_WORKSPACE/scripts/winmac/package-daemon.py" kanto/bundle "$pkg" \
+            --agentfox "kanto/bins/agentfox$exe" --engine "$engine_in"
+          count() { find "$1" -type f | wc -l | tr -d ' '; }
+          daemon=$(count kanto/pkg) engine=$(count engine) total=$(count "$pkg")
+          echo "- $TARGET files: daemon package $daemon, agentfox 1, engine $engine; the package $total" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          ls -la "$pkg" "$pkg/browser"
+          tar -C "$RUNNER_TEMP/package" -czf "$RUNNER_TEMP/kanto-$TARGET.tar.gz" "kanto-$TARGET"
+          echo "- $TARGET archive (side note): $(( $(wc -c < "$RUNNER_TEMP/kanto-$TARGET.tar.gz") / 1048576 )) MiB" >> "$GITHUB_STEP_SUMMARY"
+          { echo "PACKAGE=$pkg"; echo "EXE=$exe"; echo "DRIVER=$pkg/browser/agentfox$exe"; } >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: ${{ runner.temp }}/kanto-${{ matrix.target }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Machine
+        run: |
+          uname -a
+          if [[ $RUNNER_OS == macOS ]]; then
+            sw_vers
+            sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+            system_profiler SPDisplaysDataType
+          else
+            powershell -NoProfile -Command 'Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version; Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors; Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion'
+          fi
+      # Launches, sessions, leaks, the local and public page with keys, wheel and clicks,
+      # the page's sound (an audio element and Web Audio, heard at their pitch), and the
+      # encoder; one row per system goes to the run summary.
+      # It runs the package's own daemon, which finds browser/ beside itself; meanwhile the
+      # processes of every browser session are counted.
+      - name: Launch check (from the package)
+        run: |
+          mkdir -p "$RUNNER_TEMP/launch"
+          python -I scripts/winmac/session-processes.py "$DRIVER" "$RUNNER_TEMP/launch/stop-counting" \
+            "$RUNNER_TEMP/launch/processes.json" > "$RUNNER_TEMP/launch/processes.txt" 2>&1 &
+          counter=$!
+          status=0
+          python -I scripts/tests/browser_launch_check.py "$PACKAGE" \
+            "$RUNNER_TEMP/kanto/bins/kanto-browser-latency$EXE" "$RUNNER_TEMP/launch" \
+            --label "gh-$TARGET" --summary "$GITHUB_STEP_SUMMARY" --time-limit 50 || status=$?
+          touch "$RUNNER_TEMP/launch/stop-counting"
+          wait "$counter" || true
+          echo "processes per browser session:"
+          cat "$RUNNER_TEMP/launch/processes.txt"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-${{ matrix.os }}
+          path: ${{ runner.temp }}/launch
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Nothing the package loads from outside it but the OS
+        if: ${{ !cancelled() && env.PACKAGE != '' }}
+        run: python -I scripts/winmac/bundle-audit.py "$PACKAGE"

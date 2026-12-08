@@ -1,0 +1,325 @@
+/* Wide settings, ported from the crisp mock (desktop/settings.css, settings/kit.css).
+   The rail sits on the chrome like the left sidebar; pages sit in the inset panel.
+   Phone settings keep their own sheets. */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  --settings-rail-width: 280px;
+  --settings-focus: var(--secondary);
+  background: var(--chrome);
+  color: var(--text);
+  font: 400 var(--text-base)/1.5 var(--ui-font);
+  letter-spacing: -.005em;
+
+  & svg.lucide-icon { width: 14px; height: 14px; }
+
+  /* Rail */
+  .settings-release-index { padding: 0 8px 8px 10px; border: 0; background: var(--chrome); }
+  .settings-release-index-header { height: 56px; min-height: 0; padding: 0 0 0 8px; }
+  .settings-release-index-header h1 { font-size: var(--text-base); font-weight: 600; letter-spacing: -.01em; }
+  .settings-release-search { gap: 8px; height: 32px; margin: 0 0 10px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--input); color: var(--muted); }
+  .settings-release-search:focus-within { outline: 0; border-color: var(--secondary); }
+  .settings-release-search input { min-height: 0; height: 100%; border: 0; background: transparent; box-shadow: none; color: var(--text); font-size: var(--text-base); }
+  .settings-release-search input:focus-visible { outline: 0; }
+  .settings-release-search input::-webkit-search-cancel-button { display: none; }
+  .settings-release-nav { padding: 0 0 16px; }
+  .settings-release-group { margin: 0 0 14px; }
+  /* The rail's rows are the app sidebar's: 32px, 14px text, 16px icons. */
+  .settings-release-group h2 { height: 28px; margin: 0; padding: 0 10px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 28px; }
+  .settings-release-nav-row { gap: 10px; min-height: 0; height: 32px; padding: 0 10px; border-radius: 8px; color: var(--secondary); font-size: 14px; line-height: 20px; }
+  .settings-release-nav-row > svg.lucide-icon { flex: none; width: 16px; height: 16px; }
+  .settings-release-nav-row:hover { background: var(--hover); color: var(--text); }
+  .settings-release-nav-row[aria-current=page] { background: var(--selected); color: var(--text); }
+  .settings-release-nav-row.hit { background: var(--hover); color: var(--text); }
+  .settings-release-nav-row > .lucide-icon { color: var(--muted); }
+  .settings-release-nav-row:is(:hover, [aria-current=page], .hit) > .lucide-icon { color: var(--text); }
+  .settings-release-nav-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .settings-release-nav-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-release-nav-copy small { color: var(--muted); font-size: var(--text-caption); }
+  .settings-release-no-match { padding: 8px; color: var(--muted); font-size: var(--text-small); }
+
+  /* Keyboard focus: a thin neutral outline, never the accent. */
+  :is(button, input, textarea, select, summary, [tabindex]):focus-visible { outline: 1px solid var(--secondary); outline-offset: 2px; }
+
+  /* Page: inset panel, one title row */
+  .settings-release-detail { margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--bg); }
+  /* The bar holds the trail of an open item, the machine picker and Close; the page title sits in the body. */
+  .settings-release-detail-header { --page: 820px; --inset: calc(28px + max(0px, (100% - 56px - var(--page)) / 2)); position: relative; display: flex; align-items: center; gap: 12px; height: 44px; min-height: 0; padding: 0 max(52px, var(--inset)) 0 var(--inset); border-bottom: 1px solid transparent; }
+  .settings-release-detail-header[data-wide=true] { --page: 1120px; }
+  .settings-release-close { position: absolute; top: 50%; right: 14px; translate: 0 -50%; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
+  .settings-release-close svg.lucide-icon { width: 16px; height: 16px; }
+  @media (hover: hover) { .settings-release-close:hover { background: var(--hover); color: var(--text); } }
+  .settings-release-machines { flex: none; }
+  .settings-release-title { display: flex; align-items: center; gap: 12px; width: 100%; }
+  .settings-release-title h1 { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; letter-spacing: -.01em; }
+  .settings-crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; }
+  .settings-crumbs > button { height: 24px; margin: 0 -6px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-weight: 500; white-space: nowrap; cursor: pointer; }
+  .settings-crumbs > button:is(:hover, :focus-visible) { background: var(--hover); color: var(--text); outline: 0; }
+  .settings-crumb-slash { color: var(--muted); opacity: .6; }
+  .settings-crumbs h1 { overflow: hidden; color: var(--secondary); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-release-scope { margin: 0 0 0 auto; color: var(--muted); font-size: var(--text-small); }
+  .settings-release-machines .sk-seg { height: 24px; }
+  .settings-release-machines .sk-seg button { min-height: 0; height: 20px; }
+  .settings-release-machines .sk-seg button:disabled { color: var(--muted); opacity: .6; }
+  .settings-release-panel { padding: 20px 28px 32px; }
+  /* Switching pages cross-fades instead of snapping. */
+  .settings-release-panel:not([hidden]) { animation: sk-page-in 120ms ease-out; }
+  .settings-release-page { max-width: 820px; margin: 0 auto; }
+  .settings-release-panel[data-wide=true] .settings-release-page { max-width: 1120px; }
+  .settings-release-page .settings-release-body { max-width: none; }
+  .settings-release-unknown { padding: 20px 28px; color: var(--muted); }
+  /* Search jumps to a row and flashes it. */
+  .sk-flash { animation: sk-flash 1.2s ease-out; }
+
+}
+
+:is(.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]), .kanto-app[data-phone=true] .settings-release[data-compact="true"]) {
+  /* Page parts: hairline cards, rows on a 4px grid (44px, 56px with a second line). */
+  .sk-page { display: grid; gap: 32px; }
+  .sk-part + .sk-part { margin-top: 32px; }
+  .sk-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 20px; margin-bottom: 8px; }
+  .sk-section-head h2 { margin: 0 auto 0 0; color: var(--muted); font: 600 13px/20px var(--ui-font); letter-spacing: -.005em; text-transform: none; }
+  .sk-section-head h2 > .sk-count { margin-left: 8px; color: var(--muted); font-weight: 500; }
+  .sk-section-head .sk-note { margin: 0; font-size: var(--text-caption); }
+  /* A prompt stack's part head keeps its stepper next to "Sent every". */
+  .sk-section-head.pst-part-head { justify-content: flex-start; }
+  .sk-section-head :is(select, .sk-input) { height: var(--row); min-height: 0; }
+  .sk-card { border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
+  :not(.sk-page) > :is(.sk-card, .sk-toolbar) + :is(.sk-card, .sk-note, .sk-toolbar, .sk-empty), .sk-section-head + .sk-toolbar { margin-top: 12px; }
+  .sk-card + :is(.sk-alert, .sk-btn) { margin-top: 8px; }
+  .sk-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .sk-row:has(.sk-row-meta) { min-height: 56px; }
+  .sk-skeleton .sk-row { justify-content: space-between; }
+  .sk-skeleton span { height: 10px; border-radius: 4px; background: var(--line); }
+  .sk-skeleton-label { width: 28%; }
+  .sk-skeleton-control { width: 16%; }
+  .sk-row:first-child { border-radius: 9px 9px 0 0; }
+  .sk-row:last-child { border-bottom: 0; border-radius: 0 0 9px 9px; }
+  .sk-row:only-child { border-radius: 9px; }
+  .sk-row.sk-flash { border-radius: var(--radius); }
+  .sk-row.clickable:hover { background: var(--hover); }
+  .sk-row-main { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  button.sk-row-main { cursor: pointer; }
+  button.sk-row-main:focus-visible { outline: 0; }
+  .sk-row:has(button.sk-row-main:focus-visible) { background: var(--hover); }
+  /* Row icons are bare 16px glyphs. */
+  .sk-row-icon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--secondary); }
+  .sk-row-icon svg { width: 16px; height: 16px; }
+  /* Rows without an icon line their text up with the rows that have one. */
+  .sk-card:has(.sk-row-icon) > .sk-row > .sk-row-main:has(> .sk-row-text:first-child) { padding-left: 28px; }
+  .sk-row-text { display: grid; flex: 1; gap: 0; min-width: 0; }
+  .sk-row-title { overflow: hidden; color: var(--text); font-size: 14px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+  .sk-row-meta { overflow: hidden; color: var(--muted); font-size: var(--text-small); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+  .sk-row-end { display: flex; flex: none; align-items: center; gap: 8px; color: var(--secondary); font-size: var(--text-small); }
+  .sk-control { width: 260px; }
+  .sk-control-narrow { width: 120px; }
+  .sk-chevron { display: inline-flex; color: var(--muted); }
+  .sk-chevron svg { width: 15px; height: 15px; }
+  .sk-row.clickable:hover .sk-chevron { color: var(--text); }
+  /* The mock's one chip (settings/kit.css): filled, sentence case, never mono caps. */
+  .sk-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 8px; border: 0; border-radius: 999px; background: var(--raised); color: var(--secondary); font: 500 11.5px/1 var(--ui-font, inherit); letter-spacing: 0; text-transform: none; white-space: nowrap; }
+  .sk-chip.warn { background: color-mix(in srgb, var(--kanto-accent) 16%, transparent); color: var(--kanto-accent); }
+  .sk-chip.bad { background: color-mix(in srgb, #e5534b 16%, transparent); color: #e5534b; }
+  .sk-chip.ok { background: color-mix(in srgb, #3fb26b 16%, transparent); color: #3fa865; }
+  button.sk-chip { cursor: pointer; }
+  @media (hover: hover) { button.sk-chip:hover:enabled { background: var(--selected); color: var(--text); } }
+  button.sk-chip > svg { width: 12px; height: 12px; opacity: .7; }
+  .sk-note { margin: 0; color: var(--muted); font-size: var(--text-small); line-height: 18px; }
+  .sk-alert { margin: 0; color: var(--red); font-size: var(--text-small); }
+  /* Empty lists: one quiet line of text, no box. */
+  .sk-empty { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0; color: var(--muted); font-size: var(--text-small); text-align: left; }
+  .sk-card:has(> .sk-empty:only-child) { border: 0; background: transparent; }
+  .sk-card > .sk-empty:not(:only-child) { min-height: 44px; padding: 8px 12px; }
+  .sk-toolbar { display: flex; align-items: center; gap: 8px; }
+  .sk-toolbar > .sk-input { flex: 1; height: var(--row); min-height: 0; }
+  /* A transcript preview under its rows. */
+  .sk-tool-preview { padding: 8px 14px 12px; border-top: 1px solid var(--line); }
+  .sk-avatar { display: grid; flex: none; place-items: center; width: 32px; height: 32px; overflow: hidden; border-radius: 50%; background: var(--raised); color: var(--secondary); font-size: 13px; font-weight: 600; }
+  .sk-avatar img { width: 100%; height: 100%; object-fit: cover; }
+}
+/* Wide pages title their sections in the text colour; phone sheets keep them muted. */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) .sk-section-head h2 { color: var(--text); }
+
+.kanto-app[data-phone=false][data-density=compact] .settings-release:not([data-compact="true"]) {
+  .sk-page { gap: 20px; }
+  .sk-row { min-height: 42px; padding-block: 4px; }
+}
+
+/* Controls in pages and dialogs follow the layout's row height. */
+:is(.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]), .kanto-app[data-phone=true] .settings-release[data-compact="true"]) {
+  .sk-input { width: 100%; min-width: 0; min-height: var(--row); height: var(--row); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; box-shadow: none; color: var(--text); font-size: var(--text-base); }
+  textarea.sk-input { height: auto; min-height: 96px; padding: 6px 10px; resize: none; line-height: 1.5; }
+  /* Focus changes the border colour only: no ring, no glow, no accent. */
+  .sk-input:is(:focus, :focus-visible) { outline: 0; border-color: var(--secondary); box-shadow: none; }
+  .sk-input.mono, .sk-code { font-family: var(--mono-font); font-size: var(--text-small); }
+  /* Dropdowns read as the same field as text inputs. */
+  button[aria-haspopup=listbox] { min-height: var(--row); height: var(--row); padding: 0 8px 0 10px; border-color: var(--line-strong); border-radius: var(--radius); font-size: var(--text-base); }
+  button[aria-haspopup=listbox]:focus-visible { outline: 0; border-color: var(--secondary); }
+  .sk-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--row); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--text); font-size: var(--text-small); font-weight: 500; white-space: nowrap; cursor: pointer; }
+  .sk-btn:hover:not(:disabled, .sk-menu-wrap > [aria-disabled=true]) { background: var(--hover); }
+  .sk-btn:disabled, .sk-menu-wrap > .sk-btn[aria-disabled=true] { opacity: .5; cursor: default; }
+  .sk-busy-control[aria-busy=true] { opacity: .55; }
+  /* Page-level actions are outlined; only a dialog's confirm button is filled. */
+  .sk-btn.primary { border-color: var(--line-strong); background: transparent; color: var(--text); }
+  .sk-btn.ghost { border-color: transparent; color: var(--secondary); }
+  .sk-btn.ghost:hover:not(:disabled) { color: var(--text); }
+  .sk-btn.danger { border-color: transparent; color: var(--red); }
+  .sk-seg { display: inline-flex; width: fit-content; gap: 2px; height: var(--row); padding: 2px; border-radius: var(--radius); background: var(--input); box-shadow: inset 0 0 0 1px var(--line); }
+  .sk-seg button { min-height: 0; height: 24px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--secondary); font-size: var(--text-small); white-space: nowrap; cursor: pointer; }
+  .sk-seg button:hover:not(.on):not(:disabled) { color: var(--text); }
+  .sk-seg button.on { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+  .sk-seg button:disabled { opacity: 1; }
+  .sk-field { display: grid; gap: 4px; min-width: 0; }
+  .sk-field > :is(span, label) { color: var(--secondary); font-size: var(--text-small); font-weight: 500; line-height: 16px; }
+  .sk-field > small { color: var(--muted); font-size: var(--text-caption); line-height: 16px; }
+  .sk-form { display: grid; gap: 12px; }
+  .sk-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--row); }
+  .sk-inline > span { color: var(--text); font-size: var(--text-base); }
+  .sk-divider { height: 1px; margin: 4px 0; border: 0; background: var(--line); }
+  /* A read-only value at the row end. */
+  .sk-value { min-width: 0; padding: 0; color: var(--secondary); font-size: var(--text-small); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .sk-value.mono { font-family: var(--mono-font); }
+
+  /* An action menu: "Add" → Telegram, Discord… */
+  .sk-menu-wrap { position: relative; display: inline-flex; }
+  .sk-menu-veil { position: fixed; inset: 0; z-index: 80; border: 0; background: transparent; cursor: default; }
+  .sk-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 100; min-width: 200px; }
+  .sk-menu .kanto-dropdown-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+
+  /* One switch everywhere: monochrome, the track fills with the text colour when on. */
+  input[type=checkbox][role=switch] { appearance: none; position: relative; flex: none; width: 28px; height: 16px; margin: 0; padding: 0; border: 0; border-radius: 999px; background: var(--line-strong); cursor: pointer; }
+  input[type=checkbox][role=switch]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--text); box-shadow: none; transition: transform var(--kanto-motion-fast, .12s) ease; }
+  input[type=checkbox][role=switch]::after { content: none; }
+  input[type=checkbox][role=switch]:checked { background: var(--text); }
+  input[type=checkbox][role=switch]:checked::before { left: 2px; background: var(--bg); transform: translateX(12px); }
+  input[type=checkbox][role=switch]:disabled { opacity: .4; cursor: default; }
+}
+
+/* Dialogs size to their content; the footer sits right under the last field. */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  .settings-modal-backdrop:not([data-compact="true"]) { background: rgb(0 0 0 / .6); }
+  .settings-modal-backdrop:not([data-compact="true"]) .settings-modal {
+    width: min(480px, calc(100vw - 32px));
+    max-height: min(720px, calc(100dvh - 48px));
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+    color: var(--text);
+    font: 400 var(--text-base)/1.5 var(--ui-font);
+    &[data-large=true] { width: min(720px, calc(100vw - 32px)); }
+    &:focus-visible { outline: 0; }
+    .settings-modal-head { min-height: 48px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); }
+    .settings-modal-head h2 { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+    .settings-modal-head p { color: var(--muted); font-size: var(--text-small); }
+    .settings-modal-close { width: var(--row); height: var(--row); padding: 7px; border-radius: var(--radius); color: var(--muted); }
+    .settings-modal-close:hover { background: var(--hover); color: var(--text); }
+    .settings-modal-close svg { width: 14px; height: 14px; }
+    .settings-modal-body { flex: 0 1 auto; padding: 16px; }
+    /* A confirmation is a title and its buttons: no empty body band. */
+    .settings-modal-body:empty { display: none; }
+    .settings-modal-head:has(+ .settings-modal-body:empty) { border-bottom: 0; }
+    .settings-modal-body .sk-section-head { min-height: 20px; margin: 4px 0 6px; }
+    .settings-modal-foot { justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
+    .settings-modal-foot :is(.sk-btn, .settings-release-action) { min-width: 64px; min-height: var(--row); padding: 0 10px; border-radius: var(--radius); font-size: var(--text-small); font-weight: 500; }
+    .settings-modal-foot .sk-btn.primary { border-color: var(--text); background: var(--text); color: var(--bg); }
+    .settings-modal-foot .sk-btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 88%, var(--bg)); }
+    .settings-modal-foot .sk-btn.primary:disabled { border-color: var(--line-strong); background: transparent; color: var(--muted); opacity: 1; }
+    .settings-modal-foot .sk-btn.danger { padding-left: 0; }
+    .settings-modal-foot .sk-btn.danger:last-child { padding-left: 10px; }
+    .settings-modal-tabs { gap: 4px; padding: 0 12px; }
+    .settings-modal-tabs button { min-height: 0; height: 32px; padding: 0 6px; font-size: var(--text-small); }
+    /* One tab is not a choice. */
+    .settings-modal-tabs:not(:has(> :nth-child(2))) { display: none; }
+    .kanto-field { min-height: var(--row); height: var(--row); padding: 0 10px; border-color: var(--line-strong); border-radius: var(--radius); font-size: var(--text-base); }
+    textarea.kanto-field { height: auto; padding: 6px 10px; }
+    .sk-card { border-radius: var(--radius-panel); }
+    .sk-row { min-height: 44px; padding: 8px 12px; }
+  }
+}
+
+/* A list item opened as its own page over the list (Bots / Kanto). */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) .sk-detail {
+  position: absolute; inset: 44px 0 0; z-index: 5; display: flex; flex-direction: column; min-height: 0; background: var(--bg);
+  /* Opening a row: a quick fade and an 8px slide from the right. */
+  animation: sk-detail-in 160ms cubic-bezier(.22, 1, .36, 1);
+  /* The same column and padding as the list page under it, so titles and rows keep their x. */
+  .sk-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 28px 32px; scrollbar-gutter: stable both-edges; }
+  .sk-detail-body { display: flex; flex-direction: column; gap: 32px; max-width: 820px; margin: 0 auto; }
+  .sk-detail-foot { flex: none; padding: 10px 28px; border-top: 1px solid var(--line); }
+  .sk-detail-foot-inner { display: flex; align-items: center; gap: 8px; max-width: 820px; margin: 0 auto; }
+  .sk-detail-foot .sk-btn { min-width: 64px; }
+  .sk-detail-foot .sk-btn.primary { border-color: var(--text); background: var(--text); color: var(--bg); }
+  .sk-detail-foot .sk-btn.primary:disabled { border-color: var(--line-strong); background: transparent; color: var(--muted); }
+  .sk-detail-foot .sk-btn.danger { padding-left: 0; }
+}
+
+/* Keyboard shortcuts: same rows and labels as the other pages; keys as mono caps. */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  .settings-release-panel[data-destination=shortcuts] { padding-top: 12px; }
+  .shortcut-search { position: relative; display: flex; align-items: center; gap: 8px; min-height: 0; margin: 0 0 16px; padding: 0; border: 0; background: transparent; }
+  .shortcut-search-icon { display: block; position: absolute; margin-left: 9px; color: var(--muted); pointer-events: none; }
+  .shortcut-search-icon svg { width: 14px; height: 14px; }
+  .shortcut-search-input { flex: 1; min-width: 0; height: var(--row); min-height: 0; padding: 0 8px 0 30px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--input); box-shadow: none; color: var(--text); font-size: var(--text-base); }
+  .shortcut-search-input:is(:focus, :focus-visible) { outline: 0; border-color: var(--secondary); box-shadow: none; }
+  .shortcut-search > .settings-release-action { display: inline-flex; align-items: center; gap: 6px; height: var(--row); min-height: 0; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--text); font-size: var(--text-small); font-weight: 500; }
+  .shortcut-search > .settings-release-action svg { width: 14px; height: 14px; }
+  .shortcut-icon-button { display: inline-grid; place-items: center; width: var(--row); height: var(--row); min-height: 0; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); }
+  .shortcut-icon-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .shortcut-icon-button svg { width: 14px; height: 14px; }
+  .shortcut-search > .shortcut-icon-button { border: 1px solid var(--line-strong); color: var(--secondary); }
+  .shortcut-list { border: 0; background: transparent; }
+  .shortcut-group { margin-bottom: 32px; }
+  .shortcut-group-title { margin: 0 0 8px; color: var(--muted); font: 500 var(--text-caption)/16px var(--ui-font); }
+  .shortcut-group > .settings-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
+  .shortcut-setting-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 3px 12px; border-bottom: 1px solid var(--line); }
+  .shortcut-setting-row:last-child { border-bottom: 0; }
+  .shortcut-copy { display: grid; flex: 1; gap: 0; min-width: 0; }
+  .shortcut-copy h3 { margin: 0; color: var(--text); font-size: var(--text-base); font-weight: 500; line-height: 20px; }
+  .shortcut-when { margin: 0; color: var(--muted); font-size: var(--text-small); line-height: 16px; }
+  .shortcut-bindings { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+  .shortcut-binding { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+  .shortcut-keys { display: inline-flex; gap: 2px; }
+  .shortcut-binding > button { position: absolute; right: 0; z-index: 1; background: var(--panel); }
+  .shortcut-binding > .shortcut-add { right: 30px; }
+  .shortcut-binding:has(> .shortcut-remove) > button:first-of-type { right: 60px; }
+  .shortcut-binding:has(> .shortcut-remove):not(:has(> .shortcut-add)) > button:first-of-type { right: 30px; }
+  .shortcut-save:not(:disabled) { background: var(--text); color: var(--bg); }
+  .shortcut-save:disabled { background: transparent; color: var(--muted); }
+  .shortcut-pill { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 4px; background: transparent; color: var(--secondary); font: 500 10.5px/1 var(--mono-font); }
+  .shortcut-remove span { display: none; }
+  .shortcut-unassigned, .shortcut-built-in, .shortcut-or { color: var(--muted); font-size: var(--text-caption); }
+  /* "Add keybinding" closes the last card; "Restore defaults" is its own card. */
+  .shortcut-group > .settings-card > .sk-add-row { border-top: 1px solid var(--line); }
+  .shortcut-list > section[aria-label=Restore] > .settings-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel); }
+  .shortcut-recorder { min-height: 56px; margin-top: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-panel); background: transparent; }
+  .shortcut-recorder kbd { height: auto; padding: 0; border: 0; color: var(--secondary); font: 500 13px/20px var(--mono-font); }
+}
+
+/* Appearance: scheme and theme cards read left-aligned. */
+.kanto-app[data-phone=false] .settings-release:not([data-compact="true"]) {
+  .sk-scheme { text-align: left; font-size: 12px; }
+  .sk-scheme .name, .sk-theme .name { justify-self: start; text-align: left; font-size: 12px; }
+}
+
+@keyframes sk-flash { from { background: var(--selected); } to { background: transparent; } }
+
+/* Wide settings open as a window over the app; clicking outside or Esc closes it.
+   The scrim fades in and the window settles from 98%; closing fades both out. */
+.native-settings-presentation[data-open]:has(> div > .settings-shell) { translate: none; opacity: 1; transition: none; }
+.kanto-app[data-phone=false] .settings-shell {
+  position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; height: 100%; padding: 40px;
+  > .settings-scrim { position: absolute; inset: 0; padding: 0; border: 0; background: light-dark(rgb(0 0 0 / .28), rgb(0 0 0 / .5)); cursor: default; animation: settings-scrim-in 200ms ease-out both; }
+  > .settings-release:not([data-compact="true"]) { width: min(1200px, 100%); height: min(880px, 100%); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 80px rgb(0 0 0 / .4); animation: settings-window-in 220ms cubic-bezier(.22, 1, .36, 1) backwards; }
+}
+.native-settings-presentation[data-open=false] .settings-shell { pointer-events: none; }
+.native-settings-presentation[data-open=false] .settings-shell > .settings-scrim { animation: settings-scrim-out 150ms ease-in both; }
+.native-settings-presentation[data-open=false] .settings-shell > .settings-release { animation: settings-window-out 150ms ease-in both; }
+@media (max-width: 1000px) { .kanto-app[data-phone=false] .settings-shell { padding: 16px; } }
+@keyframes settings-scrim-in { from { opacity: 0; } }
+@keyframes settings-scrim-out { to { opacity: 0; } }
+@keyframes settings-window-in { from { opacity: 0; transform: scale(.98); } }
+@keyframes settings-window-out { to { opacity: 0; transform: scale(.98); } }
+@keyframes sk-page-in { from { opacity: 0; } }
+@keyframes sk-detail-in { from { opacity: 0; transform: translateX(8px); } }
+/* Back: the drill-in reversed (desktop only; the phone pushes). Same weight as the enter rule above, so it wins by order. */
+.kanto-app[data-phone=false] .settings-release .sk-detail[data-leaving="true"] { pointer-events: none; animation: sk-detail-out 160ms linear forwards; }
+@keyframes sk-detail-out { to { opacity: 0; transform: translateX(8px); } }

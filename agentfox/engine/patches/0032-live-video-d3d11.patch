@@ -1,0 +1,1608 @@
+From ab4134673d6199b2ac3ec8120f6b7f1751d4174a Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:38:12 +0600
+Subject: [PATCH] Live picture as a D3D11 texture on Windows
+
+For a host watching the window on Windows with ANGLE, the render thread now
+blits the cropped, scaled frame straight into a shared BGRA D3D11 texture,
+one a slot, through an EGLImage on ANGLE's device, and waits for a GL fence
+as on macOS. The Media Foundation encoder opens the texture on its video
+device and the GPU's video processor turns it into NV12: into the encoder's
+own textures for a hardware encoder that says it takes them (it gets the
+device manager before its media types), or into one texture read back for
+a software encoder. A hardware encoder set up this way also gets
+WebRender's screenshots uploaded into a texture.
+
+When the textures fail on either side, the cause is logged and sent as an
+E message; later encoders are not set up for them, and the stream goes on
+with a new encoder at the same step under a new greeting. The greeting's
+path is d3d11: in hardware 2 GPU passes and no CPU copies, where the
+screenshot took 1 pass, 4 copies and a CPU conversion.
+---
+ dom/media/gtest/TestAgentFoxFrame.cpp         |  26 +
+ dom/media/platforms/AgentFoxFrame.h           |  30 +-
+ .../platforms/wmf/AgentFoxD3D11Input.cpp      | 447 ++++++++++++++++++
+ dom/media/platforms/wmf/AgentFoxD3D11Input.h  |  98 ++++
+ dom/media/platforms/wmf/MFTEncoder.cpp        |  21 +
+ dom/media/platforms/wmf/MFTEncoder.h          |   8 +
+ dom/media/platforms/wmf/WMF.h                 |   2 +
+ .../platforms/wmf/WMFMediaDataEncoder.cpp     |  92 ++++
+ dom/media/platforms/wmf/WMFMediaDataEncoder.h |  17 +-
+ dom/media/platforms/wmf/WMFUtils.cpp          |   6 +
+ dom/media/platforms/wmf/moz.build             |   1 +
+ gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 245 ++++++++--
+ gfx/webrender_bindings/AgentFoxVideoGL.h      |  20 +-
+ .../AgentFoxVideoStream.cpp                   |  36 +-
+ gfx/webrender_bindings/AgentFoxVideoStream.h  |  17 +-
+ 15 files changed, 989 insertions(+), 77 deletions(-)
+ create mode 100644 dom/media/platforms/wmf/AgentFoxD3D11Input.cpp
+ create mode 100644 dom/media/platforms/wmf/AgentFoxD3D11Input.h
+
+diff --git a/dom/media/gtest/TestAgentFoxFrame.cpp b/dom/media/gtest/TestAgentFoxFrame.cpp
+index b2006cb09e..6ad65e1ac4 100644
+--- a/dom/media/gtest/TestAgentFoxFrame.cpp
++++ b/dom/media/gtest/TestAgentFoxFrame.cpp
+@@ -193,6 +193,32 @@ TEST(AgentFoxFrame, EncoderCopies)
+   EXPECT_EQ(WithEncoder(surface, EncoderFamily::VideoToolbox,
+                         EncoderInput::Native, false),
+             (FrameCopies{"iosurface", 1, 1, true}));
++
++  // A D3D11 texture drawn with one blit: the video processor converts it,
++  // and a software encoder gets it read back into its sample.
++  const FrameCopies texture{"d3d11", 1, 0, false};
++  EXPECT_EQ(WithEncoder(texture, EncoderFamily::MediaFoundation,
++                        EncoderInput::Native, true),
++            (FrameCopies{"d3d11", 2, 0, false}));
++  EXPECT_EQ(WithEncoder(texture, EncoderFamily::MediaFoundation,
++                        EncoderInput::Native, false),
++            (FrameCopies{"d3d11", 2, 2, false}));
++
++  // BGRA to an encoder set up for platform pictures: a hardware Media
++  // Foundation encoder takes only textures, so it is uploaded into one; the
++  // others take it as they take any BGRA.
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::MediaFoundation,
++                        EncoderInput::BgraToNative, true),
++            (FrameCopies{"readback", 2, 3, false}));
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::MediaFoundation,
++                        EncoderInput::BgraToNative, false),
++            (FrameCopies{"readback", 1, 3, true}));
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::VideoToolbox,
++                        EncoderInput::BgraToNative, true),
++            (FrameCopies{"readback", 2, 3, false}));
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::FFmpeg, EncoderInput::BgraToNative,
++                        false),
++            (FrameCopies{"readback", 1, 3, true}));
+ }
+ 
+ #ifdef XP_UNIX
+diff --git a/dom/media/platforms/AgentFoxFrame.h b/dom/media/platforms/AgentFoxFrame.h
+index 630859b3ec..4eb3030fb2 100644
+--- a/dom/media/platforms/AgentFoxFrame.h
++++ b/dom/media/platforms/AgentFoxFrame.h
+@@ -90,10 +90,15 @@ constexpr EncoderFamily kEncoderFamily = EncoderFamily::VideoToolbox;
+ constexpr EncoderFamily kEncoderFamily = EncoderFamily::FFmpeg;
+ #endif
+ 
++// Platform pictures failed once in this browser: encoders made after that are
++// not set up for them.
++inline Atomic<bool> gNativeFailed{false};
++
+ // What the browser hands the encoder: a picture it takes as it is (its own
+-// target, or YUV in the layout it reads), BGRA in memory, or a platform
+-// picture (FrameImage::Kind::Native).
+-enum class EncoderInput : uint8_t { AsIs, Bgra, Native };
++// target, or YUV in the layout it reads), BGRA in memory to an encoder set up
++// for platform pictures (BgraToNative) or not (Bgra), or a platform picture
++// (FrameImage::Kind::Native).
++enum class EncoderInput : uint8_t { AsIs, Bgra, BgraToNative, Native };
+ 
+ // The whole way to the encoder's input: aCopies, the browser's part, and what
+ // a hardware or software encoder of aFamily does to aInput first.
+@@ -102,6 +107,15 @@ inline FrameCopies WithEncoder(FrameCopies aCopies, EncoderFamily aFamily,
+   switch (aInput) {
+     case EncoderInput::AsIs:
+       break;
++    case EncoderInput::BgraToNative:
++      if (aFamily == EncoderFamily::MediaFoundation && aHardware) {
++        // The encoder takes only textures: uploaded into one that the video
++        // processor converts (agentfox::D3D11Input).
++        aCopies.mCpuCopies += 1;
++        aCopies.mGpuPasses += 1;
++        break;
++      }
++      [[fallthrough]];
+     case EncoderInput::Bgra:
+       if (aFamily == EncoderFamily::MediaFoundation) {
+         // Converted to NV12 in memory
+@@ -123,6 +137,16 @@ inline FrameCopies WithEncoder(FrameCopies aCopies, EncoderFamily aFamily,
+       }
+       break;
+     case EncoderInput::Native:
++      if (aFamily == EncoderFamily::MediaFoundation) {
++        // The video processor converts the D3D11 texture
++        // (agentfox::D3D11Input); software encoders get it read back and
++        // copied into their sample.
++        aCopies.mGpuPasses += 1;
++        if (!aHardware) {
++          aCopies.mCpuCopies += 2;
++        }
++        break;
++      }
+       // VideoToolbox takes the IOSurface: hardware converts it on the GPU,
+       // software reads and converts it on the CPU.
+       if (aHardware) {
+diff --git a/dom/media/platforms/wmf/AgentFoxD3D11Input.cpp b/dom/media/platforms/wmf/AgentFoxD3D11Input.cpp
+new file mode 100644
+index 0000000000..c3fba973bd
+--- /dev/null
++++ b/dom/media/platforms/wmf/AgentFoxD3D11Input.cpp
+@@ -0,0 +1,447 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "AgentFoxD3D11Input.h"
++
++#include <mftransform.h>
++#include <string.h>
++
++#include "AgentFoxFrame.h"
++#include "ImageContainer.h"
++#include "MFTEncoder.h"
++#include "mozilla/ScopeExit.h"
++#include "mozilla/gfx/2D.h"
++#include "mozilla/gfx/DeviceManagerDx.h"
++#include "mozilla/gfx/Logging.h"
++#include "mozilla/layers/HelpersD3D11.h"
++#include "nsPrintfCString.h"
++
++namespace mozilla::agentfox {
++
++// Textures views are kept for: the render thread's pool, with room for one
++// pool after a resize.
++constexpr size_t kD3D11Inputs = 8;
++// The encoder's textures: as many as the allocator makes, and the software
++// picture.
++constexpr DWORD kD3D11Samples = 8;
++constexpr size_t kD3D11Outputs = kD3D11Samples + 1;
++
++UniquePtr<D3D11Input> D3D11Input::Create(const gfx::IntSize& aSize,
++                                         nsACString& aFailure) {
++  UniquePtr<D3D11Input> input(new D3D11Input(aSize));
++  if (!input->Init(aFailure)) {
++    return nullptr;
++  }
++  return input;
++}
++
++D3D11Input::~D3D11Input() {
++  if (mAllocator) {
++    mAllocator->UninitializeSampleAllocator();
++  }
++}
++
++bool D3D11Input::Init(nsACString& aFailure) {
++  if (mSize.width <= 0 || mSize.height <= 0 || mSize.width % 2 ||
++      mSize.height % 2) {
++    aFailure = nsPrintfCString("NV12 takes no %dx%d pictures", mSize.width,
++                               mSize.height);
++    return false;
++  }
++  gfx::DeviceManagerDx* devices = gfx::DeviceManagerDx::Get();
++  mDevice = devices ? devices->CreateDecoderDevice({}) : nullptr;
++  if (!mDevice) {
++    aFailure.AssignLiteral("no D3D11 video device");
++    return false;
++  }
++  mDevice->GetImmediateContext(getter_AddRefs(mContext));
++  HRESULT hr = mDevice->QueryInterface(
++      (ID3D11VideoDevice**)getter_AddRefs(mVideoDevice));
++  if (SUCCEEDED(hr)) {
++    hr = mContext->QueryInterface(
++        (ID3D11VideoContext1**)getter_AddRefs(mVideoContext));
++  }
++  if (FAILED(hr)) {
++    aFailure = nsPrintfCString(
++        "the D3D11 device has no video processor "
++        "(error %lx)",
++        hr);
++    return false;
++  }
++
++  D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc = {};
++  desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
++  desc.InputFrameRate.Numerator = 60;
++  desc.InputFrameRate.Denominator = 1;
++  desc.InputWidth = UINT(mSize.width);
++  desc.InputHeight = UINT(mSize.height);
++  desc.OutputFrameRate.Numerator = 60;
++  desc.OutputFrameRate.Denominator = 1;
++  desc.OutputWidth = UINT(mSize.width);
++  desc.OutputHeight = UINT(mSize.height);
++  desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
++  hr = mVideoDevice->CreateVideoProcessorEnumerator(
++      &desc, getter_AddRefs(mEnumerator));
++  UINT bgra = 0;
++  UINT nv12 = 0;
++  if (SUCCEEDED(hr)) {
++    hr = mEnumerator->CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
++                                                &bgra);
++  }
++  if (SUCCEEDED(hr)) {
++    hr = mEnumerator->CheckVideoProcessorFormat(DXGI_FORMAT_NV12, &nv12);
++  }
++  if (SUCCEEDED(hr) &&
++      (!(bgra & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT) ||
++       !(nv12 & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT))) {
++    aFailure.AssignLiteral("the video processor cannot turn BGRA into NV12");
++    return false;
++  }
++  if (SUCCEEDED(hr)) {
++    hr = mVideoDevice->CreateVideoProcessor(mEnumerator, 0,
++                                            getter_AddRefs(mProcessor));
++  }
++  if (FAILED(hr)) {
++    aFailure =
++        nsPrintfCString("no video processor for the picture (error %lx)", hr);
++    return false;
++  }
++
++  // RGB in full range to the BT.601 studio range the CPU conversion
++  // (ConvertToNV12) writes, with nothing else done to the picture.
++  mVideoContext->VideoProcessorSetStreamAutoProcessingMode(mProcessor, 0,
++                                                           FALSE);
++  mVideoContext->VideoProcessorSetStreamFrameFormat(
++      mProcessor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
++  mVideoContext->VideoProcessorSetStreamColorSpace1(
++      mProcessor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
++  mVideoContext->VideoProcessorSetOutputColorSpace1(
++      mProcessor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601);
++  RECT rect = {0, 0, mSize.width, mSize.height};
++  mVideoContext->VideoProcessorSetStreamSourceRect(mProcessor, 0, TRUE, &rect);
++  mVideoContext->VideoProcessorSetStreamDestRect(mProcessor, 0, TRUE, &rect);
++  mVideoContext->VideoProcessorSetOutputTargetRect(mProcessor, TRUE, &rect);
++
++  D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
++  hr = mDevice->CreateQuery(&query, getter_AddRefs(mQuery));
++  UINT token = 0;
++  if (SUCCEEDED(hr)) {
++    hr = wmf::MFCreateDXGIDeviceManager(&token, getter_AddRefs(mManager));
++  }
++  if (SUCCEEDED(hr)) {
++    hr = mManager->ResetDevice(mDevice, token);
++  }
++  if (FAILED(hr)) {
++    aFailure =
++        nsPrintfCString("no device manager for the encoder (error %lx)", hr);
++    return false;
++  }
++  return true;
++}
++
++bool D3D11Input::Start(bool aTextures, IMFMediaType* aType,
++                       nsACString& aFailure) {
++  HRESULT hr;
++  if (aTextures) {
++    hr =
++        wmf::MFCreateVideoSampleAllocatorEx(__uuidof(IMFVideoSampleAllocatorEx),
++                                            (void**)getter_AddRefs(mAllocator));
++    RefPtr<IMFAttributes> attributes;
++    if (SUCCEEDED(hr)) {
++      hr = mAllocator->SetDirectXManager(mManager);
++    }
++    if (SUCCEEDED(hr)) {
++      hr = wmf::MFCreateAttributes(getter_AddRefs(attributes), 1);
++    }
++    if (SUCCEEDED(hr)) {
++      // The video processor draws into them.
++      hr = attributes->SetUINT32(MF_SA_D3D11_BINDFLAGS,
++                                 D3D11_BIND_RENDER_TARGET);
++    }
++    if (SUCCEEDED(hr)) {
++      hr = mAllocator->InitializeSampleAllocatorEx(2, kD3D11Samples, attributes,
++                                                   aType);
++    }
++    if (FAILED(hr)) {
++      mAllocator = nullptr;
++      aFailure =
++          nsPrintfCString("no NV12 textures for the encoder (error %lx)", hr);
++      return false;
++    }
++    return true;
++  }
++
++  D3D11_TEXTURE2D_DESC desc = {};
++  desc.Width = UINT(mSize.width);
++  desc.Height = UINT(mSize.height);
++  desc.MipLevels = 1;
++  desc.ArraySize = 1;
++  desc.Format = DXGI_FORMAT_NV12;
++  desc.SampleDesc.Count = 1;
++  desc.Usage = D3D11_USAGE_DEFAULT;
++  desc.BindFlags = D3D11_BIND_RENDER_TARGET;
++  hr = mDevice->CreateTexture2D(&desc, nullptr, getter_AddRefs(mOutput));
++  if (SUCCEEDED(hr)) {
++    desc.Usage = D3D11_USAGE_STAGING;
++    desc.BindFlags = 0;
++    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    hr = mDevice->CreateTexture2D(&desc, nullptr, getter_AddRefs(mStaging));
++  }
++  if (FAILED(hr)) {
++    aFailure = nsPrintfCString("no NV12 textures to read back (error %lx)", hr);
++    return false;
++  }
++  return !!OutputView(mOutput, 0, aFailure);
++}
++
++already_AddRefed<IMFSample> D3D11Input::Convert(layers::Image* aImage,
++                                                MFTEncoder* aEncoder,
++                                                nsACString& aFailure) {
++  ID3D11VideoProcessorInputView* input = InputView(aImage, aFailure);
++  if (!input) {
++    return nullptr;
++  }
++  RefPtr<IMFSample> sample;
++  ID3D11VideoProcessorOutputView* output = nullptr;
++  if (mAllocator) {
++    HRESULT hr = mAllocator->AllocateSample(getter_AddRefs(sample));
++    RefPtr<IMFMediaBuffer> buffer;
++    if (SUCCEEDED(hr)) {
++      hr = sample->GetBufferByIndex(0, getter_AddRefs(buffer));
++    }
++    RefPtr<IMFDXGIBuffer> dxgi;
++    if (SUCCEEDED(hr)) {
++      hr = buffer->QueryInterface((IMFDXGIBuffer**)getter_AddRefs(dxgi));
++    }
++    RefPtr<ID3D11Texture2D> texture;
++    if (SUCCEEDED(hr)) {
++      hr = dxgi->GetResource(__uuidof(ID3D11Texture2D),
++                             (void**)getter_AddRefs(texture));
++    }
++    UINT index = 0;
++    if (SUCCEEDED(hr)) {
++      hr = dxgi->GetSubresourceIndex(&index);
++    }
++    DWORD length = 0;
++    if (SUCCEEDED(hr)) {
++      hr = buffer->GetMaxLength(&length);
++    }
++    if (SUCCEEDED(hr)) {
++      hr = buffer->SetCurrentLength(length);
++    }
++    if (FAILED(hr)) {
++      aFailure =
++          nsPrintfCString("no texture free for the encoder (error %lx)", hr);
++      return nullptr;
++    }
++    output = OutputView(texture, index, aFailure);
++  } else {
++    output = OutputView(mOutput, 0, aFailure);
++  }
++  if (!output) {
++    return nullptr;
++  }
++
++  D3D11_VIDEO_PROCESSOR_STREAM stream = {};
++  stream.Enable = TRUE;
++  stream.pInputSurface = input;
++  HRESULT hr =
++      mVideoContext->VideoProcessorBlt(mProcessor, output, 0, 1, &stream);
++  if (FAILED(hr)) {
++    aFailure =
++        nsPrintfCString("the video processor did not convert (error %lx)", hr);
++    return nullptr;
++  }
++  if (!mAllocator) {
++    return ReadBack(aEncoder, aFailure);
++  }
++  // Done before the picture's slot goes back to the render thread, which
++  // draws into the texture again.
++  mContext->End(mQuery);
++  BOOL done = FALSE;
++  if (!layers::WaitForGPUQuery(mDevice.get(), mContext.get(), mQuery.get(),
++                               &done)) {
++    aFailure.AssignLiteral("the GPU did not convert a picture in time");
++    return nullptr;
++  }
++  return sample.forget();
++}
++
++ID3D11VideoProcessorInputView* D3D11Input::InputView(layers::Image* aImage,
++                                                     nsACString& aFailure) {
++  if (aImage->GetSize() != mSize) {
++    aFailure = nsPrintfCString(
++        "a %dx%d picture for a %dx%d encoder", aImage->GetSize().width,
++        aImage->GetSize().height, mSize.width, mSize.height);
++    return nullptr;
++  }
++  D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc = {};
++  desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
++
++  if (FrameImage* frame = aImage->AsAgentFoxFrame()) {
++    if (frame->GetKind() != FrameImage::Kind::Native || !frame->Native()) {
++      aFailure.AssignLiteral("the picture is not a D3D11 texture");
++      return nullptr;
++    }
++    auto* source = static_cast<ID3D11Texture2D*>(frame->Native());
++    for (const Input& input : mInputs) {
++      if (input.mSource == source) {
++        return input.mView;
++      }
++    }
++    // The render thread's texture, opened on this device.
++    RefPtr<IDXGIResource> resource;
++    HANDLE handle = nullptr;
++    HRESULT hr =
++        source->QueryInterface((IDXGIResource**)getter_AddRefs(resource));
++    if (SUCCEEDED(hr)) {
++      hr = resource->GetSharedHandle(&handle);
++    }
++    RefPtr<ID3D11Texture2D> opened;
++    if (SUCCEEDED(hr)) {
++      hr = mDevice->OpenSharedResource(handle, __uuidof(ID3D11Texture2D),
++                                       (void**)getter_AddRefs(opened));
++    }
++    RefPtr<ID3D11VideoProcessorInputView> view;
++    if (SUCCEEDED(hr)) {
++      hr = mVideoDevice->CreateVideoProcessorInputView(
++          opened, mEnumerator, &desc, getter_AddRefs(view));
++    }
++    if (FAILED(hr)) {
++      aFailure = nsPrintfCString(
++          "the video processor cannot read the picture (error %lx)", hr);
++      return nullptr;
++    }
++    if (mInputs.Length() >= kD3D11Inputs) {
++      mInputs.RemoveElementAt(0);
++    }
++    return mInputs.AppendElement(Input{source, view})->mView;
++  }
++
++  // BGRA in memory, for an encoder that takes only textures.
++  RefPtr<gfx::SourceSurface> surface = aImage->GetAsSourceSurface();
++  RefPtr<gfx::DataSourceSurface> data =
++      surface ? surface->GetDataSurface() : nullptr;
++  if (!data || (data->GetFormat() != gfx::SurfaceFormat::B8G8R8A8 &&
++                data->GetFormat() != gfx::SurfaceFormat::B8G8R8X8)) {
++    aFailure.AssignLiteral("the picture is not BGRA in memory");
++    return nullptr;
++  }
++  gfx::DataSourceSurface::ScopedMap map(data, gfx::DataSourceSurface::READ);
++  if (!map.IsMapped()) {
++    aFailure.AssignLiteral("the picture cannot be read");
++    return nullptr;
++  }
++  if (!mUpload) {
++    D3D11_TEXTURE2D_DESC texture = {};
++    texture.Width = UINT(mSize.width);
++    texture.Height = UINT(mSize.height);
++    texture.MipLevels = 1;
++    texture.ArraySize = 1;
++    texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    texture.SampleDesc.Count = 1;
++    texture.Usage = D3D11_USAGE_DEFAULT;
++    texture.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++    HRESULT hr =
++        mDevice->CreateTexture2D(&texture, nullptr, getter_AddRefs(mUpload));
++    if (SUCCEEDED(hr)) {
++      hr = mVideoDevice->CreateVideoProcessorInputView(
++          mUpload, mEnumerator, &desc, getter_AddRefs(mUploadView));
++    }
++    if (FAILED(hr)) {
++      mUpload = nullptr;
++      mUploadView = nullptr;
++      aFailure = nsPrintfCString(
++          "no texture to upload the picture into (error %lx)", hr);
++      return nullptr;
++    }
++  }
++  mContext->UpdateSubresource(mUpload, 0, nullptr, map.GetData(),
++                              UINT(map.GetStride()), 0);
++  return mUploadView;
++}
++
++ID3D11VideoProcessorOutputView* D3D11Input::OutputView(
++    ID3D11Texture2D* aTexture, UINT aIndex, nsACString& aFailure) {
++  for (const Output& output : mOutputs) {
++    if (output.mTexture == aTexture && output.mIndex == aIndex) {
++      return output.mView;
++    }
++  }
++  D3D11_TEXTURE2D_DESC texture;
++  aTexture->GetDesc(&texture);
++  D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC desc = {};
++  if (texture.ArraySize > 1) {
++    desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2DARRAY;
++    desc.Texture2DArray.FirstArraySlice = aIndex;
++    desc.Texture2DArray.ArraySize = 1;
++  } else {
++    desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
++  }
++  RefPtr<ID3D11VideoProcessorOutputView> view;
++  HRESULT hr = mVideoDevice->CreateVideoProcessorOutputView(
++      aTexture, mEnumerator, &desc, getter_AddRefs(view));
++  if (FAILED(hr)) {
++    aFailure = nsPrintfCString(
++        "the video processor cannot draw into NV12 (error %lx)", hr);
++    return nullptr;
++  }
++  if (mOutputs.Length() >= kD3D11Outputs) {
++    mOutputs.RemoveElementAt(0);
++  }
++  return mOutputs.AppendElement(Output{aTexture, aIndex, view})->mView;
++}
++
++// The converted picture in memory, as the encoder lays out NV12: rows of the
++// width, the chroma plane after the luma one.
++already_AddRefed<IMFSample> D3D11Input::ReadBack(MFTEncoder* aEncoder,
++                                                 nsACString& aFailure) {
++  mContext->CopyResource(mStaging, mOutput);
++  D3D11_MAPPED_SUBRESOURCE map = {};
++  HRESULT hr = mContext->Map(mStaging, 0, D3D11_MAP_READ, 0, &map);
++  if (FAILED(hr)) {
++    aFailure =
++        nsPrintfCString("the converted picture cannot be read (error %lx)", hr);
++    return nullptr;
++  }
++  auto unmap = MakeScopeExit([&] { mContext->Unmap(mStaging, 0); });
++
++  const size_t width = size_t(mSize.width);
++  const size_t rows = size_t(mSize.height) * 3 / 2;
++  RefPtr<IMFSample> sample;
++  hr = aEncoder->CreateInputSample(&sample, width * rows);
++  RefPtr<IMFMediaBuffer> buffer;
++  if (SUCCEEDED(hr)) {
++    hr = sample->GetBufferByIndex(0, getter_AddRefs(buffer));
++  }
++  BYTE* bytes = nullptr;
++  DWORD capacity = 0;
++  if (SUCCEEDED(hr)) {
++    hr = buffer->Lock(&bytes, &capacity, nullptr);
++  }
++  if (FAILED(hr)) {
++    aFailure = nsPrintfCString("no sample for the picture (error %lx)", hr);
++    return nullptr;
++  }
++  if (capacity < width * rows) {
++    buffer->Unlock();
++    aFailure.AssignLiteral("the sample is too small for the picture");
++    return nullptr;
++  }
++  // Mapped NV12 keeps its chroma rows right after the luma ones, at the same
++  // pitch.
++  const auto* from = static_cast<const uint8_t*>(map.pData);
++  for (size_t row = 0; row < rows; row++) {
++    memcpy(bytes + row * width, from + row * map.RowPitch, width);
++  }
++  buffer->Unlock();
++  hr = buffer->SetCurrentLength(DWORD(width * rows));
++  if (FAILED(hr)) {
++    aFailure = nsPrintfCString("no sample for the picture (error %lx)", hr);
++    return nullptr;
++  }
++  return sample.forget();
++}
++
++}  // namespace mozilla::agentfox
+diff --git a/dom/media/platforms/wmf/AgentFoxD3D11Input.h b/dom/media/platforms/wmf/AgentFoxD3D11Input.h
+new file mode 100644
+index 0000000000..a150b8dcf3
+--- /dev/null
++++ b/dom/media/platforms/wmf/AgentFoxD3D11Input.h
+@@ -0,0 +1,98 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef DOM_MEDIA_PLATFORMS_WMF_AGENTFOXD3D11INPUT_H_
++#define DOM_MEDIA_PLATFORMS_WMF_AGENTFOXD3D11INPUT_H_
++
++#include <d3d11_1.h>
++
++#include "WMF.h"
++#include "mozilla/RefPtr.h"
++#include "mozilla/UniquePtr.h"
++#include "mozilla/gfx/Point.h"
++#include "nsString.h"
++#include "nsTArray.h"
++
++namespace mozilla {
++
++class MFTEncoder;
++
++namespace layers {
++class Image;
++}
++
++namespace agentfox {
++
++/**
++ * NV12 samples for a Media Foundation H.264 encoder from AgentFox's live
++ * picture, made by the GPU's video processor: from the D3D11 textures the
++ * render thread draws (VideoGL), or from BGRA in memory for an encoder that
++ * takes only textures. A hardware encoder gets textures of this device as
++ * they are; a software one gets each picture read back once. Encoder task
++ * queue only.
++ */
++class D3D11Input final {
++ public:
++  static UniquePtr<D3D11Input> Create(const gfx::IntSize& aSize,
++                                      nsACString& aFailure);
++  ~D3D11Input();
++
++  // aTextures: samples hold textures for an encoder given Manager();
++  // otherwise memory. aType is the encoder's input type.
++  bool Start(bool aTextures, IMFMediaType* aType, nsACString& aFailure);
++  bool TakesTextures() const { return !!mAllocator; }
++  IMFDXGIDeviceManager* Manager() const { return mManager; }
++
++  // A sample without times, or null and why.
++  already_AddRefed<IMFSample> Convert(layers::Image* aImage,
++                                      MFTEncoder* aEncoder,
++                                      nsACString& aFailure);
++
++ private:
++  explicit D3D11Input(const gfx::IntSize& aSize) : mSize(aSize) {}
++  bool Init(nsACString& aFailure);
++  ID3D11VideoProcessorInputView* InputView(layers::Image* aImage,
++                                           nsACString& aFailure);
++  ID3D11VideoProcessorOutputView* OutputView(ID3D11Texture2D* aTexture,
++                                             UINT aIndex, nsACString& aFailure);
++  already_AddRefed<IMFSample> ReadBack(MFTEncoder* aEncoder,
++                                       nsACString& aFailure);
++
++  // Views are made once for each texture. They hold it, so its address is
++  // not reused while it is looked up.
++  struct Input {
++    RefPtr<ID3D11Texture2D> mSource;  // the render thread's, on its device
++    RefPtr<ID3D11VideoProcessorInputView> mView;
++  };
++  struct Output {
++    RefPtr<ID3D11Texture2D> mTexture;
++    UINT mIndex = 0;
++    RefPtr<ID3D11VideoProcessorOutputView> mView;
++  };
++
++  const gfx::IntSize mSize;
++  RefPtr<ID3D11Device> mDevice;
++  RefPtr<ID3D11DeviceContext> mContext;
++  RefPtr<ID3D11VideoDevice> mVideoDevice;
++  RefPtr<ID3D11VideoContext1> mVideoContext;
++  RefPtr<ID3D11VideoProcessorEnumerator> mEnumerator;
++  RefPtr<ID3D11VideoProcessor> mProcessor;
++  RefPtr<ID3D11Query> mQuery;
++  RefPtr<IMFDXGIDeviceManager> mManager;
++  // Hardware: the encoder's textures.
++  RefPtr<IMFVideoSampleAllocatorEx> mAllocator;
++  // Software: the converted picture and the copy it is read from.
++  RefPtr<ID3D11Texture2D> mOutput;
++  RefPtr<ID3D11Texture2D> mStaging;
++  // BGRA in memory, uploaded.
++  RefPtr<ID3D11Texture2D> mUpload;
++  RefPtr<ID3D11VideoProcessorInputView> mUploadView;
++  nsTArray<Input> mInputs;
++  nsTArray<Output> mOutputs;
++};
++
++}  // namespace agentfox
++}  // namespace mozilla
++
++#endif  // DOM_MEDIA_PLATFORMS_WMF_AGENTFOXD3D11INPUT_H_
+diff --git a/dom/media/platforms/wmf/MFTEncoder.cpp b/dom/media/platforms/wmf/MFTEncoder.cpp
+index bfd69ac4e3..18cb6d9962 100644
+--- a/dom/media/platforms/wmf/MFTEncoder.cpp
++++ b/dom/media/platforms/wmf/MFTEncoder.cpp
+@@ -5,6 +5,7 @@
+ #include "MFTEncoder.h"
+ 
+ #include <comdef.h>
++#include <mftransform.h>
+ 
+ #include "WMFUtils.h"
+ #include "mozilla/Logging.h"
+@@ -516,6 +517,7 @@ MFTEncoder::Destroy() {
+   mAsyncEventSource = nullptr;
+   mEncoder = nullptr;
+   mConfig = nullptr;
++  mD3DManager = nullptr;
+   HRESULT hr = mFactory ? S_OK : mFactory->Shutdown();
+   mFactory.reset();
+   // TODO: If Factory::Shutdown() fails and the encoder is not reusable, set the
+@@ -548,6 +550,25 @@ MFTEncoder::SetMediaTypes(IMFMediaType* aInputType, IMFMediaType* aOutputType) {
+                MFTEncoder::Factory::EnumValueToString(mFactory->mProvider),
+                mFactory->mName.get(), isAsync ? "asynchronous" : "synchronous");
+ 
++  if (mD3DManager) {
++    // AgentFox: textures go in as they are only to an encoder that says it
++    // takes them. It gets the device manager before its media types.
++    RefPtr<IMFAttributes> attributes;
++    UINT32 aware = 0;
++    if (SUCCEEDED(mEncoder->GetAttributes(getter_AddRefs(attributes))) &&
++        attributes) {
++      attributes->GetUINT32(MF_SA_D3D11_AWARE, &aware);
++    }
++    HRESULT hr = aware ? SendMFTMessage(MFT_MESSAGE_SET_D3D_MANAGER,
++                                        ULONG_PTR(mD3DManager.get()))
++                       : E_NOINTERFACE;
++    if (FAILED(hr)) {
++      MFT_ENC_LOGW("no D3D11 textures: %s",
++                   aware ? ErrorMessage(hr).get() : "the encoder takes none");
++      mD3DManager = nullptr;
++    }
++  }
++
+   MFT_RETURN_IF_FAILED(GetStreamIDs());
+ 
+   // Always set encoder output type before input.
+diff --git a/dom/media/platforms/wmf/MFTEncoder.h b/dom/media/platforms/wmf/MFTEncoder.h
+index 671916356e..255927eda1 100644
+--- a/dom/media/platforms/wmf/MFTEncoder.h
++++ b/dom/media/platforms/wmf/MFTEncoder.h
+@@ -65,6 +65,13 @@ class MFTEncoder final {
+ 
+   HRESULT CreateInputSample(RefPtr<IMFSample>* aSample, size_t aSize);
+ 
++  // AgentFox: a hardware encoder that says it takes D3D11 textures gets
++  // aManager in SetMediaTypes, and then takes only textures of its device.
++  void OfferD3DManager(IMFDXGIDeviceManager* aManager) {
++    mD3DManager = aManager;
++  }
++  bool TakesTextures() const { return !!mD3DManager; }
++
+   Result<MPEGHeader, HRESULT> GetMPEGSequenceHeader();
+ 
+   static nsCString GetFriendlyName(const GUID& aSubtype);
+@@ -190,6 +197,7 @@ class MFTEncoder final {
+   // For encoder configuration. See
+   // https://docs.microsoft.com/en-us/windows/win32/directshow/encoder-api
+   RefPtr<ICodecAPI> mConfig;
++  RefPtr<IMFDXGIDeviceManager> mD3DManager;
+ 
+   DWORD mInputStreamID;
+   DWORD mOutputStreamID;
+diff --git a/dom/media/platforms/wmf/WMF.h b/dom/media/platforms/wmf/WMF.h
+index d5119da666..5a1c7b2100 100644
+--- a/dom/media/platforms/wmf/WMF.h
++++ b/dom/media/platforms/wmf/WMF.h
+@@ -171,6 +171,8 @@ HRESULT MFCreateDXGISurfaceBuffer(REFIID riid, IUnknown* punkSurface,
+                                   BOOL fButtomUpWhenLinear,
+                                   IMFMediaBuffer** ppBuffer);
+ 
++HRESULT MFCreateVideoSampleAllocatorEx(REFIID riid, void** ppSampleAllocator);
++
+ HRESULT MFTEnumEx(GUID guidCategory, UINT32 Flags,
+                   const MFT_REGISTER_TYPE_INFO* pInputType,
+                   const MFT_REGISTER_TYPE_INFO* pOutputType,
+diff --git a/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp b/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp
+index 7beec85690..c579ccd023 100644
+--- a/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp
++++ b/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp
+@@ -6,6 +6,8 @@
+ 
+ #include <comdef.h>
+ 
++#include "AgentFoxD3D11Input.h"
++#include "AgentFoxFrame.h"
+ #include "ImageContainer.h"
+ #include "ImageConversion.h"
+ #include "MFTEncoder.h"
+@@ -13,6 +15,7 @@
+ #include "TimeUnits.h"
+ #include "WMFDataEncoderUtils.h"
+ #include "WMFUtils.h"
++#include "mozilla/Logging.h"
+ #include "mozilla/WindowsProcessMitigations.h"
+ #include "mozilla/dom/WebCodecsUtils.h"
+ 
+@@ -24,6 +27,9 @@ using InitPromise = MediaDataEncoder::InitPromise;
+ using EncodePromise = MediaDataEncoder::EncodePromise;
+ using ReconfigurationPromise = MediaDataEncoder::ReconfigurationPromise;
+ 
++// Where AgentFox's live picture logs the way its pictures go.
++static LazyLogModule sAgentFoxLog("AgentFoxVideo");
++
+ WMFMediaDataEncoder::WMFMediaDataEncoder(const EncoderConfig& aConfig,
+                                          const RefPtr<TaskQueue>& aTaskQueue)
+     : mConfig(aConfig),
+@@ -35,6 +41,8 @@ WMFMediaDataEncoder::WMFMediaDataEncoder(const EncoderConfig& aConfig,
+   MOZ_ASSERT(mTaskQueue);
+ }
+ 
++WMFMediaDataEncoder::~WMFMediaDataEncoder() = default;
++
+ RefPtr<InitPromise> WMFMediaDataEncoder::Init() {
+   return InvokeAsync(mTaskQueue, this, __func__,
+                      &WMFMediaDataEncoder::ProcessInit);
+@@ -87,6 +95,7 @@ RefPtr<ShutdownPromise> WMFMediaDataEncoder::Shutdown() {
+           self->mEncoder->Destroy();
+           self->mEncoder = nullptr;
+         }
++        self->mAgentFoxInput = nullptr;
+         return ShutdownPromise::CreateAndResolve(true, __func__);
+       });
+ }
+@@ -172,6 +181,7 @@ HRESULT WMFMediaDataEncoder::InitMFTEncoder(RefPtr<MFTEncoder>& aEncoder) {
+     return hr;
+   }
+ 
++  UniquePtr<::mozilla::agentfox::D3D11Input> input = CreateAgentFoxInput(aEncoder);
+   hr = SetMediaTypes(aEncoder, mConfig);
+   if (FAILED(hr)) {
+     _com_error error(hr);
+@@ -180,9 +190,50 @@ HRESULT WMFMediaDataEncoder::InitMFTEncoder(RefPtr<MFTEncoder>& aEncoder) {
+     return hr;
+   }
+ 
++  if (input && aEncoder->IsHardwareAccelerated() &&
++      !aEncoder->TakesTextures()) {
++    MOZ_LOG(sAgentFoxLog, LogLevel::Info,
++            ("AgentFoxVideo: no D3D11 textures: %s takes none",
++             GetDescriptionName().get()));
++    input = nullptr;
++  }
++  mAgentFoxInput = std::move(input);
++  mAgentFoxNative = !!mAgentFoxInput;
+   return S_OK;
+ }
+ 
++// AgentFox's live picture (the only encoder with mLowDelay): the GPU's video
++// processor converts its D3D11 textures to NV12, into textures a hardware
++// encoder takes as they are, or into one read back for a software encoder.
++UniquePtr<::mozilla::agentfox::D3D11Input> WMFMediaDataEncoder::CreateAgentFoxInput(
++    MFTEncoder* aEncoder) {
++  if (!mConfig.mLowDelay || ::mozilla::agentfox::gNativeFailed) {
++    return nullptr;
++  }
++  nsAutoCString reason;
++  UniquePtr<::mozilla::agentfox::D3D11Input> input =
++      ::mozilla::agentfox::D3D11Input::Create(mConfig.mSize, reason);
++  bool textures = aEncoder->IsHardwareAccelerated();
++  if (input) {
++    RefPtr<IMFMediaType> type = CreateInputType(mConfig);
++    if (!type) {
++      reason.AssignLiteral("no NV12 input type");
++      input = nullptr;
++    } else if (!input->Start(textures, type, reason)) {
++      input = nullptr;
++    }
++  }
++  if (!input) {
++    MOZ_LOG(sAgentFoxLog, LogLevel::Info,
++            ("AgentFoxVideo: no D3D11 textures: %s", reason.get()));
++    return nullptr;
++  }
++  if (textures) {
++    aEncoder->OfferD3DManager(input->Manager());
++  }
++  return input;
++}
++
+ void WMFMediaDataEncoder::InitializeConfigData() {
+   AssertOnTaskQueue();
+   MOZ_ASSERT(mEncoder);
+@@ -230,6 +281,12 @@ RefPtr<EncodePromise> WMFMediaDataEncoder::ProcessEncode(
+   RefPtr<IMFSample> nv12 = ConvertToNV12InputSample(std::move(aSample));
+   if (!nv12) {
+     WMF_ENC_LOGE("failed to convert sample into NV12 format");
++    if (!mAgentFoxNative && !mAgentFoxFailure.IsEmpty()) {
++      // AgentFox: its D3D11 textures stopped working; the stream says why.
++      return EncodePromise::CreateAndReject(
++          MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, mAgentFoxFailure),
++          __func__);
++    }
+     return EncodePromise::CreateAndReject(
+         MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+                     RESULT_DETAIL("Failed to convert sample into NV12 format")),
+@@ -347,6 +404,13 @@ already_AddRefed<IMFSample> WMFMediaDataEncoder::ConvertToNV12InputSample(
+ 
+   AUTO_MARKER("::ConvertToNV12InputSample");
+ 
++  // AgentFox: its D3D11 textures, and BGRA for an encoder that takes only
++  // textures, go through the GPU's video processor.
++  if (mAgentFoxInput && aData->mImage &&
++      (aData->mImage->AsAgentFoxFrame() || mAgentFoxInput->TakesTextures())) {
++    return AgentFoxInputSample(aData);
++  }
++
+   size_t mBufferLength = 0;
+ 
+   const int32_t ySrtride = mConfig.mSize.width;
+@@ -437,6 +501,34 @@ already_AddRefed<IMFSample> WMFMediaDataEncoder::ConvertToNV12InputSample(
+   return input.forget();
+ }
+ 
++already_AddRefed<IMFSample> WMFMediaDataEncoder::AgentFoxInputSample(
++    const VideoData* aData) {
++  RefPtr<IMFSample> sample;
++  if (mAgentFoxNative) {
++    sample = mAgentFoxInput->Convert(aData->mImage, mEncoder, mAgentFoxFailure);
++  } else {
++    mAgentFoxFailure.AssignLiteral("D3D11 textures failed before");
++  }
++  if (!sample) {
++    // The stream goes on with a new encoder that takes BGRA in memory.
++    mAgentFoxNative = false;
++    WMF_ENC_LOGE("AgentFox picture: %s", mAgentFoxFailure.get());
++    return nullptr;
++  }
++  HRESULT hr = sample->SetSampleTime(UsecsToHNs(aData->mTime.ToMicroseconds()));
++  if (SUCCEEDED(hr)) {
++    hr = sample->SetSampleDuration(
++        UsecsToHNs(aData->mDuration.ToMicroseconds()));
++  }
++  if (FAILED(hr)) {
++    _com_error error(hr);
++    WMF_ENC_LOGE("AgentFox picture time: error = 0x%lX, %ls", hr,
++                 error.ErrorMessage());
++    return nullptr;
++  }
++  return sample.forget();
++}
++
+ MediaDataEncoder::EncodedData WMFMediaDataEncoder::ProcessOutputSamples(
+     nsTArray<MFTEncoder::OutputSample>&& aSamples) {
+   EncodedData frames;
+diff --git a/dom/media/platforms/wmf/WMFMediaDataEncoder.h b/dom/media/platforms/wmf/WMFMediaDataEncoder.h
+index 0c25e4eeb7..af90017d45 100644
+--- a/dom/media/platforms/wmf/WMFMediaDataEncoder.h
++++ b/dom/media/platforms/wmf/WMFMediaDataEncoder.h
+@@ -11,10 +11,15 @@
+ #include "PlatformEncoderModule.h"
+ #include "WMFDataEncoderUtils.h"
+ #include "WMFUtils.h"
++#include "mozilla/UniquePtr.h"
+ #include "mozilla/WindowsProcessMitigations.h"
+ 
+ namespace mozilla {
+ 
++namespace agentfox {
++class D3D11Input;
++}
++
+ class WMFMediaDataEncoder final : public MediaDataEncoder {
+  public:
+   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(WMFMediaDataEncoder, final);
+@@ -31,6 +36,8 @@ class WMFMediaDataEncoder final : public MediaDataEncoder {
+   bool IsHardwareAccelerated(nsACString& aFailureReason) const override {
+     return mIsHardwareAccelerated;
+   }
++  // AgentFox: its D3D11 textures go in through the GPU's video processor.
++  bool AgentFoxNative() const override { return mAgentFoxNative; }
+ 
+   RefPtr<ReconfigurationPromise> Reconfigure(
+       const RefPtr<const EncoderConfigurationChangeList>& aConfigurationChanges)
+@@ -38,7 +45,7 @@ class WMFMediaDataEncoder final : public MediaDataEncoder {
+   nsCString GetDescriptionName() const override;
+ 
+  private:
+-  ~WMFMediaDataEncoder() = default;
++  ~WMFMediaDataEncoder();
+ 
+   // Automatically lock/unlock IMFMediaBuffer.
+   class LockBuffer final {
+@@ -79,6 +86,8 @@ class WMFMediaDataEncoder final : public MediaDataEncoder {
+ 
+   already_AddRefed<IMFSample> ConvertToNV12InputSample(
+       RefPtr<const VideoData>&& aData);
++  UniquePtr<::mozilla::agentfox::D3D11Input> CreateAgentFoxInput(MFTEncoder* aEncoder);
++  already_AddRefed<IMFSample> AgentFoxInputSample(const VideoData* aData);
+ 
+   EncodedData ProcessOutputSamples(
+       nsTArray<MFTEncoder::OutputSample>&& aSamples);
+@@ -102,6 +111,12 @@ class WMFMediaDataEncoder final : public MediaDataEncoder {
+   // Can be accessed on any thread, but only written on during init.
+   Atomic<bool> mIsHardwareAccelerated;
+ 
++  // AgentFox's live picture: what converts its D3D11 textures, whether that
++  // still works, and why it stopped.
++  UniquePtr<::mozilla::agentfox::D3D11Input> mAgentFoxInput;
++  Atomic<bool> mAgentFoxNative{false};
++  nsCString mAgentFoxFailure;
++
+   // Both Encode and EncodeBatch share mEncodePromise and mEncodeRequest, as
+   // concurrent calls are not allowed.
+   MozPromiseHolder<EncodePromise> mEncodePromise;
+diff --git a/dom/media/platforms/wmf/WMFUtils.cpp b/dom/media/platforms/wmf/WMFUtils.cpp
+index ff7566bc6f..ad99a89347 100644
+--- a/dom/media/platforms/wmf/WMFUtils.cpp
++++ b/dom/media/platforms/wmf/WMFUtils.cpp
+@@ -567,6 +567,12 @@ MFCreateDXGISurfaceBuffer(REFIID riid, IUnknown* punkSurface,
+                                         fButtomUpWhenLinear, ppBuffer);
+ }
+ 
++HRESULT
++MFCreateVideoSampleAllocatorEx(REFIID riid, void** ppSampleAllocator) {
++  ENSURE_FUNCTION_PTR(MFCreateVideoSampleAllocatorEx, mfplat.dll)
++  return (MFCreateVideoSampleAllocatorExPtr)(riid, ppSampleAllocator);
++}
++
+ HRESULT
+ MFTEnumEx(GUID guidCategory, UINT32 Flags,
+           const MFT_REGISTER_TYPE_INFO* pInputType,
+diff --git a/dom/media/platforms/wmf/moz.build b/dom/media/platforms/wmf/moz.build
+index 2a6e7b7c47..4f3bcfc031 100644
+--- a/dom/media/platforms/wmf/moz.build
++++ b/dom/media/platforms/wmf/moz.build
+@@ -64,6 +64,7 @@ UNIFIED_SOURCES += [
+ ]
+ 
+ SOURCES += [
++    "AgentFoxD3D11Input.cpp",
+     "WMFUtils.cpp",
+ ]
+ 
+diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.cpp b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
+index d6b9976e34..fa2fe2b4f7 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoGL.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
+@@ -16,10 +16,14 @@
+ #include "prthread.h"
+ #ifdef MOZ_WIDGET_GTK
+ #  include <memory>
+-
++#endif
++#if defined(MOZ_WIDGET_GTK) || defined(XP_WIN)
+ #  include "GLContextEGL.h"
+ #  include "GLLibraryEGL.h"
+ #endif
++#ifdef XP_WIN
++#  include <d3d11.h>
++#endif
+ #ifdef XP_MACOSX
+ #  include <CoreFoundation/CoreFoundation.h>
+ #  include <CoreVideo/CVPixelBufferIOSurface.h>
+@@ -158,17 +162,20 @@ void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
+                    nullptr);
+ }
+ 
+-#ifdef XP_MACOSX
+-// IOSurfaces in flight: one being drawn, one waiting for its fence, one being
+-// encoded and one to spare.
++#if defined(XP_MACOSX) || defined(XP_WIN)
++// Platform pictures in flight: one being drawn, one waiting for its fence, one
++// being encoded and one to spare.
+ constexpr uint32_t kNativeSlots = 4;
+-// VideoToolbox may hold a surface a little after its picture is gone.
+-constexpr int32_t kPoolSurfaces = kNativeSlots + 2;
+ // How long the render thread waits for the GPU to draw a picture, as the
+ // encoder waits for a dmabuf.
+ constexpr uint64_t kNativeWaitNs = 1000000000;
++#endif
+ 
+-void ReleasePixelBuffer(void* aPicture) {
++#ifdef XP_MACOSX
++// VideoToolbox may hold a surface a little after its picture is gone.
++constexpr int32_t kPoolSurfaces = kNativeSlots + 2;
++
++void ReleasePicture(void* aPicture) {
+   CVPixelBufferRelease(static_cast<CVPixelBufferRef>(aPicture));
+ }
+ 
+@@ -185,6 +192,34 @@ CFTypeRefPtr<CFDictionaryRef> Dictionary(const void** aKeys,
+ }
+ #endif
+ 
++#ifdef XP_WIN
++void ReleasePicture(void* aPicture) {
++  if (aPicture) {
++    static_cast<ID3D11Texture2D*>(aPicture)->Release();
++  }
++}
++
++// The D3D11 device ANGLE draws with, or null.
++ID3D11Device* AngleDevice(gl::GLContext* aGL) {
++  const auto& egl = gl::GLContextEGL::Cast(aGL)->mEgl;
++  if (!egl->mLib->IsExtensionSupported(gl::EGLLibExtension::EXT_device_query)) {
++    return nullptr;
++  }
++  EGLAttrib eglDevice = 0;
++  if (!egl->fQueryDisplayAttribEXT(LOCAL_EGL_DEVICE_EXT, &eglDevice) ||
++      !eglDevice) {
++    return nullptr;
++  }
++  EGLAttrib device = 0;
++  if (!egl->mLib->fQueryDeviceAttribEXT(
++          reinterpret_cast<EGLDeviceEXT>(eglDevice),
++          LOCAL_EGL_D3D11_DEVICE_ANGLE, &device)) {
++    return nullptr;
++  }
++  return reinterpret_cast<ID3D11Device*>(device);
++}
++#endif
++
+ #ifdef MOZ_WIDGET_GTK
+ constexpr uint32_t kDrmXrgb8888 = 0x34325258;  // DRM_FORMAT_XRGB8888
+ constexpr uint64_t kModifierInvalid = 0x00ffffffffffffffull;
+@@ -278,11 +313,24 @@ bool VideoGL::InitImport(nsACString& aReason) {
+ }
+ 
+ bool VideoGL::InitNative(nsACString& aReason) {
+-#ifdef XP_MACOSX
++#if defined(XP_MACOSX)
+   if (mGL->GetContextType() != gl::GLContextType::CGL) {
+     aReason.AssignLiteral("WebRender does not draw with CGL");
+     return false;
+   }
++#elif defined(XP_WIN)
++  if (!mGL->IsANGLE()) {
++    aReason.AssignLiteral("WebRender does not draw with ANGLE");
++    return false;
++  }
++  if (!gl::GLContextEGL::Cast(mGL)->mEgl->HasKHRImageBase() ||
++      !mGL->IsExtensionSupported(gl::GLContext::OES_EGL_image) ||
++      !AngleDevice(mGL)) {
++    aReason.AssignLiteral("ANGLE cannot draw into D3D11 textures");
++    return false;
++  }
++#endif
++#if defined(XP_MACOSX) || defined(XP_WIN)
+   if (!mGL->IsSupported(gl::GLFeature::framebuffer_blit) ||
+       !mGL->IsSupported(gl::GLFeature::sync)) {
+     aReason.AssignLiteral("GL has no blits or fences");
+@@ -658,10 +706,12 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
+ 
+ void VideoGL::DropReadback(int32_t aSlot) { mReadSlots->Give(uint32_t(aSlot)); }
+ 
+-// A pool of BGRA IOSurfaces of aSize that VideoToolbox takes as they are. The
+-// pool hands out only surfaces nobody holds, the encoder included.
++// A pool of BGRA pictures of aSize the encoder takes as they are: IOSurfaces
++// on macOS, from a CoreVideo pool that hands out only surfaces nobody holds,
++// the encoder included; on Windows one D3D11 texture a slot, shared with the
++// encoder's device.
+ bool VideoGL::NativePool(const gfx::IntSize& aSize, nsACString& aFailure) {
+-#ifdef XP_MACOSX
++#if defined(XP_MACOSX)
+   if (mPool && aSize == mPoolSize) {
+     return true;
+   }
+@@ -696,12 +746,122 @@ bool VideoGL::NativePool(const gfx::IntSize& aSize, nsACString& aFailure) {
+   mPool = created;
+   mPoolSize = aSize;
+   return true;
++#elif defined(XP_WIN)
++  if (!mBound.IsEmpty() && aSize == mPoolSize) {
++    return true;
++  }
++  ReleaseNative(true);
++  ID3D11Device* device = AngleDevice(mGL);
++  if (!device) {
++    aFailure.AssignLiteral("ANGLE has no D3D11 device");
++    return false;
++  }
++  const auto& egl = gl::GLContextEGL::Cast(mGL)->mEgl;
++  D3D11_TEXTURE2D_DESC desc = {};
++  desc.Width = UINT(aSize.width);
++  desc.Height = UINT(aSize.height);
++  desc.MipLevels = 1;
++  desc.ArraySize = 1;
++  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++  desc.SampleDesc.Count = 1;
++  desc.Usage = D3D11_USAGE_DEFAULT;
++  desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++  desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
++  for (uint32_t i = 0; i < kNativeSlots; i++) {
++    Bound bound;
++    ID3D11Texture2D* texture = nullptr;
++    HRESULT hr = device->CreateTexture2D(&desc, nullptr, &texture);
++    if (FAILED(hr)) {
++      aFailure = nsPrintfCString(
++          "ANGLE's device cannot make shared textures (error %lx)", hr);
++      ReleaseNative(true);
++      return false;
++    }
++    bound.mSurface = texture;
++    const EGLint attribs[] = {LOCAL_EGL_NONE};
++    bound.mImage =
++        egl->fCreateImage(EGL_NO_CONTEXT, LOCAL_EGL_D3D11_TEXTURE_ANGLE,
++                          reinterpret_cast<EGLClientBuffer>(texture), attribs);
++    GLenum status = 0;
++    if (bound.mImage) {
++      mGL->fGenRenderbuffers(1, &bound.mTexture);
++      {
++        gl::ScopedBindRenderbuffer bind(mGL, bound.mTexture);
++        mGL->fEGLImageTargetRenderbufferStorage(LOCAL_GL_RENDERBUFFER,
++                                                bound.mImage);
++      }
++      mGL->fGenFramebuffers(1, &bound.mFramebuffer);
++      gl::ScopedBindFramebuffer attach(mGL, bound.mFramebuffer);
++      mGL->fFramebufferRenderbuffer(LOCAL_GL_FRAMEBUFFER,
++                                    LOCAL_GL_COLOR_ATTACHMENT0,
++                                    LOCAL_GL_RENDERBUFFER, bound.mTexture);
++      status = mGL->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
++    }
++    if (status != LOCAL_GL_FRAMEBUFFER_COMPLETE) {
++      aFailure = nsPrintfCString(
++          "GL cannot draw into a D3D11 texture (status %x)", unsigned(status));
++      DropBound(bound, true);
++      ReleaseNative(true);
++      return false;
++    }
++    mBound.AppendElement(bound);
++  }
++  mPoolSize = aSize;
++  return true;
+ #else
+   aFailure.AssignLiteral("no platform pictures on this system");
+   return false;
+ #endif
+ }
+ 
++// A picture for aSlot and the framebuffer onto it, or 0: with no reason when
++// none is free.
++uint32_t VideoGL::NativePicture(int32_t aSlot, void** aPicture,
++                                nsACString& aFailure) {
++#if defined(XP_MACOSX)
++  CFTypeRefPtr<CFNumberRef> threshold = Number(kPoolSurfaces);
++  const void* keys[] = {kCVPixelBufferPoolAllocationThresholdKey};
++  const void* values[] = {threshold.get()};
++  CFTypeRefPtr<CFDictionaryRef> limit =
++      Dictionary(keys, values, std::size(keys));
++  CVPixelBufferRef picture = nullptr;
++  CVReturn rv = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
++      kCFAllocatorDefault, static_cast<CVPixelBufferPoolRef>(mPool),
++      limit.get(), &picture);
++  if (rv == kCVReturnWouldExceedAllocationThreshold) {
++    // VideoToolbox still holds every surface. It lets one go within a picture
++    // or two, so look again on the next frame.
++    if (mOnFreed) {
++      mOnFreed();
++    }
++    return 0;
++  }
++  if (rv != kCVReturnSuccess || !picture) {
++    aFailure = nsPrintfCString(
++        "CoreVideo has no IOSurface to draw into (error %d)", int(rv));
++    return 0;
++  }
++  GLuint framebuffer = NativeFramebuffer(picture, aFailure);
++  if (!framebuffer) {
++    ReleasePicture(picture);
++    return 0;
++  }
++  *aPicture = picture;
++  return framebuffer;
++#elif defined(XP_WIN)
++  // The slot's own texture, which nobody else holds while the slot is taken.
++  const Bound& bound = mBound[size_t(aSlot)];
++  auto* texture =
++      static_cast<ID3D11Texture2D*>(const_cast<void*>(bound.mSurface));
++  texture->AddRef();
++  *aPicture = texture;
++  return bound.mFramebuffer;
++#else
++  aFailure.AssignLiteral("no platform pictures on this system");
++  return 0;
++#endif
++}
++
+ // A framebuffer onto aPicture's IOSurface, made once for each surface.
+ uint32_t VideoGL::NativeFramebuffer(void* aPicture, nsACString& aFailure) {
+ #ifdef XP_MACOSX
+@@ -761,13 +921,21 @@ void VideoGL::DropBound(Bound& aBound, bool aGL) {
+   if (aGL && aBound.mFramebuffer) {
+     mGL->fDeleteFramebuffers(1, &aBound.mFramebuffer);
+   }
++#if defined(XP_MACOSX)
+   if (aGL && aBound.mTexture) {
+     mGL->fDeleteTextures(1, &aBound.mTexture);
+   }
+-#ifdef XP_MACOSX
+   if (aBound.mSurface) {
+     CFRelease(aBound.mSurface);
+   }
++#elif defined(XP_WIN)
++  if (aGL && aBound.mTexture) {
++    mGL->fDeleteRenderbuffers(1, &aBound.mTexture);
++  }
++  if (aGL && aBound.mImage) {
++    gl::GLContextEGL::Cast(mGL)->mEgl->fDestroyImage(aBound.mImage);
++  }
++  ReleasePicture(const_cast<void*>(aBound.mSurface));
+ #endif
+   aBound = Bound();
+ }
+@@ -795,7 +963,7 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+     aFailure = mNativeFailure;
+     return -1;
+   }
+-#ifdef XP_MACOSX
++#if defined(XP_MACOSX) || defined(XP_WIN)
+   if (!NativePool(aSize, aFailure)) {
+     return -1;
+   }
+@@ -803,33 +971,9 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+   if (slot < 0) {
+     return -1;
+   }
+-  CFTypeRefPtr<CFNumberRef> threshold = Number(kPoolSurfaces);
+-  const void* keys[] = {kCVPixelBufferPoolAllocationThresholdKey};
+-  const void* values[] = {threshold.get()};
+-  CFTypeRefPtr<CFDictionaryRef> limit =
+-      Dictionary(keys, values, std::size(keys));
+-  CVPixelBufferRef picture = nullptr;
+-  CVReturn rv = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+-      kCFAllocatorDefault, static_cast<CVPixelBufferPoolRef>(mPool),
+-      limit.get(), &picture);
+-  if (rv == kCVReturnWouldExceedAllocationThreshold) {
+-    mNativeSlots->Give(uint32_t(slot));
+-    // VideoToolbox still holds every surface. It lets one go within a picture
+-    // or two, so look again on the next frame.
+-    if (mOnFreed) {
+-      mOnFreed();
+-    }
+-    return -1;
+-  }
+-  if (rv != kCVReturnSuccess || !picture) {
+-    mNativeSlots->Give(uint32_t(slot));
+-    aFailure = nsPrintfCString(
+-        "CoreVideo has no IOSurface to draw into (error %d)", int(rv));
+-    return -1;
+-  }
+-  GLuint framebuffer = NativeFramebuffer(picture, aFailure);
++  void* picture = nullptr;
++  GLuint framebuffer = NativePicture(slot, &picture, aFailure);
+   if (!framebuffer) {
+-    ReleasePixelBuffer(picture);
+     mNativeSlots->Give(uint32_t(slot));
+     return -1;
+   }
+@@ -844,14 +988,14 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+   if (!error) {
+     sync = mGL->fFenceSync(LOCAL_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+   }
+-  // Other users of the surface see what GL drew once it is flushed.
++  // Other users of the picture see what GL drew once it is flushed.
+   mGL->fFlush();
+   if (!sync) {
+-    ReleasePixelBuffer(picture);
++    ReleasePicture(picture);
+     mNativeSlots->Give(uint32_t(slot));
+     if (error) {
+       aFailure = nsPrintfCString(
+-          "GL could not draw into the IOSurface (error %x)", unsigned(error));
++          "GL could not draw into the picture (error %x)", unsigned(error));
+     } else {
+       aFailure.AssignLiteral("GL could not make a fence");
+     }
+@@ -867,7 +1011,7 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+ 
+ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
+     int32_t aSlot, nsACString& aFailure) {
+-#ifdef XP_MACOSX
++#if defined(XP_MACOSX) || defined(XP_WIN)
+   Native native = std::exchange(mNatives[size_t(aSlot)], Native());
+   GLsync sync = static_cast<GLsync>(native.mSync);
+   GLenum waited = mGL->fClientWaitSync(sync, LOCAL_GL_SYNC_FLUSH_COMMANDS_BIT,
+@@ -875,14 +1019,13 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
+   mGL->fDeleteSync(sync);
+   if (waited != LOCAL_GL_ALREADY_SIGNALED &&
+       waited != LOCAL_GL_CONDITION_SATISFIED) {
+-    ReleasePixelBuffer(native.mPicture);
++    ReleasePicture(native.mPicture);
+     mNativeSlots->Give(uint32_t(aSlot));
+     aFailure.AssignLiteral("the GPU did not finish a picture in time");
+     return nullptr;
+   }
+-  return MakeAndAddRef<agentfox::FrameImage>(native.mSize, native.mPicture,
+-                                             ReleasePixelBuffer,
+-                                             mNativeSlots.get(), aSlot);
++  return MakeAndAddRef<agentfox::FrameImage>(
++      native.mSize, native.mPicture, ReleasePicture, mNativeSlots.get(), aSlot);
+ #else
+   aFailure.AssignLiteral("no platform pictures on this system");
+   return nullptr;
+@@ -890,12 +1033,12 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
+ }
+ 
+ void VideoGL::DropNative(int32_t aSlot) {
+-#ifdef XP_MACOSX
++#if defined(XP_MACOSX) || defined(XP_WIN)
+   Native native = std::exchange(mNatives[size_t(aSlot)], Native());
+   if (native.mSync) {
+     mGL->fDeleteSync(static_cast<GLsync>(native.mSync));
+   }
+-  ReleasePixelBuffer(native.mPicture);
++  ReleasePicture(native.mPicture);
+ #endif
+   if (mNativeSlots) {
+     mNativeSlots->Give(uint32_t(aSlot));
+@@ -960,9 +1103,9 @@ void VideoGL::Destroy() {
+ 
+ void VideoGL::Abandon() {
+   ReleaseNative(false);
+-#ifdef XP_MACOSX
++#if defined(XP_MACOSX) || defined(XP_WIN)
+   for (Native& native : mNatives) {
+-    ReleasePixelBuffer(native.mPicture);
++    ReleasePicture(native.mPicture);
+     native = Native();
+   }
+ #endif
+diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.h b/gfx/webrender_bindings/AgentFoxVideoGL.h
+index eb86fc1622..1f05a534b1 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoGL.h
++++ b/gfx/webrender_bindings/AgentFoxVideoGL.h
+@@ -24,9 +24,9 @@ namespace wr {
+  * into one framebuffer. It crops, scales and flips the composited frame in
+  * one blit, either straight into a picture the encoder owns (a dmabuf of a
+  * VA-API surface on Linux), into a platform picture the encoder takes as it
+- * is (an IOSurface on macOS), or into a scratch texture that a shader packs
+- * as NV12 or I420 for one read back into a mapped buffer. Render thread only,
+- * with the window's GL context current.
++ * is (an IOSurface on macOS, a shared D3D11 texture on Windows), or into a
++ * scratch texture that a shader packs as NV12 or I420 for one read back into
++ * a mapped buffer. Render thread only, with the window's GL context current.
+  */
+ class VideoGL final {
+  public:
+@@ -67,7 +67,7 @@ class VideoGL final {
+   void ForgetTargets() { DropImports(); }
+ 
+   // Whether it can draw into platform pictures the encoder takes as they are
+-  // (IOSurfaces on macOS), and why not.
++  // (IOSurfaces on macOS, D3D11 textures on Windows), and why not.
+   bool CanDrawNative() const { return mCanDrawNative; }
+   const nsCString& NativeFailure() const { return mNativeFailure; }
+   // Starts drawing aSource into a platform picture of aSize. The slot to
+@@ -101,14 +101,15 @@ class VideoGL final {
+     const uint8_t* mMapped = nullptr;
+   };
+   struct Native {
+-    void* mPicture = nullptr;  // CVPixelBufferRef
++    void* mPicture = nullptr;  // CVPixelBufferRef or ID3D11Texture2D, held
+     void* mSync = nullptr;     // GLsync
+     gfx::IntSize mSize;
+   };
+-  // A framebuffer onto one surface of the pool.
++  // A framebuffer onto one picture of the pool.
+   struct Bound {
+-    const void* mSurface = nullptr;  // IOSurfaceRef, retained
+-    uint32_t mTexture = 0;
++    const void* mSurface = nullptr;  // IOSurfaceRef or ID3D11Texture2D, held
++    void* mImage = nullptr;          // EGLImage (Windows)
++    uint32_t mTexture = 0;           // a renderbuffer on Windows
+     uint32_t mFramebuffer = 0;
+   };
+ 
+@@ -123,6 +124,7 @@ class VideoGL final {
+   UniquePtr<agentfox::FrameFence> Fence();
+   void Unmap(Readback& aReadback);
+   bool NativePool(const gfx::IntSize& aSize, nsACString& aFailure);
++  uint32_t NativePicture(int32_t aSlot, void** aPicture, nsACString& aFailure);
+   uint32_t NativeFramebuffer(void* aPicture, nsACString& aFailure);
+   void DropBound(Bound& aBound, bool aGL);
+   void ReleaseNative(bool aGL);
+@@ -155,7 +157,7 @@ class VideoGL final {
+   RefPtr<agentfox::FrameSlots> mReadSlots;
+   Readback mReadbacks[agentfox::FrameSlots::kMaxSlots];
+ 
+-  // Platform pictures: a pool of surfaces of one size, a framebuffer onto
++  // Platform pictures: a pool of pictures of one size, a framebuffer onto
+   // each, and the pictures drawn but not finished.
+   bool mCanDrawNative = false;
+   nsCString mNativeFailure;
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 390a7ca8a2..8a0a509074 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -129,7 +129,11 @@ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+ constexpr uint32_t kTargets = 4;
+ constexpr uint32_t kFenceTimeoutMs = 1000;
+ // The platform pictures VideoGL draws for an encoder that takes them.
++#ifdef XP_WIN
++constexpr char kNativePath[] = "d3d11";
++#else
+ constexpr char kNativePath[] = "iosurface";
++#endif
+ 
+ // The encoders to try, best first. One that will not start gives way to the
+ // next step; a hardware one that fails while encoding gives way to software.
+@@ -428,6 +432,8 @@ class Stream final {
+   RefPtr<MediaDataEncoder> mEncoder;
+   // Whether mEncoder runs on the video hardware, as its Init said.
+   bool mHardware = false;
++  // Whether mEncoder is set up for platform pictures, as Publish found.
++  bool mEncoderNative = false;
+   // The kEncoderSteps entry new encoders start from. It only moves on, so
+   // what failed once in this browser is not tried again.
+   size_t mStep = 0;
+@@ -1262,14 +1268,14 @@ void Stream::Publish(const Picture& aStarter) {
+     }
+   }
+   agentfox::Packing packing = mEncoder->AgentFoxPacking();
+-  bool native = mEncoder->AgentFoxNative();
++  mEncoderNative = mEncoder->AgentFoxNative();
+   MutexAutoLock lock(mMutex);
+   mOffer.mSerial = ++mOfferSerial;
+   mOffer.mGeneration = mEncoderGeneration;
+   mOffer.mSize = mEncoderSize;
+   mOffer.mTargets = std::move(targets);
+   mOffer.mPacking = packing;
+-  mOffer.mNative = native;
++  mOffer.mNative = mEncoderNative && !agentfox::gNativeFailed;
+ }
+ 
+ // The picture cannot go to the current encoder: draw another.
+@@ -1307,6 +1313,15 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
+         mOffer.mTargets = nullptr;
+         mOffer.mSerial = ++mOfferSerial;
+       }
++    } else if (!strcmp(aPath, kNativePath)) {
++      // Encoders made after this are not set up for platform pictures.
++      if (agentfox::gNativeFailed.exchange(true)) {
++        return;
++      }
++      if (mOffer.mNative) {
++        mOffer.mNative = false;
++        mOffer.mSerial = ++mOfferSerial;
++      }
+     }
+     mRepaint = true;
+   }
+@@ -1328,7 +1343,9 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
+ // and what the encoder does with it first.
+ agentfox::FrameCopies Stream::Copies(const Picture& aPicture) const {
+   agentfox::FrameImage* frame = aPicture.mImage->AsAgentFoxFrame();
+-  agentfox::EncoderInput input = agentfox::EncoderInput::Bgra;
++  agentfox::EncoderInput input = mEncoderNative
++                                     ? agentfox::EncoderInput::BgraToNative
++                                     : agentfox::EncoderInput::Bgra;
+   if (frame) {
+     input = frame->GetKind() == agentfox::FrameImage::Kind::Native
+                 ? agentfox::EncoderInput::Native
+@@ -1451,9 +1468,17 @@ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+         self->Encoded(std::move(aData), size, stamp);
+         self->EncodeNext();
+       },
+-      [self](const MediaResult& aError) {
++      [self, native = mEncoderNative](const MediaResult& aError) {
+         self->mBusy = false;
+-        self->Failed(aError, false);
++        if (native && self->mEncoder && !self->mEncoder->AgentFoxNative()) {
++          // Only its platform pictures failed (Media Foundation's video
++          // processor): a new encoder at the same step takes BGRA.
++          self->PathFailed(kNativePath, aError.Message());
++          self->StopEncoder();
++          self->Retry(true);
++        } else {
++          self->Failed(aError, false);
++        }
+         self->EncodeNext();
+       });
+ }
+@@ -1550,6 +1575,7 @@ void Stream::StopEncoder() {
+   }
+   mSentConfig = nullptr;
+   mGreeted = false;
++  mEncoderNative = false;
+   MutexAutoLock lock(mMutex);
+   mOffer = Offer();
+ }
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
+index af8fe657f5..34b8f631e3 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.h
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
+@@ -36,14 +36,15 @@ class VideoGL;
+  * before the frame is presented, cropped and scaled, the cheapest way the
+  * window and the encoder allow: with GL, one blit straight into a picture the
+  * encoder owns (VideoGL) or into a platform picture it takes as it is (an
+- * IOSurface on macOS), or a blit and a shader that packs YUV for one read
+- * back; with software WebRender, one pass from its frame in memory; otherwise
+- * WebRender's asynchronous screenshot (the one the profiler uses). Read backs
+- * and platform pictures are finished on a later frame, or shortly after the
+- * last one when the window stops changing. The process-wide stream encodes
+- * pictures with the system's H.264 encoder (FFmpeg on Linux, Media Foundation
+- * on Windows, VideoToolbox on macOS) and writes H.264 to the host. Nothing runs
+- * in a content process and no page-visible state changes. Render thread only.
++ * IOSurface on macOS, a D3D11 texture on Windows), or a blit and a shader
++ * that packs YUV for one read back; with software WebRender, one pass from
++ * its frame in memory; otherwise WebRender's asynchronous screenshot (the one
++ * the profiler uses). Read backs and platform pictures are finished on a
++ * later frame, or shortly after the last one when the window stops changing.
++ * The process-wide stream encodes pictures with the system's H.264 encoder
++ * (FFmpeg on Linux, Media Foundation on Windows, VideoToolbox on macOS) and
++ * writes H.264 to the host. Nothing runs in a content process and no
++ * page-visible state changes. Render thread only.
+  */
+ class VideoStreamGrabber final {
+  public:

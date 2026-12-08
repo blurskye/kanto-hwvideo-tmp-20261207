@@ -1,0 +1,39 @@
+//! Domain-named persistence operations; no generic repository framework.
+
+pub mod attachments;
+pub(crate) mod attention;
+pub(crate) mod background_jobs;
+pub mod bots;
+pub(crate) mod browser;
+pub mod configuration;
+pub(crate) mod connectors;
+pub mod conversations;
+pub mod credentials;
+pub(crate) mod data_maintenance;
+pub(crate) mod device_notifications;
+pub(crate) mod device_profiles;
+pub(crate) mod extension_settings;
+pub(crate) mod hooks;
+pub mod identity;
+pub(crate) mod installation_updates;
+pub(crate) mod live;
+pub mod machines;
+pub(crate) mod mcp_settings;
+pub(crate) mod media_remote_jobs;
+pub(crate) mod media_settings;
+pub mod memory;
+pub(crate) mod model_serving;
+pub mod projects;
+pub mod providers;
+pub mod registry;
+pub mod runs;
+pub(crate) mod schedules;
+pub(crate) mod settings_context_memory;
+#[cfg(test)]
+pub(crate) mod settings_fixtures;
+pub(crate) mod setup;
+pub(crate) mod skills;
+pub mod tasks;
+pub mod todos;
+pub(crate) mod tool_policy_settings;
+pub(crate) mod workflows;

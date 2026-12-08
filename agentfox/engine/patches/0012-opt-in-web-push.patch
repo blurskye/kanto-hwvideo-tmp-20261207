@@ -1,0 +1,54 @@
+diff --git a/remote/shared/RecommendedPreferences.sys.mjs b/remote/shared/RecommendedPreferences.sys.mjs
+index ba8a241f05..81633cca66 100644
+--- a/remote/shared/RecommendedPreferences.sys.mjs
++++ b/remote/shared/RecommendedPreferences.sys.mjs
+@@ -259,7 +259,10 @@ const COMMON_PREFERENCES = new Map([
+   ["dom.permissions.testing.enabled", true],
+ 
+   // DOM Push
+-  ["dom.push.connection.enabled", false],
++  [
++    "dom.push.connection.enabled",
++    Services.env.get("AGENTFOX_WEB_PUSH") === "1",
++  ],
+ 
+   // Screen Orientation API
+   ["dom.screenorientation.allow-lock", true],
+@@ -422,6 +425,7 @@ const COMMON_PREFERENCES = new Map([
+ 
+ export const RecommendedPreferences = {
+   alteredPrefs: new Set(),
++  originalPreferences: new Map(),
+ 
+   isInitialized: false,
+ 
+@@ -452,7 +456,14 @@ export const RecommendedPreferences = {
+     }
+ 
+     for (const [k, v] of preferences) {
+-      if (!Services.prefs.prefHasUserValue(k)) {
++      const hasUserValue = Services.prefs.prefHasUserValue(k);
++      const forceWebPush =
++        k === "dom.push.connection.enabled" &&
++        Services.env.get("AGENTFOX_WEB_PUSH") === "1";
++      if (!hasUserValue || forceWebPush) {
++        if (forceWebPush && hasUserValue) {
++          this.originalPreferences.set(k, Services.prefs.getBoolPref(k));
++        }
+         lazy.logger.debug(`Setting recommended pref ${k} to ${v}`);
+ 
+         switch (typeof v) {
+@@ -502,7 +513,12 @@ export const RecommendedPreferences = {
+   restorePreferences(preferences) {
+     for (const k of preferences.keys()) {
+       lazy.logger.debug(`Resetting recommended pref ${k}`);
+-      Services.prefs.clearUserPref(k);
++      if (this.originalPreferences.has(k)) {
++        Services.prefs.setBoolPref(k, this.originalPreferences.get(k));
++        this.originalPreferences.delete(k);
++      } else {
++        Services.prefs.clearUserPref(k);
++      }
+       this.alteredPrefs.delete(k);
+     }
+   },

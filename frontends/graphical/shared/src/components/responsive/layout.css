@@ -1,0 +1,30 @@
+/* Structural adaptation only. The phone gesture owners remain mounted even
+   when genuine desktop chrome occupies their stable content slot. Appearance
+   continues to inherit the existing wide semantic tokens, not phone overrides. */
+.responsive-web-shell[data-phone="false"] > .mobile-shell {
+  background-color: var(--kanto-canvas);
+  --kanto-accent: inherit;
+  --kanto-accent-soft: inherit;
+  --accent-primary: inherit;
+  --kanto-control-knob: inherit;
+  accent-color: var(--kanto-accent);
+}
+.responsive-web-shell[data-phone="false"] > .mobile-shell > .mobile-composer-stage {
+  flex-direction: row;
+}
+/* The transcript is the only scroll port; revealing a composer control must
+   not scroll its clipping wrapper and move both the composer and transcript. */
+.responsive-web-shell[data-phone="false"] .composer-layout {
+  overflow: clip;
+}
+.responsive-web-shell .composer-layout > .responsive-transcript {
+  grid-row: 1;
+}
+/* display:contents preserves the layout, not direct-child selector matching.
+   Let the original lifted Main paint through this retained composition group;
+   the original motion owner still animates only its consuming surfaces. */
+.responsive-web-shell[data-phone="true"] .responsive-conversation-content > :is(.mobile-chat-layer, .mobile-composer-wrap) {
+  will-change: opacity;
+  background-color: transparent;
+  opacity: 1;
+}

@@ -1,0 +1,1368 @@
+From 462d9a956eaca32e22b5408e4197270345b49452 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 18:13:58 +0600
+Subject: [PATCH] Sound sink for a host that takes the browser's sound
+
+---
+ gfx/webrender_bindings/AgentFoxSound.h        |  31 +
+ .../AgentFoxVideoStream.cpp                   |  56 ++
+ gfx/webrender_bindings/moz.build              |   1 +
+ media/libcubeb/gtest/TestAgentFoxSink.cpp     | 363 ++++++++++
+ media/libcubeb/gtest/moz.build                |   3 +
+ media/libcubeb/src/cubeb.c                    |  16 +
+ media/libcubeb/src/cubeb_agentfox.cpp         | 664 ++++++++++++++++++
+ media/libcubeb/src/cubeb_agentfox.h           |  87 +++
+ media/libcubeb/src/moz.build                  |   5 +
+ 9 files changed, 1226 insertions(+)
+ create mode 100644 gfx/webrender_bindings/AgentFoxSound.h
+ create mode 100644 media/libcubeb/gtest/TestAgentFoxSink.cpp
+ create mode 100644 media/libcubeb/src/cubeb_agentfox.cpp
+ create mode 100644 media/libcubeb/src/cubeb_agentfox.h
+
+diff --git a/gfx/webrender_bindings/AgentFoxSound.h b/gfx/webrender_bindings/AgentFoxSound.h
+new file mode 100644
+index 0000000000..cc0697435e
+--- /dev/null
++++ b/gfx/webrender_bindings/AgentFoxSound.h
+@@ -0,0 +1,31 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef MOZILLA_GFX_AGENTFOXSOUND_H
++#define MOZILLA_GFX_AGENTFOXSOUND_H
++
++#include <stdint.h>
++
++// Where the engine's sound sink (media/libcubeb/src/cubeb_agentfox.cpp)
++// meets the host's picture socket (AgentFoxVideoStream.cpp).
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Microseconds on the clock the host stamps its own times with
++// (AgentFoxMonotonicMicros).
++uint64_t agentfox_sound_clock(void);
++
++// Queues one chunk for the host: aFrames of interleaved signed 16-bit stereo
++// at 48 kHz whose first frame plays at aMicros. Dropped while no host watches
++// the picture. Any thread.
++void agentfox_sound_send(uint64_t aMicros, const int16_t* aSamples,
++                         uint32_t aFrames);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // MOZILLA_GFX_AGENTFOXSOUND_H
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 1eec5cde02..fa7995878d 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -9,6 +9,7 @@
+ #include <string.h>
+ 
+ #include "AgentFoxSocket.h"
++#include "AgentFoxSound.h"
+ 
+ #include "EncoderConfig.h"
+ #include "ImageContainer.h"
+@@ -27,6 +28,7 @@
+ #include "mozilla/gfx/2D.h"
+ #include "mozilla/webrender/RenderCompositor.h"
+ #include "mozilla/widget/AgentFoxInput.h"
++#include "nsXULAppAPI.h"
+ #include "prinrval.h"
+ #include "prthread.h"
+ #if defined(XP_WIN) && defined(MOZ_WMF)
+@@ -63,6 +65,10 @@ constexpr uint8_t kVerdict = 'V';  // what a wheel at the pointer does
+ // u32 seq, u64 handled (AgentFoxMonotonicMicros): a live input message is
+ // done (AgentFoxInput.h).
+ constexpr uint8_t kAck = 'A';
++// u64 when its first frame plays (AgentFoxMonotonicMicros), u32 frames, then
++// that many frames of interleaved signed 16-bit stereo at 48 kHz: the page's
++// sound from the engine's sound sink (AgentFoxSound.h).
++constexpr uint8_t kSound = 'U';
+ constexpr uint8_t kVersion = 3;
+ 
+ // Layers: a host that composites WebRender's tiles itself. Host command:
+@@ -279,6 +285,7 @@ class Stream final {
+   void Forget(wr::WindowId aWindowId);
+   void SendVerdict(const layers::agentfox::Verdict& aVerdict);
+   void Ack(uint32_t aSeq);
++  void Sound(uint64_t aMicros, const int16_t* aSamples, uint32_t aFrames);
+ 
+   // Layers. Render thread.
+   bool LayersWatching(wr::WindowId aWindowId);
+@@ -685,6 +692,40 @@ void Stream::Ack(uint32_t aSeq) {
+   Queue(std::move(message), false);
+ }
+ 
++// Sound goes out while the host watches the picture. A host that has fallen
++// far behind loses chunks rather than holding a picture back for them.
++void Stream::Sound(uint64_t aMicros, const int16_t* aSamples,
++                   uint32_t aFrames) {
++  {
++    MutexAutoLock lock(mMutex);
++    if (!mConnected || !(mActive || mLayers)) {
++      return;
++    }
++  }
++  nsTArray<uint8_t> message = Message(kSound);
++  PutU64(message, aMicros);
++  PutU32(message, aFrames);
++  size_t start = message.Length();
++  size_t samples = size_t(aFrames) * 2;
++  message.SetLength(start + samples * 2);
++  uint8_t* out = message.Elements() + start;
++  for (size_t i = 0; i < samples; i++) {
++    uint16_t sample = uint16_t(aSamples[i]);
++    out[2 * i] = uint8_t(sample);
++    out[2 * i + 1] = uint8_t(sample >> 8);
++  }
++  Seal(message);
++  {
++    MutexAutoLock lock(mMutex);
++    if (!mConnected || mOutgoingBytes + message.Length() > kMaxQueuedBytes) {
++      return;
++    }
++    mOutgoingBytes += message.Length();
++    mOutgoing.AppendElement(std::move(message));
++  }
++  Wake();
++}
++
+ Maybe<wr::WindowId> Stream::TargetLocked() {
+   if (mTarget) {
+     return mTarget;
+@@ -1439,6 +1480,21 @@ Stream* LayerStream(uint64_t aWindow) {
+ 
+ extern "C" {
+ 
++uint64_t agentfox_sound_clock() { return AgentFoxMonotonicMicros(); }
++
++void agentfox_sound_send(uint64_t aMicros, const int16_t* aSamples,
++                         uint32_t aFrames) {
++  // The audio server, and so the sink, runs in the parent process, which
++  // also holds the picture socket: the embedded window keeps the GPU process
++  // off (patch 0027).
++  if (!XRE_IsParentProcess()) {
++    return;
++  }
++  if (Stream* stream = Stream::Get()) {
++    stream->Sound(aMicros, aSamples, aFrames);
++  }
++}
++
+ bool agentfox_layers_wanted() {
+   return StaticPrefs::gfx_webrender_agentfox_layers_AtStartup() &&
+          Stream::Get();
+diff --git a/gfx/webrender_bindings/moz.build b/gfx/webrender_bindings/moz.build
+index 21e5a4989d..508cf0dcca 100644
+--- a/gfx/webrender_bindings/moz.build
++++ b/gfx/webrender_bindings/moz.build
+@@ -6,6 +6,7 @@ with Files("**"):
+     BUG_COMPONENT = ("Core", "Graphics: WebRender")
+ 
+ EXPORTS.mozilla.webrender += [
++    "AgentFoxSound.h",
+     "AgentFoxVideoStream.h",
+     "RenderBufferTextureHost.h",
+     "RenderCompositor.h",
+diff --git a/media/libcubeb/gtest/TestAgentFoxSink.cpp b/media/libcubeb/gtest/TestAgentFoxSink.cpp
+new file mode 100644
+index 0000000000..16f75c51af
+--- /dev/null
++++ b/media/libcubeb/gtest/TestAgentFoxSink.cpp
+@@ -0,0 +1,363 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// The AgentFox sound sink (cubeb_agentfox.cpp), with its chunks caught here
++// instead of going to a host.
++
++#include "gtest/gtest.h"
++#include "cubeb/cubeb.h"
++#include "cubeb_agentfox.h"
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <functional>
++#include <mutex>
++#include <string.h>
++#include <thread>
++#include <vector>
++
++using namespace agentfox_sound;
++
++namespace {
++
++constexpr double kPi = 3.14159265358979323846;
++
++struct Chunk {
++  uint64_t mMicros;
++  uint32_t mFrames;
++  std::vector<int16_t> mSamples;
++};
++
++struct Capture {
++  std::mutex mMutex;
++  std::vector<Chunk> mChunks;
++
++  size_t Count() {
++    std::lock_guard<std::mutex> lock(mMutex);
++    return mChunks.size();
++  }
++  std::vector<Chunk> Taken() {
++    std::lock_guard<std::mutex> lock(mMutex);
++    return mChunks;
++  }
++};
++
++void Catch(void* aClosure, uint64_t aMicros, const int16_t* aSamples,
++           uint32_t aFrames) {
++  auto* capture = static_cast<Capture*>(aClosure);
++  std::lock_guard<std::mutex> lock(capture->mMutex);
++  capture->mChunks.push_back(
++      Chunk{aMicros, aFrames,
++            std::vector<int16_t>(aSamples, aSamples + aFrames * kChannels)});
++}
++
++// A sine at half scale on every channel; it ends after mEndAfter frames when
++// that is set.
++struct Tone {
++  double mFrequency = 440;
++  cubeb_stream_params mParams{};
++  uint64_t mEndAfter = 0;
++  std::atomic<uint64_t> mFrames{0};
++  std::atomic<uint64_t> mCalls{0};
++  std::atomic<bool> mDrained{false};
++  std::atomic<bool> mFailed{false};
++};
++
++long ToneData(cubeb_stream*, void* aUser, const void*, void* aOutput,
++              long aFrames) {
++  auto* tone = static_cast<Tone*>(aUser);
++  tone->mCalls++;
++  uint64_t done = tone->mFrames;
++  long frames = aFrames;
++  if (tone->mEndAfter) {
++    frames = long(std::min<uint64_t>(
++        uint64_t(aFrames), tone->mEndAfter - std::min(done, tone->mEndAfter)));
++  }
++  uint32_t channels = tone->mParams.channels;
++  for (long i = 0; i < frames; i++) {
++    double value =
++        0.5 * std::sin(2 * kPi * tone->mFrequency * double(done + uint64_t(i)) /
++                       tone->mParams.rate);
++    for (uint32_t c = 0; c < channels; c++) {
++      size_t at = size_t(i) * channels + c;
++      if (tone->mParams.format == CUBEB_SAMPLE_S16NE) {
++        static_cast<int16_t*>(aOutput)[at] = int16_t(value * 32767);
++      } else {
++        static_cast<float*>(aOutput)[at] = float(value);
++      }
++    }
++  }
++  tone->mFrames = done + uint64_t(frames);
++  return frames;
++}
++
++void ToneState(cubeb_stream*, void* aUser, cubeb_state aState) {
++  auto* tone = static_cast<Tone*>(aUser);
++  if (aState == CUBEB_STATE_DRAINED) {
++    tone->mDrained = true;
++  } else if (aState == CUBEB_STATE_ERROR) {
++    tone->mFailed = true;
++  }
++}
++
++bool WaitFor(const std::function<bool()>& aDone, int aMillis) {
++  auto deadline =
++      std::chrono::steady_clock::now() + std::chrono::milliseconds(aMillis);
++  while (!aDone()) {
++    if (std::chrono::steady_clock::now() > deadline) {
++      return false;
++    }
++    std::this_thread::sleep_for(std::chrono::milliseconds(5));
++  }
++  return true;
++}
++
++// One channel of the chunks in [aFirst, aEnd).
++std::vector<double> Channel(const std::vector<Chunk>& aChunks, size_t aFirst,
++                            size_t aEnd, size_t aChannel) {
++  std::vector<double> samples;
++  for (size_t i = aFirst; i < aEnd && i < aChunks.size(); i++) {
++    for (uint32_t f = 0; f < aChunks[i].mFrames; f++) {
++      samples.push_back(aChunks[i].mSamples[f * kChannels + aChannel]);
++    }
++  }
++  return samples;
++}
++
++// How much of the samples' power is at aFrequency: about 1 for a pure tone
++// at it, near 0 for one far from it (a Hann-windowed Goertzel filter).
++double Share(const std::vector<double>& aSamples, double aFrequency) {
++  size_t n = aSamples.size();
++  double coefficient = 2 * std::cos(2 * kPi * aFrequency / kRate);
++  double s1 = 0, s2 = 0, energy = 0;
++  for (size_t i = 0; i < n; i++) {
++    double window = 0.5 - 0.5 * std::cos(2 * kPi * double(i) / double(n - 1));
++    double x = aSamples[i] * window;
++    energy += x * x;
++    double s = x + coefficient * s1 - s2;
++    s2 = s1;
++    s1 = s;
++  }
++  if (energy <= 0) {
++    return 0;
++  }
++  double power = s1 * s1 + s2 * s2 - coefficient * s1 * s2;
++  // A Hann window leaves 2/3 of a pure tone's power at its own frequency.
++  return 3 * power / (double(n) * energy);
++}
++
++double Rms(const std::vector<double>& aSamples) {
++  double sum = 0;
++  for (double x : aSamples) {
++    sum += x * x;
++  }
++  return aSamples.empty() ? 0 : std::sqrt(sum / double(aSamples.size()));
++}
++
++cubeb_stream_params Params(cubeb_sample_format aFormat, uint32_t aRate,
++                           uint32_t aChannels, cubeb_channel_layout aLayout) {
++  cubeb_stream_params params{};
++  params.format = aFormat;
++  params.rate = aRate;
++  params.channels = aChannels;
++  params.layout = aLayout;
++  params.prefs = CUBEB_STREAM_PREF_NONE;
++  return params;
++}
++
++}  // namespace
++
++TEST(AgentFoxSink, MixAndConvert)
++{
++  float mix[3] = {0.25f, 0.f, -0.5f};
++  const float samples[3] = {0.5f, 1.f, -1.f};
++  mix_into(mix, samples, 3, 0.5f);
++  EXPECT_FLOAT_EQ(mix[0], 0.5f);
++  EXPECT_FLOAT_EQ(mix[1], 0.5f);
++  EXPECT_FLOAT_EQ(mix[2], -1.f);
++
++  const float in[6] = {0.5f, 1.f, -1.f, 2.f, -2.f, NAN};
++  int16_t out[6];
++  to_s16(in, out, 6);
++  EXPECT_EQ(out[0], 16384);
++  EXPECT_EQ(out[1], 32767);
++  EXPECT_EQ(out[2], -32768);
++  EXPECT_EQ(out[3], 32767);
++  EXPECT_EQ(out[4], -32768);
++  EXPECT_EQ(out[5], 0);
++}
++
++TEST(AgentFoxSink, TickTime)
++{
++  EXPECT_EQ(tick_time(1000000, 1000000), 1000000u);
++  // A little late: keep the plan and catch up.
++  EXPECT_EQ(tick_time(1000000, 1000000 + kMaxLateMicros), 1000000u);
++  // Too late: a new plan from now.
++  EXPECT_EQ(tick_time(1000000, 1000001 + kMaxLateMicros),
++            1000001 + kMaxLateMicros);
++}
++
++TEST(AgentFoxSink, Device)
++{
++  Capture capture;
++  cubeb* context = nullptr;
++  ASSERT_EQ(agentfox_init_with_output(&context, "test", Catch, &capture),
++            CUBEB_OK);
++  EXPECT_STREQ(cubeb_get_backend_id(context), "agentfox");
++  uint32_t rate = 0;
++  EXPECT_EQ(cubeb_get_preferred_sample_rate(context, &rate), CUBEB_OK);
++  EXPECT_EQ(rate, 48000u);
++  uint32_t channels = 0;
++  EXPECT_EQ(cubeb_get_max_channel_count(context, &channels), CUBEB_OK);
++  EXPECT_EQ(channels, 2u);
++  cubeb_stream_params params =
++      Params(CUBEB_SAMPLE_FLOAT32NE, 44100, 1, CUBEB_LAYOUT_MONO);
++  uint32_t latency = 0;
++  EXPECT_EQ(cubeb_get_min_latency(context, &params, &latency), CUBEB_OK);
++  EXPECT_EQ(latency, 441u);
++
++  cubeb_device_collection devices{};
++  ASSERT_EQ(
++      cubeb_enumerate_devices(context, CUBEB_DEVICE_TYPE_OUTPUT, &devices),
++      CUBEB_OK);
++  ASSERT_EQ(devices.count, 1u);
++  EXPECT_EQ(devices.device[0].type, CUBEB_DEVICE_TYPE_OUTPUT);
++  EXPECT_EQ(devices.device[0].state, CUBEB_DEVICE_STATE_ENABLED);
++  EXPECT_EQ(cubeb_device_collection_destroy(context, &devices), CUBEB_OK);
++  ASSERT_EQ(cubeb_enumerate_devices(context, CUBEB_DEVICE_TYPE_INPUT, &devices),
++            CUBEB_OK);
++  EXPECT_EQ(devices.count, 0u);
++
++  // It only plays.
++  Tone tone;
++  tone.mParams = params;
++  cubeb_stream* stream = nullptr;
++  EXPECT_EQ(cubeb_stream_init(context, &stream, "in", nullptr, &params, nullptr,
++                              nullptr, 480, ToneData, ToneState, &tone),
++            CUBEB_ERROR_NOT_SUPPORTED);
++  cubeb_stream_params loopback = params;
++  loopback.prefs = CUBEB_STREAM_PREF_LOOPBACK;
++  EXPECT_EQ(
++      cubeb_stream_init(context, &stream, "loopback", nullptr, nullptr, nullptr,
++                        &loopback, 480, ToneData, ToneState, &tone),
++      CUBEB_ERROR_NOT_SUPPORTED);
++  cubeb_destroy(context);
++  EXPECT_EQ(capture.Count(), 0u);
++}
++
++// A 44.1 kHz mono tone comes out as 48 kHz stereo at its pitch, in 10 ms
++// chunks 10 ms apart.
++TEST(AgentFoxSink, PlaysAToneAtItsPitch)
++{
++  Capture capture;
++  cubeb* context = nullptr;
++  ASSERT_EQ(agentfox_init_with_output(&context, "test", Catch, &capture),
++            CUBEB_OK);
++  Tone tone;
++  tone.mParams = Params(CUBEB_SAMPLE_FLOAT32NE, 44100, 1, CUBEB_LAYOUT_MONO);
++  cubeb_stream* stream = nullptr;
++  ASSERT_EQ(
++      cubeb_stream_init(context, &stream, "tone", nullptr, nullptr, nullptr,
++                        &tone.mParams, 441, ToneData, ToneState, &tone),
++      CUBEB_OK);
++  uint32_t latency = 0;
++  EXPECT_EQ(cubeb_stream_get_latency(stream, &latency), CUBEB_OK);
++  EXPECT_GE(latency, 441u);
++  ASSERT_EQ(cubeb_stream_start(stream), CUBEB_OK);
++  EXPECT_TRUE(WaitFor([&] { return capture.Count() >= 60; }, 5000));
++  uint64_t position = 0;
++  EXPECT_EQ(cubeb_stream_get_position(stream, &position), CUBEB_OK);
++  EXPECT_GT(position, 0u);
++  EXPECT_LE(position, tone.mFrames.load());
++  ASSERT_EQ(cubeb_stream_stop(stream), CUBEB_OK);
++  uint64_t calls = tone.mCalls;
++  std::this_thread::sleep_for(std::chrono::milliseconds(50));
++  EXPECT_EQ(tone.mCalls.load(), calls);
++  uint64_t later = 0;
++  EXPECT_EQ(cubeb_stream_get_position(stream, &later), CUBEB_OK);
++  EXPECT_GE(later, position);
++  cubeb_stream_destroy(stream);
++  cubeb_destroy(context);
++  EXPECT_FALSE(tone.mFailed);
++
++  std::vector<Chunk> chunks = capture.Taken();
++  ASSERT_GE(chunks.size(), 60u);
++  size_t onTime = 0;
++  for (size_t i = 0; i < chunks.size(); i++) {
++    EXPECT_EQ(chunks[i].mFrames, kPeriodFrames);
++    if (i > 0) {
++      EXPECT_GE(chunks[i].mMicros, chunks[i - 1].mMicros + kPeriodMicros);
++      onTime += chunks[i].mMicros == chunks[i - 1].mMicros + kPeriodMicros;
++    }
++  }
++  EXPECT_GE(onTime * 2, chunks.size());
++
++  // 400 ms while it played, past the resampler's start.
++  std::vector<double> left = Channel(chunks, 10, 50, 0);
++  std::vector<double> right = Channel(chunks, 10, 50, 1);
++  ASSERT_EQ(left.size(), size_t(40 * kPeriodFrames));
++  EXPECT_EQ(left, right);
++  EXPECT_GT(Rms(left), 2000);
++  EXPECT_GT(Share(left, 440), 0.9);
++  EXPECT_LT(Share(left, 1000), 0.01);
++}
++
++// A stream that gives fewer frames than asked hears DRAINED once they play,
++// and the sink goes quiet after it.
++TEST(AgentFoxSink, Drains)
++{
++  Capture capture;
++  cubeb* context = nullptr;
++  ASSERT_EQ(agentfox_init_with_output(&context, "test", Catch, &capture),
++            CUBEB_OK);
++  Tone tone;
++  tone.mFrequency = 1000;
++  tone.mParams = Params(CUBEB_SAMPLE_S16NE, 48000, 2, CUBEB_LAYOUT_STEREO);
++  tone.mEndAfter = 4800 + 240;
++  cubeb_stream* stream = nullptr;
++  ASSERT_EQ(
++      cubeb_stream_init(context, &stream, "short", nullptr, nullptr, nullptr,
++                        &tone.mParams, 480, ToneData, ToneState, &tone),
++      CUBEB_OK);
++  ASSERT_EQ(cubeb_stream_start(stream), CUBEB_OK);
++  EXPECT_TRUE(WaitFor([&] { return tone.mDrained.load(); }, 2000));
++  // The silent tail after it.
++  EXPECT_TRUE(
++      WaitFor([&] { return capture.Count() >= 11 + kQuietTicks; }, 2000));
++  // Gone without a stop.
++  cubeb_stream_destroy(stream);
++  cubeb_destroy(context);
++
++  std::vector<Chunk> chunks = capture.Taken();
++  ASSERT_GE(chunks.size(), 11u);
++  std::vector<double> sound = Channel(chunks, 0, 10, 0);
++  EXPECT_GT(Share(sound, 1000), 0.9);
++  // Chunk 10 is half tone, half silence; the rest is silence.
++  std::vector<double> after = Channel(chunks, 11, chunks.size(), 0);
++  EXPECT_EQ(Rms(after), 0);
++}
++
++TEST(AgentFoxSink, Volume)
++{
++  Capture capture;
++  cubeb* context = nullptr;
++  ASSERT_EQ(agentfox_init_with_output(&context, "test", Catch, &capture),
++            CUBEB_OK);
++  Tone tone;
++  tone.mParams = Params(CUBEB_SAMPLE_FLOAT32NE, 48000, 2, CUBEB_LAYOUT_STEREO);
++  cubeb_stream* stream = nullptr;
++  ASSERT_EQ(
++      cubeb_stream_init(context, &stream, "muted", nullptr, nullptr, nullptr,
++                        &tone.mParams, 480, ToneData, ToneState, &tone),
++      CUBEB_OK);
++  ASSERT_EQ(cubeb_stream_set_volume(stream, 0.0f), CUBEB_OK);
++  ASSERT_EQ(cubeb_stream_start(stream), CUBEB_OK);
++  EXPECT_TRUE(WaitFor([&] { return capture.Count() >= 20; }, 5000));
++  ASSERT_EQ(cubeb_stream_stop(stream), CUBEB_OK);
++  cubeb_stream_destroy(stream);
++  cubeb_destroy(context);
++  EXPECT_GT(tone.mCalls.load(), 0u);
++  std::vector<Chunk> chunks = capture.Taken();
++  EXPECT_EQ(Rms(Channel(chunks, 0, chunks.size(), 0)), 0);
++}
+diff --git a/media/libcubeb/gtest/moz.build b/media/libcubeb/gtest/moz.build
+index ec37a7fb03..7a1009d548 100644
+--- a/media/libcubeb/gtest/moz.build
++++ b/media/libcubeb/gtest/moz.build
+@@ -20,6 +20,9 @@ SOURCES += [
+     '../test/test_utils.cpp'
+ ]
+ 
++# AgentFox's sound sink.
++SOURCES += [ 'TestAgentFoxSink.cpp' ]
++
+ # Loopback stream is only implemented in the WASAPI backend. It fails in debug.
+ if CONFIG['OS_ARCH'] == 'WINNT' and not CONFIG['MOZ_DEBUG']:
+     SOURCES += [  '../test/test_loopback.cpp' ]
+diff --git a/media/libcubeb/src/cubeb.c b/media/libcubeb/src/cubeb.c
+index 0511ad98d3..2b65ca3ce8 100644
+--- a/media/libcubeb/src/cubeb.c
++++ b/media/libcubeb/src/cubeb.c
+@@ -27,6 +27,10 @@ struct cubeb_stream {
+   void * user_ptr;
+ };
+ 
++#if defined(USE_AGENTFOX)
++int
++agentfox_init(cubeb ** context, char const * context_name);
++#endif
+ #if defined(USE_PULSE)
+ int
+ pulse_init(cubeb ** context, char const * context_name);
+@@ -147,6 +151,18 @@ cubeb_init(cubeb ** context, char const * context_name,
+ {
+   int (*init_oneshot)(cubeb **, char const *) = NULL;
+ 
++#if defined(USE_AGENTFOX)
++  /* A host that embeds AgentFox takes its sound (cubeb_agentfox.cpp): never
++   * open this machine's devices then, whatever backend was asked for. */
++  char const * sink = getenv("AGENTFOX_AUDIO_SINK");
++  if (sink && !strcmp(sink, "1")) {
++    if (!context) {
++      return CUBEB_ERROR_INVALID_PARAMETER;
++    }
++    return agentfox_init(context, context_name);
++  }
++#endif
++
+   if (backend_name != NULL) {
+     if (!strcmp(backend_name, "pulse")) {
+ #if defined(USE_PULSE)
+diff --git a/media/libcubeb/src/cubeb_agentfox.cpp b/media/libcubeb/src/cubeb_agentfox.cpp
+new file mode 100644
+index 0000000000..956b1929c5
+--- /dev/null
++++ b/media/libcubeb/src/cubeb_agentfox.cpp
+@@ -0,0 +1,664 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* AgentFox sound sink: a cubeb backend for a browser whose host takes its
++ * sound. cubeb_init picks it, and nothing else, when AGENTFOX_AUDIO_SINK=1.
++ *
++ * It opens no device. A clock thread of its own wakes every 10 ms, pulls
++ * 10 ms from every playing stream through the stream's resampler, mixes them
++ * into 48 kHz stereo and hands the chunk to the host over the picture socket
++ * (mozilla/webrender/AgentFoxSound.h). Pages see a working output device:
++ * media elements, Web Audio and WebRTC all play at their normal rate.
++ *
++ * A chunk pulled at tick time t plays from t + 10 ms. That one period is the
++ * latency streams report, and their position counts what has played by that
++ * measure. */
++
++#include "cubeb_agentfox.h"
++#include "cubeb-internal.h"
++#include "cubeb_mixer.h"
++#include "cubeb_resampler.h"
++#include "mozilla/webrender/AgentFoxSound.h"
++#include <algorithm>
++#include <atomic>
++#include <condition_variable>
++#include <cstring>
++#include <mutex>
++#include <thread>
++#include <vector>
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <avrt.h>
++#else
++#include <errno.h>
++#include <time.h>
++#endif
++#if defined(__APPLE__)
++#include <pthread.h>
++#include <pthread/qos.h>
++#endif
++
++#if defined(_WIN32) && !defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++
++using namespace agentfox_sound;
++
++namespace {
++
++uint64_t
++now_micros()
++{
++  return agentfox_sound_clock();
++}
++
++void
++send_to_host(void *, uint64_t micros, int16_t const * samples,
++             uint32_t frames)
++{
++  agentfox_sound_send(micros, samples, frames);
++}
++
++/* The one output device pages can list. */
++char const kSpeakers[] = "speakers";
++
++/* Sleeps the clock thread to a time on the AgentFox clock. */
++class sleeper {
++public:
++  sleeper()
++  {
++#if defined(_WIN32)
++    timer = CreateWaitableTimerExW(nullptr, nullptr,
++                                   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                   TIMER_ALL_ACCESS);
++    if (!timer) {
++      /* Before Windows 10 1803: a plain timer, as fine as the system tick. */
++      timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
++    }
++#endif
++  }
++  ~sleeper()
++  {
++#if defined(_WIN32)
++    if (timer) {
++      CloseHandle(timer);
++    }
++#endif
++  }
++  sleeper(sleeper const &) = delete;
++  sleeper & operator=(sleeper const &) = delete;
++
++  void until(uint64_t micros)
++  {
++    uint64_t now = now_micros();
++    if (micros <= now) {
++      return;
++    }
++    uint64_t wait = micros - now;
++#if defined(_WIN32)
++    if (timer) {
++      LARGE_INTEGER due;
++      due.QuadPart = -LONGLONG(wait * 10); /* 100 ns units, relative */
++      if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
++        WaitForSingleObject(timer, INFINITE);
++        return;
++      }
++    }
++    Sleep(DWORD(wait / 1000));
++#else
++    struct timespec rest;
++    rest.tv_sec = time_t(wait / 1000000);
++    rest.tv_nsec = long(wait % 1000000) * 1000;
++    while (nanosleep(&rest, &rest) == -1 && errno == EINTR) {
++    }
++#endif
++  }
++
++private:
++#if defined(_WIN32)
++  HANDLE timer = nullptr;
++#endif
++};
++
++/* The clock thread runs at the priority the systems give audio. */
++class audio_priority {
++public:
++  audio_priority()
++  {
++#if defined(_WIN32)
++    DWORD task = 0;
++    handle = AvSetMmThreadCharacteristicsW(L"Audio", &task);
++#elif defined(__APPLE__)
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
++  }
++  ~audio_priority()
++  {
++#if defined(_WIN32)
++    if (handle) {
++      AvRevertMmThreadCharacteristics(handle);
++    }
++#endif
++  }
++  audio_priority(audio_priority const &) = delete;
++  audio_priority & operator=(audio_priority const &) = delete;
++
++private:
++#if defined(_WIN32)
++  HANDLE handle = nullptr;
++#endif
++};
++
++} // namespace
++
++struct cubeb {
++  cubeb_ops const * ops;
++  agentfox_sound_output output;
++  void * closure;
++
++  std::mutex mutex;
++  std::condition_variable changed;
++  /* Started streams. The clock thread pulls each once a tick. */
++  std::vector<cubeb_stream *> playing;
++  bool shutdown = false;
++  std::thread clock;
++
++  void run();
++};
++
++struct cubeb_stream {
++  /* cubeb.c reads these two: keep them first. */
++  cubeb * context;
++  void * user_ptr;
++
++  cubeb_data_callback data_callback;
++  cubeb_state_callback state_callback;
++  uint32_t rate;
++  uint32_t channels;
++  cubeb_sample_format format;
++  /* From the stream's rate to 48 kHz. */
++  cubeb_resampler * resampler = nullptr;
++  uint32_t resampler_latency = 0;
++  /* To stereo, for a stream that is not. */
++  cubeb_mixer * mixer = nullptr;
++  /* One period at 48 kHz: as the stream gives it, as float, as stereo. */
++  std::vector<int16_t> given_s16;
++  std::vector<float> given;
++  std::vector<float> stereo;
++  std::atomic<float> volume{1.0f};
++
++  /* Held while the stream's callbacks run, so none runs after stop. */
++  std::mutex render;
++  /* Written under render. */
++  std::atomic<bool> active{false};
++  bool drained = false;
++  /* Clock ticks that hold this stream outside the context lock. Under
++   * context->mutex. */
++  int holds = 0;
++
++  /* Frames at 48 kHz: pulled in all, pulled since the chunks last ran back
++   * to back, and the most the position has said. When the latest chunk
++   * stops playing. Under position_lock. */
++  std::mutex position_lock;
++  uint64_t pulled = 0;
++  uint64_t back_to_back = 0;
++  uint64_t told = 0;
++  uint64_t ends_at = 0;
++
++  void pull(float * mix, uint64_t plays_at);
++};
++
++void
++cubeb_stream::pull(float * mix, uint64_t plays_at)
++{
++  std::lock_guard<std::mutex> guard(render);
++  if (!active) {
++    return;
++  }
++  if (drained) {
++    /* Its last frames went out in the chunk before. */
++    active = false;
++    state_callback(this, user_ptr, CUBEB_STATE_DRAINED);
++    return;
++  }
++  size_t count = size_t(kPeriodFrames) * channels;
++  void * buffer = format == CUBEB_SAMPLE_S16NE
++                      ? static_cast<void *>(given_s16.data())
++                      : static_cast<void *>(given.data());
++  long got =
++      cubeb_resampler_fill(resampler, nullptr, nullptr, buffer, kPeriodFrames);
++  if (got < 0 || got > long(kPeriodFrames)) {
++    active = false;
++    state_callback(this, user_ptr, CUBEB_STATE_ERROR);
++    return;
++  }
++  size_t filled = size_t(got) * channels;
++  if (format == CUBEB_SAMPLE_S16NE) {
++    for (size_t i = 0; i < filled; i++) {
++      given[i] = given_s16[i] / 32768.0f;
++    }
++  }
++  if (filled < count) {
++    /* Fewer frames than asked: the stream is ending. */
++    std::fill(given.begin() + filled, given.begin() + count, 0.0f);
++    drained = true;
++  }
++  float const * samples = given.data();
++  if (mixer) {
++    if (cubeb_mixer_mix(mixer, kPeriodFrames, given.data(),
++                        count * sizeof(float), stereo.data(),
++                        stereo.size() * sizeof(float)) != 0) {
++      active = false;
++      state_callback(this, user_ptr, CUBEB_STATE_ERROR);
++      return;
++    }
++    samples = stereo.data();
++  }
++  mix_into(mix, samples, size_t(kPeriodFrames) * kChannels, volume);
++
++  std::lock_guard<std::mutex> position(position_lock);
++  if (plays_at != ends_at) {
++    back_to_back = 0;
++  }
++  pulled += kPeriodFrames;
++  back_to_back += kPeriodFrames;
++  ends_at = plays_at + kPeriodMicros;
++}
++
++void
++cubeb::run()
++{
++  audio_priority priority;
++  sleeper timer;
++  std::vector<float> mix(size_t(kPeriodFrames) * kChannels);
++  std::vector<int16_t> chunk(mix.size());
++  std::vector<cubeb_stream *> pulling;
++  uint32_t quiet = 0;
++  bool running = false;
++  uint64_t next = 0;
++  for (;;) {
++    {
++      std::unique_lock<std::mutex> lock(mutex);
++      if (playing.empty() && quiet >= kQuietTicks) {
++        /* Nothing plays: sleep until a stream starts. */
++        running = false;
++        changed.wait(lock, [this] { return shutdown || !playing.empty(); });
++      }
++      if (shutdown) {
++        return;
++      }
++    }
++    if (!running) {
++      running = true;
++      quiet = 0;
++      next = now_micros();
++    }
++    timer.until(next);
++    next = tick_time(next, now_micros());
++    {
++      std::lock_guard<std::mutex> lock(mutex);
++      if (shutdown) {
++        return;
++      }
++      pulling.assign(playing.begin(), playing.end());
++      for (cubeb_stream * stm : pulling) {
++        stm->holds++;
++      }
++    }
++    std::fill(mix.begin(), mix.end(), 0.0f);
++    uint64_t plays_at = next + kPeriodMicros;
++    for (cubeb_stream * stm : pulling) {
++      stm->pull(mix.data(), plays_at);
++    }
++    {
++      std::lock_guard<std::mutex> lock(mutex);
++      for (cubeb_stream * stm : pulling) {
++        stm->holds--;
++      }
++      /* Drained and failed streams leave; one started again meanwhile is
++       * active and stays. */
++      playing.erase(std::remove_if(playing.begin(), playing.end(),
++                                   [](cubeb_stream * stm) {
++                                     return !stm->active;
++                                   }),
++                    playing.end());
++      quiet = playing.empty() ? quiet + 1 : 0;
++    }
++    changed.notify_all();
++    to_s16(mix.data(), chunk.data(), chunk.size());
++    output(closure, plays_at, chunk.data(), kPeriodFrames);
++    next += kPeriodMicros;
++  }
++}
++
++static char const *
++agentfox_get_backend_id(cubeb *)
++{
++  return "agentfox";
++}
++
++static int
++agentfox_get_max_channel_count(cubeb *, uint32_t * max_channels)
++{
++  *max_channels = kChannels;
++  return CUBEB_OK;
++}
++
++static int
++agentfox_get_min_latency(cubeb *, cubeb_stream_params params,
++                         uint32_t * latency_frames)
++{
++  /* One period, in frames at the stream's rate. */
++  *latency_frames = std::max<uint32_t>(
++      1, uint32_t(uint64_t(kPeriodFrames) * params.rate / kRate));
++  return CUBEB_OK;
++}
++
++static int
++agentfox_get_preferred_sample_rate(cubeb *, uint32_t * rate)
++{
++  *rate = kRate;
++  return CUBEB_OK;
++}
++
++static int
++agentfox_enumerate_devices(cubeb *, cubeb_device_type type,
++                           cubeb_device_collection * collection)
++{
++  collection->device = nullptr;
++  collection->count = 0;
++  if (!(type & CUBEB_DEVICE_TYPE_OUTPUT)) {
++    /* No microphone. */
++    return CUBEB_OK;
++  }
++  cubeb_device_info * device = new cubeb_device_info();
++  device->devid = kSpeakers;
++  device->device_id = kSpeakers;
++  device->friendly_name = "Speakers";
++  device->group_id = kSpeakers;
++  device->vendor_name = "";
++  device->type = CUBEB_DEVICE_TYPE_OUTPUT;
++  device->state = CUBEB_DEVICE_STATE_ENABLED;
++  device->preferred = CUBEB_DEVICE_PREF_ALL;
++  device->format = cubeb_device_fmt(CUBEB_DEVICE_FMT_ALL);
++  device->default_format = CUBEB_DEVICE_FMT_F32NE;
++  device->max_channels = kChannels;
++  device->default_rate = kRate;
++  device->max_rate = kRate;
++  device->min_rate = kRate;
++  device->latency_lo = kPeriodFrames;
++  device->latency_hi = kPeriodFrames;
++  collection->device = device;
++  collection->count = 1;
++  return CUBEB_OK;
++}
++
++static int
++agentfox_device_collection_destroy(cubeb *,
++                                   cubeb_device_collection * collection)
++{
++  delete collection->device;
++  collection->device = nullptr;
++  collection->count = 0;
++  return CUBEB_OK;
++}
++
++static void
++agentfox_destroy(cubeb * context)
++{
++  {
++    std::lock_guard<std::mutex> lock(context->mutex);
++    context->shutdown = true;
++  }
++  context->changed.notify_all();
++  if (context->clock.joinable()) {
++    context->clock.join();
++  }
++  delete context;
++}
++
++static void
++agentfox_stream_destroy(cubeb_stream * stm);
++
++static int
++agentfox_stream_init(cubeb * context, cubeb_stream ** stream,
++                     char const * /* stream_name */, cubeb_devid input_device,
++                     cubeb_stream_params * input_stream_params,
++                     cubeb_devid /* output_device */,
++                     cubeb_stream_params * output_stream_params,
++                     unsigned int /* latency_frames */,
++                     cubeb_data_callback data_callback,
++                     cubeb_state_callback state_callback, void * user_ptr)
++{
++  /* The sink only plays: no microphone, no duplex, no loopback. */
++  if (input_device || input_stream_params || !output_stream_params ||
++      (output_stream_params->prefs & CUBEB_STREAM_PREF_LOOPBACK)) {
++    return CUBEB_ERROR_NOT_SUPPORTED;
++  }
++  if (output_stream_params->format != CUBEB_SAMPLE_S16NE &&
++      output_stream_params->format != CUBEB_SAMPLE_FLOAT32NE) {
++    return CUBEB_ERROR_INVALID_FORMAT;
++  }
++
++  cubeb_stream * stm = new cubeb_stream();
++  stm->context = context;
++  stm->user_ptr = user_ptr;
++  stm->data_callback = data_callback;
++  stm->state_callback = state_callback;
++  stm->rate = output_stream_params->rate;
++  stm->channels = output_stream_params->channels;
++  stm->format = output_stream_params->format;
++
++  /* The resampler gives frames at 48 kHz and asks the stream for its own
++   * rate (cubeb_resampler.h). */
++  cubeb_stream_params at_sink = *output_stream_params;
++  at_sink.rate = kRate;
++  stm->resampler = cubeb_resampler_create(
++      stm, nullptr, &at_sink, stm->rate, data_callback, user_ptr,
++      (output_stream_params->prefs & CUBEB_STREAM_PREF_VOICE)
++          ? CUBEB_RESAMPLER_QUALITY_VOIP
++          : CUBEB_RESAMPLER_QUALITY_DESKTOP,
++      CUBEB_RESAMPLER_RECLOCK_NONE);
++  if (!stm->resampler) {
++    delete stm;
++    return CUBEB_ERROR;
++  }
++  stm->resampler_latency =
++      uint32_t(std::max<long>(0, cubeb_resampler_latency(stm->resampler)));
++  if (stm->channels != kChannels) {
++    stm->mixer =
++        cubeb_mixer_create(CUBEB_SAMPLE_FLOAT32NE, stm->channels,
++                           output_stream_params->layout, kChannels,
++                           CUBEB_LAYOUT_STEREO);
++    if (!stm->mixer) {
++      agentfox_stream_destroy(stm);
++      return CUBEB_ERROR;
++    }
++  }
++  size_t count = size_t(kPeriodFrames) * stm->channels;
++  if (stm->format == CUBEB_SAMPLE_S16NE) {
++    stm->given_s16.resize(count);
++  }
++  stm->given.resize(count);
++  stm->stereo.resize(size_t(kPeriodFrames) * kChannels);
++  *stream = stm;
++  return CUBEB_OK;
++}
++
++static int
++agentfox_stream_stop(cubeb_stream * stm)
++{
++  {
++    /* Waits out a callback in progress. */
++    std::lock_guard<std::mutex> guard(stm->render);
++    stm->active = false;
++  }
++  cubeb * context = stm->context;
++  {
++    std::lock_guard<std::mutex> lock(context->mutex);
++    auto found =
++        std::find(context->playing.begin(), context->playing.end(), stm);
++    if (found != context->playing.end()) {
++      context->playing.erase(found);
++    }
++  }
++  stm->state_callback(stm, stm->user_ptr, CUBEB_STATE_STOPPED);
++  return CUBEB_OK;
++}
++
++static void
++agentfox_stream_destroy(cubeb_stream * stm)
++{
++  {
++    std::lock_guard<std::mutex> guard(stm->render);
++    stm->active = false;
++  }
++  cubeb * context = stm->context;
++  {
++    std::unique_lock<std::mutex> lock(context->mutex);
++    auto found =
++        std::find(context->playing.begin(), context->playing.end(), stm);
++    if (found != context->playing.end()) {
++      context->playing.erase(found);
++    }
++    /* A tick may still hold it; it does nothing with an inactive stream. */
++    context->changed.wait(lock, [stm] { return stm->holds == 0; });
++  }
++  if (stm->mixer) {
++    cubeb_mixer_destroy(stm->mixer);
++  }
++  if (stm->resampler) {
++    cubeb_resampler_destroy(stm->resampler);
++  }
++  delete stm;
++}
++
++static int
++agentfox_stream_start(cubeb_stream * stm)
++{
++  {
++    std::lock_guard<std::mutex> guard(stm->render);
++    stm->active = true;
++    stm->drained = false;
++  }
++  cubeb * context = stm->context;
++  {
++    std::lock_guard<std::mutex> lock(context->mutex);
++    if (std::find(context->playing.begin(), context->playing.end(), stm) ==
++        context->playing.end()) {
++      context->playing.push_back(stm);
++    }
++    if (!context->clock.joinable()) {
++      context->clock = std::thread([context] { context->run(); });
++    }
++  }
++  context->changed.notify_all();
++  stm->state_callback(stm, stm->user_ptr, CUBEB_STATE_STARTED);
++  return CUBEB_OK;
++}
++
++static int
++agentfox_stream_get_position(cubeb_stream * stm, uint64_t * position)
++{
++  uint64_t now = now_micros();
++  std::lock_guard<std::mutex> guard(stm->position_lock);
++  /* What is pulled but has not played yet: at most the chunks since they
++   * last ran back to back. */
++  uint64_t waiting = 0;
++  if (stm->ends_at > now) {
++    waiting = std::min(
++        (stm->ends_at - now) * kRate / 1000000, stm->back_to_back);
++  }
++  uint64_t played = stm->pulled - std::min(waiting, stm->pulled);
++  stm->told = std::max(stm->told, played);
++  *position = stm->told * stm->rate / kRate;
++  return CUBEB_OK;
++}
++
++static int
++agentfox_stream_get_latency(cubeb_stream * stm, uint32_t * latency)
++{
++  /* One period from pulling a chunk to it playing, plus what the resampler
++   * holds back. In frames at the stream's rate. */
++  *latency = uint32_t(uint64_t(kPeriodFrames) * stm->rate / kRate) +
++             stm->resampler_latency;
++  return CUBEB_OK;
++}
++
++static int
++agentfox_stream_set_volume(cubeb_stream * stm, float volume)
++{
++  stm->volume = std::max(0.0f, volume);
++  return CUBEB_OK;
++}
++
++static int
++agentfox_stream_register_device_changed_callback(
++    cubeb_stream *, cubeb_device_changed_callback)
++{
++  /* The sink never changes. */
++  return CUBEB_OK;
++}
++
++static int
++agentfox_register_device_collection_changed(
++    cubeb *, cubeb_device_type, cubeb_device_collection_changed_callback,
++    void *)
++{
++  /* Nor does its one device. */
++  return CUBEB_OK;
++}
++
++static struct cubeb_ops const agentfox_ops = {
++    /*.init =*/agentfox_init,
++    /*.get_backend_id =*/agentfox_get_backend_id,
++    /*.get_max_channel_count =*/agentfox_get_max_channel_count,
++    /*.get_min_latency =*/agentfox_get_min_latency,
++    /*.get_preferred_sample_rate =*/agentfox_get_preferred_sample_rate,
++    /*.get_supported_input_processing_params =*/nullptr,
++    /*.enumerate_devices =*/agentfox_enumerate_devices,
++    /*.device_collection_destroy =*/agentfox_device_collection_destroy,
++    /*.destroy =*/agentfox_destroy,
++    /*.stream_init =*/agentfox_stream_init,
++    /*.stream_destroy =*/agentfox_stream_destroy,
++    /*.stream_start =*/agentfox_stream_start,
++    /*.stream_stop =*/agentfox_stream_stop,
++    /*.stream_get_position =*/agentfox_stream_get_position,
++    /*.stream_get_latency =*/agentfox_stream_get_latency,
++    /*.stream_get_input_latency =*/nullptr,
++    /*.stream_set_volume =*/agentfox_stream_set_volume,
++    /*.stream_set_name =*/nullptr,
++    /*.stream_get_current_device =*/nullptr,
++    /*.stream_set_input_mute =*/nullptr,
++    /*.stream_set_input_processing_params =*/nullptr,
++    /*.stream_device_destroy =*/nullptr,
++    /*.stream_register_device_changed_callback =*/
++    agentfox_stream_register_device_changed_callback,
++    /*.register_device_collection_changed =*/
++    agentfox_register_device_collection_changed};
++
++int
++agentfox_init_with_output(cubeb ** context, char const * /* context_name */,
++                          agentfox_sound_output output, void * closure)
++{
++  if (!context || !output) {
++    return CUBEB_ERROR_INVALID_PARAMETER;
++  }
++  cubeb * ctx = new cubeb();
++  ctx->ops = &agentfox_ops;
++  ctx->output = output;
++  ctx->closure = closure;
++  *context = ctx;
++  return CUBEB_OK;
++}
++
++int
++agentfox_init(cubeb ** context, char const * context_name)
++{
++  return agentfox_init_with_output(context, context_name, send_to_host,
++                                   nullptr);
++}
+diff --git a/media/libcubeb/src/cubeb_agentfox.h b/media/libcubeb/src/cubeb_agentfox.h
+new file mode 100644
+index 0000000000..1cce06a5d8
+--- /dev/null
++++ b/media/libcubeb/src/cubeb_agentfox.h
+@@ -0,0 +1,87 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* AgentFox sound sink: a cubeb backend for a browser whose host takes its
++ * sound. See cubeb_agentfox.cpp. */
++
++#ifndef CUBEB_AGENTFOX_H
++#define CUBEB_AGENTFOX_H
++
++#include "cubeb/cubeb.h"
++#include <stddef.h>
++#include <stdint.h>
++
++#if defined(__cplusplus)
++extern "C" {
++#endif
++
++/* Where finished chunks go: `frames` of interleaved signed 16-bit stereo at
++ * 48 kHz whose first frame plays at `micros`. */
++typedef void (*agentfox_sound_output)(void * closure, uint64_t micros,
++                                      int16_t const * samples,
++                                      uint32_t frames);
++
++int
++agentfox_init(cubeb ** context, char const * context_name);
++/* For tests: the chunks go to `output` instead of the host. */
++int
++agentfox_init_with_output(cubeb ** context, char const * context_name,
++                          agentfox_sound_output output, void * closure);
++
++#if defined(__cplusplus)
++}
++
++namespace agentfox_sound {
++
++/* What the host gets: 48 kHz stereo in 10 ms chunks. */
++constexpr uint32_t kRate = 48000;
++constexpr uint32_t kChannels = 2;
++constexpr uint32_t kPeriodFrames = 480;
++constexpr uint64_t kPeriodMicros = 10000;
++/* Held up longer than this, the clock starts a new schedule instead of
++ * rushing to catch up. */
++constexpr uint64_t kMaxLateMicros = 100000;
++/* Silent chunks sent after the last stream stops, so the host hears the
++ * end, before the clock sleeps. */
++constexpr uint32_t kQuietTicks = 10;
++
++/* Adds `count` samples of one stream into the mix at `volume`. */
++inline void
++mix_into(float * mix, float const * samples, size_t count, float volume)
++{
++  for (size_t i = 0; i < count; i++) {
++    mix[i] += samples[i] * volume;
++  }
++}
++
++/* The mix as signed 16-bit, clipped the way Firefox turns float samples
++ * into 16-bit ones (FloatToAudioSample, dom/media/AudioSampleFormat.h). */
++inline void
++to_s16(float const * mix, int16_t * out, size_t count)
++{
++  for (size_t i = 0; i < count; i++) {
++    float value = mix[i] * 32768.0f;
++    if (!(value == value)) {
++      value = 0.0f;
++    } else if (value < -32768.0f) {
++      value = -32768.0f;
++    } else if (value > 32767.0f) {
++      value = 32767.0f;
++    }
++    out[i] = int16_t(value);
++  }
++}
++
++/* When the tick planned for `planned` runs, now: as planned, or from now
++ * when the clock thread was held up too long. */
++inline uint64_t
++tick_time(uint64_t planned, uint64_t now)
++{
++  return now > planned + kMaxLateMicros ? now : planned;
++}
++
++} // namespace agentfox_sound
++#endif
++
++#endif /* CUBEB_AGENTFOX_H */
+diff --git a/media/libcubeb/src/moz.build b/media/libcubeb/src/moz.build
+index eb61973da7..ef8d2f536b 100644
+--- a/media/libcubeb/src/moz.build
++++ b/media/libcubeb/src/moz.build
+@@ -37,6 +37,11 @@ if (
+     SOURCES += [
+         'cubeb_resampler.cpp',
+     ]
++    # AgentFox: the sound sink for a host that takes the browser's sound.
++    SOURCES += [
++        'cubeb_agentfox.cpp',
++    ]
++    DEFINES['USE_AGENTFOX'] = True
+ 
+ if CONFIG['MOZ_PULSEAUDIO']:
+     DEFINES['USE_PULSE_RUST'] = True

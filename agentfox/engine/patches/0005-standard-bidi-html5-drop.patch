@@ -1,0 +1,163 @@
+diff --git a/testing/mochitest/tests/SimpleTest/EventUtils.js b/testing/mochitest/tests/SimpleTest/EventUtils.js
+index d5ec2605a5..77d0a8b58e 100644
+--- a/testing/mochitest/tests/SimpleTest/EventUtils.js
++++ b/testing/mochitest/tests/SimpleTest/EventUtils.js
+@@ -569,8 +569,6 @@ function getDragService() {
+ /**
+  * End drag session if there is.
+  *
+- * TODO: This should synthesize "drop" if necessary.
+- *
+  * @param left          X offset in the viewport
+  * @param top           Y offset in the viewport
+  * @param aEvent        The event data, the modifiers are applied to the
+@@ -580,55 +578,120 @@ function getDragService() {
+  *                      synthesize DOM events basically.
+  */
+ function _maybeEndDragSession(left, top, aEvent, aWindow) {
+-  let utils = _getDOMWindowUtils(aWindow);
+-  const dragSession = utils.dragSession;
+-  if (!dragSession) {
++  const utils = _getDOMWindowUtils(aWindow);
++  if (!utils.dragSession) {
+     return false;
+   }
+-  // FIXME: If dragSession.dragAction is not
+-  // nsIDragService.DRAGDROP_ACTION_NONE nor aEvent.type is not `keydown`, we
+-  // need to synthesize a "drop" event or call setDragEndPointForTests here to
+-  // set proper left/top to `dragend` event.
+-  try {
+-    dragSession.endDragSession(false, _parseModifiers(aEvent, aWindow));
+-  } catch (e) {}
+-  return true;
+-}
+-
+-function _maybeSynthesizeDragOver(left, top, aEvent, aWindow) {
+-  let utils = _getDOMWindowUtils(aWindow);
++  _maybeSynthesizeDragOver(left, top, aEvent, aWindow);
+   const dragSession = utils.dragSession;
+   if (!dragSession) {
+-    return false;
++    return true;
+   }
+   const target = aWindow.document.elementFromPoint(left, top);
+-  if (target) {
++  const canDrop =
++    !!target &&
++    dragSession.dragAction != _EU_Ci.nsIDragService.DRAGDROP_ACTION_NONE;
++  if (canDrop) {
+     sendDragEvent(
+       createDragEventObject(
+-        "dragover",
++        "drop",
+         target,
+         aWindow,
+         dragSession.dataTransfer,
+         {
+-          accelKey: aEvent.accelKey,
+-          altKey: aEvent.altKey,
+-          altGrKey: aEvent.altGrKey,
++          clientX: left,
++          clientY: top,
+           ctrlKey: aEvent.ctrlKey,
+-          metaKey: aEvent.metaKey,
++          altKey: aEvent.altKey,
+           shiftKey: aEvent.shiftKey,
+-          capsLockKey: aEvent.capsLockKey,
+-          fnKey: aEvent.fnKey,
+-          fnLockKey: aEvent.fnLockKey,
+-          numLockKey: aEvent.numLockKey,
+-          scrollLockKey: aEvent.scrollLockKey,
+-          symbolKey: aEvent.symbolKey,
+-          symbolLockKey: aEvent.symbolLockKey,
++          metaKey: aEvent.metaKey,
+         }
+       ),
+       target,
+       aWindow
+     );
+   }
++  try {
++    dragSession.endDragSession(true, _parseModifiers(aEvent, aWindow));
++  } catch (e) {}
++  return true;
++}
++
++function _defaultDropEffect(effectAllowed) {
++  switch (effectAllowed) {
++    case "none":
++      return "none";
++    case "copy":
++    case "copyLink":
++      return "copy";
++    case "link":
++      return "link";
++    default:
++      return "move";
++  }
++}
++
++function _dropActionForDataTransfer(dataTransfer) {
++  const dragService = _EU_Ci.nsIDragService;
++  const effect = dataTransfer.dropEffect;
++  if (
++    dataTransfer.effectAllowed != "all" &&
++    dataTransfer.effectAllowed != "uninitialized" &&
++    !dataTransfer.effectAllowed.toLowerCase().includes(effect)
++  ) {
++    return dragService.DRAGDROP_ACTION_NONE;
++  }
++  switch (effect) {
++    case "copy":
++      return dragService.DRAGDROP_ACTION_COPY;
++    case "link":
++      return dragService.DRAGDROP_ACTION_LINK;
++    case "move":
++      return dragService.DRAGDROP_ACTION_MOVE;
++    default:
++      return dragService.DRAGDROP_ACTION_NONE;
++  }
++}
++
++function _maybeSynthesizeDragOver(left, top, aEvent, aWindow) {
++  const utils = _getDOMWindowUtils(aWindow);
++  const dragSession = utils.dragSession;
++  if (!dragSession) {
++    return false;
++  }
++  const target = aWindow.document.elementFromPoint(left, top);
++  if (target) {
++    const event = createDragEventObject(
++      "dragover",
++      target,
++      aWindow,
++      dragSession.dataTransfer,
++      {
++        accelKey: aEvent.accelKey,
++        altKey: aEvent.altKey,
++        altGrKey: aEvent.altGrKey,
++        ctrlKey: aEvent.ctrlKey,
++        metaKey: aEvent.metaKey,
++        shiftKey: aEvent.shiftKey,
++        capsLockKey: aEvent.capsLockKey,
++        fnKey: aEvent.fnKey,
++        fnLockKey: aEvent.fnLockKey,
++        numLockKey: aEvent.numLockKey,
++        scrollLockKey: aEvent.scrollLockKey,
++        symbolKey: aEvent.symbolKey,
++        symbolLockKey: aEvent.symbolLockKey,
++      }
++    );
++    event.dataTransfer.dropEffect = _defaultDropEffect(
++      event.dataTransfer.effectAllowed
++    );
++    const defaultAllowed = sendDragEvent(event, target, aWindow);
++    dragSession.dragAction = defaultAllowed
++      ? _EU_Ci.nsIDragService.DRAGDROP_ACTION_NONE
++      : _dropActionForDataTransfer(event.dataTransfer);
++    dragSession.canDrop =
++      dragSession.dragAction != _EU_Ci.nsIDragService.DRAGDROP_ACTION_NONE;
++  }
+   return true;
+ }
+ 

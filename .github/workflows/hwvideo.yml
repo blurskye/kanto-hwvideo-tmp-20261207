@@ -1,0 +1,339 @@
+name: hwvideo
+
+# The live picture's shared crates on every system they ship to: kanto-video (decode and
+# encode, the system's video hardware first) and kanto-live (the decoding pipeline and the
+# input peer natively, the pure part on wasm). Every job runs on its own and every step
+# after the first runs even when an earlier one failed, so one run shows every problem. The
+# probe prints which decoder and encoder ran, hardware or software, and how long they took.
+# kanto-video's decoders and their tests need "decode" (or "encode", which includes it).
+on:
+  # Pushes to main only: the winmac-ci branch carries the browser check's fixes.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: cargo fmt (prints the diff to apply)
+        run: |
+          cargo fmt --all
+          git diff --exit-code
+      # sync-temp-repo.sh trims Cargo.lock without cargo; this shows whether cargo agrees.
+      - name: Cargo.lock as cargo settles it
+        if: ${{ !cancelled() }}
+        run: |
+          cargo metadata --format-version 1 > /dev/null
+          if ! git diff --quiet Cargo.lock; then
+            echo "::warning::cargo changed the trimmed Cargo.lock"
+            git diff --stat Cargo.lock
+          fi
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Machine (GitHub's Linux runners have no GPU, so VA-API cannot run here)
+        run: |
+          uname -a
+          ls -l /dev/dri 2>&1 || true
+      - name: kanto-video tests, software path
+        run: cargo test -p kanto-video --features decode
+      - name: kanto-video tests with encoders, software path
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-video --features encode
+      - name: Probe, software path
+        if: ${{ !cancelled() }}
+        run: cargo run -p kanto-video --example hwprobe --features encode --release
+      - name: kanto-live tests (native pipeline and input peer)
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-live --features native
+      - name: kanto-live tests, pure part
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-live
+      - name: Build for wasm32
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo build -p kanto-video --target wasm32-unknown-unknown || status=1
+          cargo build -p kanto-live --target wasm32-unknown-unknown || status=1
+          exit $status
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo clippy -p kanto-video --all-targets --features decode -- -D warnings || status=1
+          cargo clippy -p kanto-video --all-targets --features encode -- -D warnings || status=1
+          cargo clippy -p kanto-video --target wasm32-unknown-unknown -- -D warnings || status=1
+          cargo clippy -p kanto-live --all-targets --features native -- -D warnings || status=1
+          cargo clippy -p kanto-live --target wasm32-unknown-unknown -- -D warnings || status=1
+          exit $status
+      - name: FFmpeg 8.1 for the VA-API build
+        if: ${{ !cancelled() }}
+        # The LGPL build, like the package's own FFmpeg: nothing GPL is tested or shipped.
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/ffmpeg.tar.xz" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-lgpl-shared-8.1.tar.xz
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          echo "FFMPEG_DIR=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/ffmpeg/lib" >> "$GITHUB_ENV"
+      - name: VA-API build and tests (no GPU here, so the hardware path reports none)
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-video --features vaapi,encode
+      - name: VA-API probe
+        if: ${{ !cancelled() }}
+        run: cargo run -p kanto-video --example hwprobe --features vaapi,encode --release
+      - name: VA-API clippy
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo clippy -p kanto-video --all-targets --features vaapi -- -D warnings || status=1
+          cargo clippy -p kanto-video --all-targets --features vaapi,encode -- -D warnings || status=1
+          exit $status
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Machine
+        run: |
+          uname -a
+          sw_vers
+          system_profiler SPHardwareDataType SPDisplaysDataType | grep -E "Chip|Model Name|Metal|Chipset" || true
+      - name: kanto-video tests
+        run: cargo test -p kanto-video --features encode
+      - name: kanto-video tests without encoders
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-video --features decode
+      - name: Probe (VideoToolbox)
+        if: ${{ !cancelled() }}
+        run: cargo run -p kanto-video --example hwprobe --features encode --release
+      - name: kanto-live tests (native pipeline and input peer)
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-live --features native
+      - name: kanto-live for wasm32
+        if: ${{ !cancelled() }}
+        run: cargo build -p kanto-live --target wasm32-unknown-unknown
+      - name: Build for iOS
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo build -p kanto-video --target aarch64-apple-ios --features decode || status=1
+          cargo build -p kanto-video --target aarch64-apple-ios --features encode || status=1
+          cargo build -p kanto-live --target aarch64-apple-ios --features native || status=1
+          exit $status
+      - name: Build the probe and tests for the iOS simulator
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build -p kanto-video --target aarch64-apple-ios-sim --features decode
+          cargo build -p kanto-video --target aarch64-apple-ios-sim --example hwprobe --features encode --release
+          {
+            cargo test -p kanto-video --target aarch64-apple-ios-sim --features encode --release --no-run --message-format=json
+            cargo test -p kanto-live --target aarch64-apple-ios-sim --features native --release --no-run --message-format=json
+          } | jq -rR 'fromjson? | select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' \
+            > "$RUNNER_TEMP/ios-tests.txt"
+          cat "$RUNNER_TEMP/ios-tests.txt"
+      - name: Probe and tests in the iOS simulator
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, list_ in sorted(devices.items(), reverse=True) if "iOS" in runtime for d in list_ if d["name"].startswith("iPhone")))')
+          echo "simulator $udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b > /dev/null
+          bin="$PWD/target/aarch64-apple-ios-sim/release/examples/hwprobe"
+          export SIMCTL_CHILD_RUST_BACKTRACE=1
+          status=0
+          echo "== hwprobe"
+          if ! xcrun simctl spawn "$udid" "$bin"; then
+            status=1
+            echo "== hwprobe again, under lldb"
+            xcrun simctl spawn -w "$udid" "$bin" &
+            spawner=$!
+            pid=""
+            for _ in $(seq 1 30); do pid=$(pgrep -n -x hwprobe || true); [ -n "$pid" ] && break; sleep 1; done
+            echo "pid $pid"
+            if [ -n "$pid" ]; then
+              sudo lldb --batch -p "$pid" -o "process continue" -k "thread backtrace all" -k "quit" 2>&1 | head -250 || true
+            fi
+            wait "$spawner" || true
+          fi
+          while read -r test; do
+            echo "== $test"
+            xcrun simctl spawn "$udid" "$test" --test-threads=1 || status=1
+          done < "$RUNNER_TEMP/ios-tests.txt"
+          exit $status
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo clippy -p kanto-video --all-targets --features encode -- -D warnings || status=1
+          cargo clippy -p kanto-video --all-targets --features decode -- -D warnings || status=1
+          cargo clippy -p kanto-video --target aarch64-apple-ios --features encode -- -D warnings || status=1
+          cargo clippy -p kanto-live --all-targets --features native -- -D warnings || status=1
+          cargo clippy -p kanto-live --target aarch64-apple-ios --features native -- -D warnings || status=1
+          exit $status
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # aws-lc-sys (the crypto under kanto-live's input peer) assembles with NASM on Windows.
+      - uses: ilammy/setup-nasm@v1
+      - name: Machine
+        shell: pwsh
+        run: Get-CimInstance Win32_VideoController | Format-List Name, AdapterCompatibility, DriverVersion
+      - name: kanto-video tests
+        run: cargo test -p kanto-video --features encode
+      - name: kanto-video tests without encoders
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-video --features decode
+      - name: Probe (Media Foundation)
+        if: ${{ !cancelled() }}
+        run: cargo run -p kanto-video --example hwprobe --features encode --release
+      - name: kanto-live tests (native pipeline and input peer)
+        if: ${{ !cancelled() }}
+        run: cargo test -p kanto-live --features native
+      - name: kanto-live for wasm32
+        if: ${{ !cancelled() }}
+        run: cargo build -p kanto-live --target wasm32-unknown-unknown
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo clippy -p kanto-video --all-targets --features encode -- -D warnings || status=1
+          cargo clippy -p kanto-video --all-targets --features decode -- -D warnings || status=1
+          cargo clippy -p kanto-live --all-targets --features native -- -D warnings || status=1
+          exit $status
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28c
+          add-to-path: false
+      - name: NDK r28c for every step
+        run: |
+          echo "ANDROID_NDK_HOME=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build for Android (arm64 and x86_64)
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 build -p kanto-video --features decode || status=1
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 build -p kanto-video --features encode --release --example hwprobe || status=1
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 build -p kanto-live --features native || status=1
+          cargo ndk -t arm64-v8a -P 26 test -p kanto-video --features encode --release --no-run || status=1
+          cargo ndk -t arm64-v8a -P 26 test -p kanto-live --features native --release --no-run || status=1
+          exit $status
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          cargo ndk -t x86_64 -P 26 clippy -p kanto-video --all-targets --features encode -- -D warnings || status=1
+          cargo ndk -t x86_64 -P 26 clippy -p kanto-video --all-targets --features decode -- -D warnings || status=1
+          cargo ndk -t x86_64 -P 26 clippy -p kanto-live --all-targets --features native -- -D warnings || status=1
+          exit $status
+      # cargo-ndk reads cargo's JSON messages itself and prints none, so the test programs
+      # are found on disk: in release/deps, or in release/build/<package>/<hash>/out with
+      # cargo's newer build directory layout.
+      - name: Gather what the emulator runs
+        if: ${{ !cancelled() }}
+        run: |
+          out="$RUNNER_TEMP/android"
+          release=target/x86_64-linux-android/release
+          mkdir -p "$out"
+          status=0
+          cargo ndk -t x86_64 -P 26 test -p kanto-video --features encode --release --no-run || status=1
+          cargo ndk -t x86_64 -P 26 test -p kanto-live --features native --release --no-run || status=1
+          find "$release" -type f -perm -u+x ! -path "$release/examples/*" \
+            \( -name 'kanto_video-*' -o -name 'kanto_live-*' -o -name 'decode-*' -o -name 'roundtrip-*' -o -name 'mapping-*' \) \
+            ! -name '*.*' > "$RUNNER_TEMP/tests.txt" || status=1
+          cat "$RUNNER_TEMP/tests.txt"
+          [ -s "$RUNNER_TEMP/tests.txt" ] || { echo "no test executables"; status=1; }
+          while read -r test; do cp "$test" "$out/test-$(basename "$test")"; done < "$RUNNER_TEMP/tests.txt"
+          cp "$release/examples/hwprobe" "$out/hwprobe" || status=1
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" "$out/"
+          cat > "$out/run.sh" <<'EOF'
+          set -u
+          dir=/data/local/tmp/kanto-video
+          adb shell getprop ro.product.cpu.abi
+          adb shell getprop ro.build.version.release
+          adb shell "rm -rf $dir && mkdir -p $dir"
+          adb push "$(dirname "$0")/." "$dir/"
+          adb shell "chmod 755 $dir/test-* $dir/hwprobe"
+          status=0
+          for test in $(adb shell "ls $dir" | tr -d '\r' | grep '^test-'); do
+            echo "== $test"
+            adb shell "cd $dir && LD_LIBRARY_PATH=$dir ./$test --test-threads=1" || status=1
+          done
+          echo "== hwprobe"
+          adb shell "cd $dir && LD_LIBRARY_PATH=$dir ./hwprobe" || status=1
+          exit $status
+          EOF
+          ls -l "$out"
+          exit $status
+      - name: Enable KVM
+        if: ${{ !cancelled() }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Tests and probe in the Android emulator (MediaCodec)
+        if: ${{ !cancelled() }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: bash ${{ runner.temp }}/android/run.sh

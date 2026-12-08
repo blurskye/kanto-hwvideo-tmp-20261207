@@ -1,0 +1,9 @@
+/* The phone's bottom sheet: tap outside, Back or Escape closes it.
+   A `data-variant` sizes it for its use (the tools panel's is in features/workspace/phone.css). */
+.chat-actions-overlay[data-sheet=true] { background: rgb(0 0 0 / .4); }
+.chat-actions-overlay[data-sheet=true] > .chat-actions-popup { inset: auto 0 0 !important; width: 100%; max-width: none; border-radius: 18px 18px 0 0; transform: none !important; }
+.chat-actions-overlay[data-sheet=true] .chat-actions-surface { max-height: calc(90dvh / var(--ui-scale, 1)); padding: 7.2px 10.8px calc(7.2px + env(safe-area-inset-bottom, 0px)); border-radius: 18px 18px 0 0; box-shadow: none; transform: translateY(14.4px); }
+.chat-actions-overlay[data-sheet=true] > .chat-actions-popup[data-ready=true] > .chat-actions-surface { transform: none; }
+.chat-actions-overlay[data-sheet=true] .chat-actions-surface[data-swiping=true] { transition: none; }
+.chat-actions-overlay[data-sheet=true] .chat-actions-surface[data-swipe=all] { touch-action: none; }
+.chat-actions-overlay[data-sheet=true] .sheet-grabber { display: block; width: 32.4px; height: 4.5px; margin: 0 auto 3.6px; border-radius: 2.7px; background: var(--kanto-text-muted); opacity: .7; }

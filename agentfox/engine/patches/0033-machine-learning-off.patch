@@ -1,0 +1,58 @@
+From 636514a762f5764689ee46e2fbb0e47c7ff3f61b Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:32:33 +0600
+Subject: [PATCH] Machine-learning features off
+
+The browser's defaults turn Firefox's machine-learning and AI features off
+and lock them, on every system: the inference engine (browser.ml.enable),
+and each feature's own switch and AI control, blocked the way the
+AIControls policy blocks them: smart tab groups, address-bar ML
+suggestions and semantic history, link previews, the chatbot sidebar and
+Smart Window, PDF alt text, form-autofill ML and the extensions' ML API.
+Nothing downloads or runs a model, a user value cannot turn one back on,
+and no web API changes. Translations stay; they fetch a language model
+only when someone asks for a translation.
+---
+ browser/app/profile/firefox.js | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/browser/app/profile/firefox.js b/browser/app/profile/firefox.js
+index 2b852e0..ac6be5d 100644
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -3623,3 +3623,35 @@ pref("browser.contentsharing.enabled", false);
+ 
+ // When enabled, Firefox ignores the distribution.ini file if global.id is MozillaOnline.
+ pref("distribution.mozillaonline.ignore", true);
++
++// AgentFox: no machine-learning features. The inference engine, and every
++// feature that would use it or a cloud model, are off and locked the way the
++// AIControls policy blocks them, so nothing downloads or runs a model and
++// neither a profile nor an extension turns one back on. None is a web API.
++// Translations stay: they fetch a language model only when asked to translate.
++pref("browser.ml.enable", false, locked);
++pref("browser.ai.control.sidebarChatbot", "blocked", locked);
++pref("browser.ai.control.pdfjsAltText", "blocked", locked);
++pref("browser.ai.control.linkPreviewKeyPoints", "blocked", locked);
++pref("browser.ai.control.smartTabGroups", "blocked", locked);
++pref("browser.ai.control.smartWindow", "blocked", locked);
++pref("browser.ml.chat.enabled", false, locked);
++pref("browser.ml.chat.page", false, locked);
++pref("browser.ml.chat.menu", false, locked);
++pref("browser.ml.chat.shortcuts", false, locked);
++pref("browser.ml.chat.sidebar", false, locked);
++pref("browser.ml.linkPreview.enabled", false, locked);
++pref("browser.ml.linkPreview.optin", false, locked);
++pref("browser.ml.pageAssist.enabled", false, locked);
++pref("browser.smartwindow.enabled", false, locked);
++pref("browser.tabs.groups.smart.enabled", false, locked);
++pref("browser.tabs.groups.smart.userEnabled", false, locked);
++pref("browser.urlbar.quicksuggest.mlEnabled", false, locked);
++pref("browser.urlbar.yelp.mlEnabled", false, locked);
++pref("places.semanticHistory.featureGate", false, locked);
++pref("pdfjs.enableAltText", false, locked);
++pref("pdfjs.enableGuessAltText", false, locked);
++pref("pdfjs.enableAltTextModelDownload", false, locked);
++pref("extensions.ml.enabled", false, locked);
++pref("extensions.formautofill.addresses.useml", false, locked);
++pref("extensions.formautofill.addresses.telemetry.mlenabled", false, locked);

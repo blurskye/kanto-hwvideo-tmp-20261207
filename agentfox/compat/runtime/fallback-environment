@@ -1,0 +1,9 @@
+# Laid over share/environment (a key both have takes this value) for a session on a
+# computer without EGL, GLES or gbm of its own (kanto-platform's software_gl):
+# libglvnd and Mesa from lib/fallback/, drawing with llvmpipe, and cage with pixman.
+LD_LIBRARY_PATH=@RUN@/newer-wins:@ROOT@/lib:@ROOT@/lib/fallback
+__EGL_VENDOR_LIBRARY_DIRS=@ROOT@/share/fallback/egl_vendor.d
+LIBGL_DRIVERS_PATH=@ROOT@/lib/fallback/dri
+GBM_DRIVERS_PATH=@ROOT@/lib/fallback/dri
+LIBGL_ALWAYS_SOFTWARE=1
+GBM_ALWAYS_SOFTWARE=1

@@ -1,0 +1,7 @@
+.kanto-app[data-phone=false] :is(pre, code, kbd, samp, .mono, .tool-code) { font-family: var(--mono-font); }
+.kanto-app[data-phone=false] :is(time, .num, .badge, .elapsed, .request-stats) { font-variant-numeric: tabular-nums; }
+.kanto-app[data-phone=false] ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.kanto-app[data-phone=false] .chrome-button { display: grid; place-items: center; flex: none; width: var(--row); height: var(--row); padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); cursor: pointer; }
+.kanto-app[data-phone=false] .chrome-button:hover { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .chrome-button[aria-expanded=true] { color: var(--secondary); }
+.kanto-app[data-phone=false] .chrome-button svg { width: 14px; height: 14px; }

@@ -1,0 +1,11 @@
+# Web shell configuration.
+[application]
+# Official dx Tailwind: dx downloads the standalone CLI and rebuilds the shared
+# sheet from the UI sources, so no npm step is part of the build.
+tailwind_input = "../shared/input.css"
+tailwind_output = "../shared/assets/tailwind.css"
+
+# Explicit size-first wasm-opt (dx default is already z in 0.7.10; pinned here
+# so a CLI upgrade cannot silently regress to a speed level).
+[web.wasm_opt]
+level = "z"

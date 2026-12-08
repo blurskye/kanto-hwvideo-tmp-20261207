@@ -1,0 +1,1337 @@
+diff --git a/gfx/layers/apz/public/AgentFoxScroll.h b/gfx/layers/apz/public/AgentFoxScroll.h
+new file mode 100644
+index 0000000..79da18b
+--- /dev/null
++++ b/gfx/layers/apz/public/AgentFoxScroll.h
+@@ -0,0 +1,114 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_layers_AgentFoxScroll_h
++#define mozilla_layers_AgentFoxScroll_h
++
++#include <stdint.h>
++
++#include "nsTArray.h"
++
++namespace mozilla {
++namespace layers {
++namespace agentfox {
++
++/**
++ * What an embedding host that slides AgentFox's live picture ahead of the
++ * page needs from the compositor (AGENTFOX_VIDEO_SOCKET only), so it never
++ * guesses where the page is or whether a wheel will move it.
++ *
++ * A ScrollStamp is the root page's scroll in one composited frame: exactly
++ * the offsets WebRender drew. Offsets and ranges are CSS pixels; mZoom turns
++ * them into device pixels of the window.
++ */
++struct ScrollStamp {
++  bool mValid = false;
++  // The page is in another process, so it paints past its edges (overscan).
++  bool mRemote = false;
++  // A smooth scroll is still running towards mDestX/mDestY.
++  bool mAnimating = false;
++  // The page snaps its scroll position.
++  bool mSnap = false;
++  // overflow: hidden locks that axis (a modal or a menu often does this).
++  bool mHiddenX = false;
++  bool mHiddenY = false;
++  float mZoom = 1.0f;
++  float mX = 0.0f;
++  float mY = 0.0f;
++  float mDestX = 0.0f;
++  float mDestY = 0.0f;
++  float mMinX = 0.0f;
++  float mMinY = 0.0f;
++  float mMaxX = 0.0f;
++  float mMaxY = 0.0f;
++};
++
++/** Device pixels, relative to the root page's viewport. */
++struct Box {
++  int32_t mX = 0;
++  int32_t mY = 0;
++  int32_t mWidth = 0;
++  int32_t mHeight = 0;
++  bool operator==(const Box& aOther) const {
++    return mX == aOther.mX && mY == aOther.mY && mWidth == aOther.mWidth &&
++           mHeight == aOther.mHeight;
++  }
++};
++
++/**
++ * Whether a wheel at the pointer moves the root page right now. Anything
++ * else (a nested scroller, a page that may cancel the wheel, a pending
++ * answer) means the host must not predict.
++ */
++struct Verdict {
++  // Where the hit test ran, device pixels of the window.
++  float mPointerX = 0.0f;
++  float mPointerY = 0.0f;
++  // Directions a new wheel there scrolls the root page: 1 down, 2 up,
++  // 4 right, 8 left.
++  uint8_t mRoot = 0;
++  // The page listens for wheels there and may cancel them.
++  bool mCancelable = false;
++  // The current wheel transaction: 0 none, 1 the root page with the page's
++  // answer in and not cancelled, 2 anything else.
++  uint8_t mTransaction = 0;
++  // Root scroll for one unit of the last wheel's delta, device pixels;
++  // 0 until a wheel was seen.
++  float mLineX = 0.0f;
++  float mLineY = 0.0f;
++  // Gecko animates wheels with the Bezier physics the host mirrors, with
++  // no acceleration.
++  bool mPredictable = false;
++  // Fixed and sticky boxes of the root page, which do not move with it.
++  nsTArray<Box> mFixed;
++  nsTArray<Box> mSticky;
++};
++
++/** Whether a host reads the live picture. Any thread. */
++bool Enabled();
++
++/** The stamp of the frame WebRender generated for aVsyncId. Sampler thread. */
++void RecordStamp(uint64_t aWindowId, uint64_t aVsyncId,
++                 const ScrollStamp& aStamp);
++
++/**
++ * The stamp of the frame rendered for aVsyncId, or of the newest one before
++ * it when that frame generated nothing new. Render thread.
++ */
++ScrollStamp StampFor(uint64_t aWindowId, uint64_t aVsyncId);
++
++using VerdictListener = void (*)(const Verdict& aVerdict);
++void SetVerdictListener(VerdictListener aListener);
++
++/** Tells the listener when the verdict changed. Controller thread. */
++void PublishVerdict(const Verdict& aVerdict);
++
++/** The last verdict, for a host that just connected. */
++bool LastVerdict(Verdict* aOut);
++
++}  // namespace agentfox
++}  // namespace layers
++}  // namespace mozilla
++
++#endif  // mozilla_layers_AgentFoxScroll_h
+diff --git a/gfx/layers/apz/src/APZCTreeManager.cpp b/gfx/layers/apz/src/APZCTreeManager.cpp
+index 62816eb..c4afc3c 100644
+--- a/gfx/layers/apz/src/APZCTreeManager.cpp
++++ b/gfx/layers/apz/src/APZCTreeManager.cpp
+@@ -44,6 +44,9 @@
+ #include "mozilla/StaticPrefs_accessibility.h"
+ #include "mozilla/StaticPrefs_apz.h"
+ #include "mozilla/StaticPrefs_layout.h"
++#include "mozilla/StaticPrefs_general.h"
++#include "mozilla/StaticPrefs_mousewheel.h"
++#include "mozilla/layers/AgentFoxScroll.h"
+ #include "mozilla/ToString.h"
+ #include "mozilla/TouchEvents.h"
+ #include "mozilla/EventStateManager.h"  // for WheelPrefs
+@@ -764,6 +767,11 @@ std::vector<LayersId> APZCTreeManager::UpdateHitTestingTree(
+   }
+   SendSubtreeTransformsToChromeMainThread(nullptr);
+ 
++  // AgentFox: the page under the pointer may have changed what a wheel does.
++  if (agentfox::Enabled()) {
++    AgentFoxRefreshVerdict();
++  }
++
+   return std::move(state.mUpdatedLayersIds);
+ }
+ 
+@@ -781,7 +789,8 @@ void APZCTreeManager::UpdateFocusState(LayersId aRootLayerTreeId,
+ 
+ void APZCTreeManager::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+                                          wr::TransactionWrapper& aTxn,
+-                                         const SampleTime& aSampleTime) {
++                                         const SampleTime& aSampleTime,
++                                         agentfox::ScrollStamp* aStamp) {
+   AssertOnSamplerThread();
+   MutexAutoLock lock(mMapLock);
+ 
+@@ -803,11 +812,19 @@ void APZCTreeManager::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+       this, (activeAnimations && controller));
+ 
+   nsTArray<wr::WrTransformProperty> transforms;
++  // AgentFox: how many root pages this frame shows. A stamp is only exact
++  // when there is one.
++  uint32_t rootPages = 0;
+ 
+   // Sample async transforms on scrollable layers.
+   for (const auto& [_, mapData] : mApzcMap) {
+     AsyncPanZoomController* apzc = mapData.apzc;
+ 
++    if (aStamp && apzc->IsRootContent() && rootPages++ == 0) {
++      apzc->AgentFoxFillStamp(*aStamp);
++      aStamp->mRemote = apzc->GetGuid().mLayersId != mRootLayersId;
++    }
++
+     if (Maybe<CompositionPayload> payload = apzc->NotifyScrollSampling()) {
+       if (wrBridgeParent && aVsyncId) {
+         wrBridgeParent->AddPendingScrollPayload(*payload, *aVsyncId);
+@@ -986,6 +1003,10 @@ void APZCTreeManager::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+   }
+ 
+   aTxn.AppendTransformProperties(transforms);
++
++  if (aStamp && rootPages != 1) {
++    *aStamp = agentfox::ScrollStamp();
++  }
+ }
+ 
+ ParentLayerRect APZCTreeManager::ComputeClippedCompositionBounds(
+@@ -1544,6 +1565,22 @@ static bool HasNonLockModifier(Modifiers aModifiers) {
+ APZEventResult APZCTreeManager::ReceiveInputEvent(
+     InputData& aEvent, InputBlockCallback&& aCallback) {
+   APZThreadUtils::AssertOnControllerThread();
++
++  // AgentFox: after the pointer moved or a wheel went somewhere, tell the
++  // embedding host what the next wheel at the pointer will do.
++  struct AgentFoxRefresh {
++    APZCTreeManager* mManager;
++    bool mWanted;
++    ~AgentFoxRefresh() {
++      if (mWanted) {
++        mManager->AgentFoxRefreshVerdict();
++      }
++    }
++  } agentfoxRefresh{this, (aEvent.mInputType == MOUSE_INPUT ||
++                           aEvent.mInputType == SCROLLWHEEL_INPUT ||
++                           aEvent.mInputType == PANGESTURE_INPUT) &&
++                              agentfox::Enabled()};
++
+   InputHandlingState state{aEvent};
+ 
+   // Use a RAII class for updating the focus sequence number of this event
+@@ -1665,6 +1702,9 @@ APZEventResult APZCTreeManager::ReceiveInputEvent(
+                  ToString(wheelInput.mOrigin).c_str(), wheelInput.mDeltaX,
+                  wheelInput.mDeltaY);
+       state.mHit = GetTargetAPZC(wheelInput.mOrigin);
++      if (agentfoxRefresh.mWanted) {
++        mAgentFoxLastWheel = Some(wheelInput);
++      }
+ 
+       wheelInput.mHandledByAPZ = WillHandleInput(wheelInput);
+       if (!wheelInput.mHandledByAPZ) {
+@@ -2610,6 +2650,9 @@ void APZCTreeManager::ContentReceivedInputBlock(uint64_t aInputBlockId,
+   APZThreadUtils::AssertOnControllerThread();
+ 
+   mInputQueue->ContentReceivedInputBlock(aInputBlockId, aPreventDefault);
++  if (agentfox::Enabled()) {
++    AgentFoxRefreshVerdict();
++  }
+ }
+ 
+ void APZCTreeManager::SetTargetAPZC(
+@@ -2638,6 +2681,131 @@ void APZCTreeManager::SetTargetAPZC(
+     }
+   }
+   mInputQueue->SetConfirmedTargetApzc(aInputBlockId, target);
++  if (agentfox::Enabled()) {
++    AgentFoxRefreshVerdict();
++  }
++}
++
++void APZCTreeManager::AgentFoxRefreshVerdict() {
++  if (!APZThreadUtils::IsControllerThread()) {
++    APZThreadUtils::RunOnControllerThread(
++        NewRunnableMethod("layers::APZCTreeManager::AgentFoxRefreshVerdict",
++                          this, &APZCTreeManager::AgentFoxRefreshVerdict));
++    return;
++  }
++
++  agentfox::Verdict verdict;
++  const ScreenPoint pointer = GetCurrentMousePosition();
++  verdict.mPointerX = pointer.x;
++  verdict.mPointerY = pointer.y;
++
++  RefPtr<AsyncPanZoomController> root;
++  {
++    RecursiveMutexAutoLock lock(mTreeLock);
++    if (mRootContentApzcs.Length() == 1) {
++      root = mRootContentApzcs[0];
++    }
++  }
++  if (!root) {
++    // No single root page: the host must not predict.
++    agentfox::PublishVerdict(verdict);
++    return;
++  }
++
++  // One unit of wheel delta, the way the last real wheel was made, so the
++  // host scrolls by exactly what Gecko will.
++  Maybe<ScrollWheelInput> unit = mAgentFoxLastWheel;
++  if (unit) {
++    unit->mOrigin = pointer;
++    unit->mScrollSeriesNumber = 0;
++  }
++  verdict.mPredictable =
++      unit && StaticPrefs::general_smoothScroll() &&
++      StaticPrefs::general_smoothScroll_mouseWheel() &&
++      !StaticPrefs::general_smoothScroll_msdPhysics_enabled() &&
++      StaticPrefs::mousewheel_acceleration_start() < 0 &&
++      unit->mScrollMode == ScrollWheelInput::SCROLLMODE_SMOOTH &&
++      unit->mDeltaType == ScrollWheelInput::SCROLLDELTA_LINE;
++  if (unit) {
++    unit->mDeltaX = 1.0;
++    unit->mDeltaY = 1.0;
++    ParentLayerPoint line = root->AgentFoxWheelDelta(*unit);
++    verdict.mLineX = line.x;
++    verdict.mLineY = line.y;
++  }
++
++  HitTestResult hit = GetTargetAPZC(pointer);
++  if (hit.mTargetApzc && hit.mHitResult != CompositorHitTestInvisibleToHit) {
++    verdict.mCancelable =
++        !(hit.mHitResult & gfx::CompositorHitTestDispatchToContent).isEmpty();
++    RefPtr<const OverscrollHandoffChain> chain =
++        BuildOverscrollHandoffChain(hit.mTargetApzc);
++    static const struct {
++      uint8_t mBit;
++      double mX;
++      double mY;
++    } kDirections[] = {{1, 0, 1}, {2, 0, -1}, {4, 1, 0}, {8, -1, 0}};
++    for (const auto& direction : kDirections) {
++      // Which scroller a new wheel in this direction lands on, found the way
++      // the wheel block finds it.
++      ScrollWheelInput probe =
++          unit ? *unit
++               : ScrollWheelInput(TimeStamp::Now(), 0,
++                                  ScrollWheelInput::SCROLLMODE_SMOOTH,
++                                  ScrollWheelInput::SCROLLDELTA_LINE, pointer,
++                                  0, 0, false,
++                                  WheelDeltaAdjustmentStrategy::eNone);
++      probe.mDeltaX = direction.mX;
++      probe.mDeltaY = direction.mY;
++      ScrollDirections allowed;
++      RefPtr<AsyncPanZoomController> first =
++          chain->FindFirstScrollable(probe, &allowed);
++      if (first && first == root) {
++        verdict.mRoot |= direction.mBit;
++      }
++    }
++  }
++
++  if (WheelBlockState* block = mInputQueue->GetActiveWheelTransaction()) {
++    const bool rootAnswered = block->GetTargetApzc() == root &&
++                              block->IsReadyForHandling() &&
++                              !block->IsDefaultPrevented();
++    verdict.mTransaction = rootAnswered ? 1 : 2;
++  }
++
++  {
++    // Fixed and sticky boxes of the root page, relative to its viewport.
++    const ParentLayerRect bounds = root->GetCompositionBounds();
++    const ScrollableLayerGuid guid = root->GetGuid();
++    RecursiveMutexAutoLock lock(mTreeLock);
++    ForEachNode<ReverseIterator>(
++        mRootNode.get(), [&](HitTestingTreeNode* aNode) {
++          if (aNode->GetLayersId() != guid.mLayersId) {
++            return;
++          }
++          const bool fixed = aNode->GetFixedPosTarget() == guid.mScrollId;
++          const bool sticky = aNode->GetStickyPosTarget() == guid.mScrollId;
++          if (!fixed && !sticky) {
++            return;
++          }
++          gfx::Rect rect = aNode->GetTransform().ToUnknownMatrix().TransformBounds(
++              gfx::IntRectToRect(aNode->GetVisibleRect().ToUnknownRect()));
++          rect.MoveBy(-bounds.X(), -bounds.Y());
++          rect.RoundOut();
++          agentfox::Box box;
++          box.mX = int32_t(rect.X());
++          box.mY = int32_t(rect.Y());
++          box.mWidth = int32_t(rect.Width());
++          box.mHeight = int32_t(rect.Height());
++          nsTArray<agentfox::Box>& boxes =
++              fixed ? verdict.mFixed : verdict.mSticky;
++          if (box.mWidth > 0 && box.mHeight > 0 && boxes.Length() < 16) {
++            boxes.AppendElement(box);
++          }
++        });
++  }
++
++  agentfox::PublishVerdict(verdict);
+ }
+ 
+ void APZCTreeManager::UpdateZoomConstraints(
+diff --git a/gfx/layers/apz/src/APZCTreeManager.h b/gfx/layers/apz/src/APZCTreeManager.h
+index 4a4625c..f3aabf6 100644
+--- a/gfx/layers/apz/src/APZCTreeManager.h
++++ b/gfx/layers/apz/src/APZCTreeManager.h
+@@ -34,6 +34,7 @@
+ #include "nsCOMPtr.h"                // for already_AddRefed
+ #include "nsTArray.h"
+ #include "VsyncSource.h"
++#include "InputData.h"  // for ScrollWheelInput
+ 
+ namespace mozilla {
+ class MultiTouchInput;
+@@ -69,6 +70,9 @@ class WebRenderScrollDataWrapper;
+ struct AncestorTransform;
+ struct ScrollThumbData;
+ struct ZoomTarget;
++namespace agentfox {
++struct ScrollStamp;
++}  // namespace agentfox
+ 
+ /**
+  * ****************** NOTE ON LOCK ORDERING IN APZ **************************
+@@ -204,7 +208,14 @@ class APZCTreeManager : public IAPZCTreeManager, public APZInputBridge {
+    */
+   void SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+                           wr::TransactionWrapper& aTxn,
+-                          const SampleTime& aSampleTime);
++                          const SampleTime& aSampleTime,
++                          agentfox::ScrollStamp* aStamp = nullptr);
++
++  /**
++   * AgentFox: tell an embedding host whether a wheel at the pointer moves
++   * the root page right now. Any thread; runs on the controller thread.
++   */
++  void AgentFoxRefreshVerdict();
+ 
+   /**
+    * Refer to the documentation of APZInputBridge::ReceiveInputEvent() and
+@@ -886,6 +897,9 @@ class APZCTreeManager : public IAPZCTreeManager, public APZInputBridge {
+    * pointer should always be valid.
+    */
+   APZSampler* MOZ_NON_OWNING_REF mSampler;
++  /* AgentFox: the last wheel APZ received, so the host learns how far one
++   * unit of wheel delta scrolls. Controller thread only. */
++  Maybe<ScrollWheelInput> mAgentFoxLastWheel;
+   /* Pointer to the APZUpdater instance that is bound to this APZCTreeManager.
+    * The updater has a RefPtr to this class, and this non-owning raw pointer
+    * back to the APZUpdater is nulled out in the updater's destructor, so this
+diff --git a/gfx/layers/apz/src/APZSampler.cpp b/gfx/layers/apz/src/APZSampler.cpp
+index 3677a8a..0777455 100644
+--- a/gfx/layers/apz/src/APZSampler.cpp
++++ b/gfx/layers/apz/src/APZSampler.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "AsyncPanZoomController.h"
+ #include "mozilla/ClearOnShutdown.h"
++#include "mozilla/layers/AgentFoxScroll.h"
+ #include "mozilla/layers/APZThreadUtils.h"
+ #include "mozilla/layers/APZUtils.h"
+ #include "mozilla/layers/CompositorThread.h"
+@@ -95,7 +96,20 @@ void APZSampler::SampleForWebRender(const Maybe<VsyncId>& aVsyncId,
+     SampleTime now = SampleTime::FromNow();
+     sampleTime = mSampleTime.IsNull() ? now : mSampleTime;
+   }
+-  mApz->SampleForWebRender(aVsyncId, aTxn, sampleTime);
++  // AgentFox: remember exactly where the root page is in this frame, for a
++  // host that slides the live picture ahead of the page.
++  agentfox::ScrollStamp stamp;
++  Maybe<wr::WrWindowId> windowId;
++  if (aVsyncId && agentfox::Enabled()) {
++    StaticMutexAutoLock lock(sWindowIdLock);
++    windowId = mWindowId;
++  }
++  mApz->SampleForWebRender(aVsyncId, aTxn, sampleTime,
++                           windowId ? &stamp : nullptr);
++  if (windowId) {
++    agentfox::RecordStamp(wr::AsUint64(*windowId), uint64_t(aVsyncId->mId),
++                          stamp);
++  }
+ }
+ 
+ AsyncTransform APZSampler::GetCurrentAsyncTransform(
+diff --git a/gfx/layers/apz/src/AgentFoxScroll.cpp b/gfx/layers/apz/src/AgentFoxScroll.cpp
+new file mode 100644
+index 0000000..f21b1d1
+--- /dev/null
++++ b/gfx/layers/apz/src/AgentFoxScroll.cpp
+@@ -0,0 +1,130 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "mozilla/layers/AgentFoxScroll.h"
++
++#include <stdlib.h>
++
++#include "mozilla/Atomics.h"
++#include "mozilla/StaticMutex.h"
++
++namespace mozilla {
++namespace layers {
++namespace agentfox {
++
++namespace {
++
++struct Entry {
++  uint64_t mWindow = 0;
++  uint64_t mVsync = 0;
++  ScrollStamp mStamp;
++};
++
++// A few frames are generated ahead of the one being rendered.
++constexpr size_t kEntries = 32;
++
++StaticMutex sMutex;
++Entry sEntries[kEntries] MOZ_GUARDED_BY(sMutex);
++size_t sNext MOZ_GUARDED_BY(sMutex) = 0;
++VerdictListener sListener MOZ_GUARDED_BY(sMutex) = nullptr;
++// Lives for the rest of the process once a verdict was published.
++Verdict* sLast MOZ_GUARDED_BY(sMutex) = nullptr;
++
++Atomic<int32_t, Relaxed> sEnabled(0);
++
++bool Same(const Verdict& aA, const Verdict& aB) {
++  return aA.mPointerX == aB.mPointerX && aA.mPointerY == aB.mPointerY &&
++         aA.mRoot == aB.mRoot && aA.mCancelable == aB.mCancelable &&
++         aA.mTransaction == aB.mTransaction && aA.mLineX == aB.mLineX &&
++         aA.mLineY == aB.mLineY && aA.mPredictable == aB.mPredictable &&
++         aA.mFixed == aB.mFixed && aA.mSticky == aB.mSticky;
++}
++
++void Copy(const Verdict& aFrom, Verdict& aTo) {
++  aTo.mPointerX = aFrom.mPointerX;
++  aTo.mPointerY = aFrom.mPointerY;
++  aTo.mRoot = aFrom.mRoot;
++  aTo.mCancelable = aFrom.mCancelable;
++  aTo.mTransaction = aFrom.mTransaction;
++  aTo.mLineX = aFrom.mLineX;
++  aTo.mLineY = aFrom.mLineY;
++  aTo.mPredictable = aFrom.mPredictable;
++  aTo.mFixed = aFrom.mFixed.Clone();
++  aTo.mSticky = aFrom.mSticky.Clone();
++}
++
++}  // namespace
++
++bool Enabled() {
++  int32_t enabled = sEnabled;
++  if (enabled == 0) {
++    // Racing first calls compute the same answer.
++    const char* path = getenv("AGENTFOX_VIDEO_SOCKET");
++    enabled = path && *path ? 1 : 2;
++    sEnabled = enabled;
++  }
++  return enabled == 1;
++}
++
++void RecordStamp(uint64_t aWindowId, uint64_t aVsyncId,
++                 const ScrollStamp& aStamp) {
++  StaticMutexAutoLock lock(sMutex);
++  Entry& entry = sEntries[sNext % kEntries];
++  entry.mWindow = aWindowId;
++  entry.mVsync = aVsyncId;
++  entry.mStamp = aStamp;
++  sNext++;
++}
++
++ScrollStamp StampFor(uint64_t aWindowId, uint64_t aVsyncId) {
++  StaticMutexAutoLock lock(sMutex);
++  const Entry* best = nullptr;
++  for (const Entry& entry : sEntries) {
++    // A repaint of the last frame has no vsync: it shows the newest stamp.
++    if (entry.mWindow != aWindowId || entry.mVsync == 0 ||
++        (aVsyncId != 0 && entry.mVsync > aVsyncId)) {
++      continue;
++    }
++    if (!best || entry.mVsync > best->mVsync) {
++      best = &entry;
++    }
++  }
++  return best ? best->mStamp : ScrollStamp();
++}
++
++void SetVerdictListener(VerdictListener aListener) {
++  StaticMutexAutoLock lock(sMutex);
++  sListener = aListener;
++}
++
++void PublishVerdict(const Verdict& aVerdict) {
++  VerdictListener listener;
++  {
++    StaticMutexAutoLock lock(sMutex);
++    if (sLast && Same(*sLast, aVerdict)) {
++      return;
++    }
++    if (!sLast) {
++      sLast = new Verdict();
++    }
++    Copy(aVerdict, *sLast);
++    listener = sListener;
++  }
++  if (listener) {
++    listener(aVerdict);
++  }
++}
++
++bool LastVerdict(Verdict* aOut) {
++  StaticMutexAutoLock lock(sMutex);
++  if (!sLast) {
++    return false;
++  }
++  Copy(*sLast, *aOut);
++  return true;
++}
++
++}  // namespace agentfox
++}  // namespace layers
++}  // namespace mozilla
+diff --git a/gfx/layers/apz/src/AsyncPanZoomController.cpp b/gfx/layers/apz/src/AsyncPanZoomController.cpp
+index 040471d..53112b2 100644
+--- a/gfx/layers/apz/src/AsyncPanZoomController.cpp
++++ b/gfx/layers/apz/src/AsyncPanZoomController.cpp
+@@ -67,6 +67,7 @@
+ #include "mozilla/gfx/Rect.h"               // for RoundedIn
+ #include "mozilla/gfx/ScaleFactor.h"        // for ScaleFactor
+ #include "mozilla/layers/APZThreadUtils.h"  // for AssertOnControllerThread, etc
++#include "mozilla/layers/AgentFoxScroll.h"  // for agentfox::ScrollStamp
+ #include "mozilla/layers/APZUtils.h"        // for AsyncTransform
+ #include "mozilla/layers/CompositorController.h"  // for CompositorController
+ #include "mozilla/layers/DirectionUtils.h"  // for GetAxis{Start,End,Length,Scale}
+@@ -2379,6 +2380,31 @@ CSSRect AsyncPanZoomController::GetCurrentScrollRangeInCssPixels() const {
+   return Metrics().CalculateScrollRange();
+ }
+ 
++void AsyncPanZoomController::AgentFoxFillStamp(
++    agentfox::ScrollStamp& aStamp) const {
++  RecursiveMutexAutoLock lock(mRecursiveMutex);
++  // The composited values: what this frame actually shows.
++  const CSSPoint offset = GetEffectiveScrollOffset(eForCompositing, lock);
++  const CSSRect range = Metrics().CalculateScrollRange();
++  const Maybe<CSSPoint> destination = GetCurrentAnimationDestination(lock);
++  aStamp.mValid = true;
++  aStamp.mZoom = GetEffectiveZoom(eForCompositing, lock).scale;
++  aStamp.mX = offset.x;
++  aStamp.mY = offset.y;
++  aStamp.mAnimating = destination.isSome();
++  aStamp.mDestX = destination ? destination->x : offset.x;
++  aStamp.mDestY = destination ? destination->y : offset.y;
++  aStamp.mMinX = range.X();
++  aStamp.mMinY = range.Y();
++  aStamp.mMaxX = range.XMost();
++  aStamp.mMaxY = range.YMost();
++  aStamp.mSnap = mScrollMetadata.GetSnapInfo().HasScrollSnapping();
++  aStamp.mHiddenX =
++      mScrollMetadata.GetOverflow().mOverflowX == StyleOverflow::Hidden;
++  aStamp.mHiddenY =
++      mScrollMetadata.GetOverflow().mOverflowY == StyleOverflow::Hidden;
++}
++
+ bool AsyncPanZoomController::AllowOneTouchPinch() const {
+   return StaticPrefs::apz_one_touch_pinch_enabled() &&
+          ZoomConstraintsAllowZoom();
+diff --git a/gfx/layers/apz/src/AsyncPanZoomController.h b/gfx/layers/apz/src/AsyncPanZoomController.h
+index df70504..9cce072 100644
+--- a/gfx/layers/apz/src/AsyncPanZoomController.h
++++ b/gfx/layers/apz/src/AsyncPanZoomController.h
+@@ -79,6 +79,9 @@ class GenericOverscrollEffect;
+ class AndroidSpecificState;
+ struct KeyboardScrollAction;
+ struct ZoomTarget;
++namespace agentfox {
++struct ScrollStamp;
++}  // namespace agentfox
+ 
+ namespace apz {
+ struct AsyncScrollThumbTransformer;
+@@ -1353,6 +1356,20 @@ class AsyncPanZoomController {
+    */
+   CSSRect GetCurrentScrollRangeInCssPixels() const;
+ 
++  /**
++   * AgentFox: where this page is in the frame being composited, its range,
++   * zoom, smooth scroll destination and what limits its scrolling.
++   */
++  void AgentFoxFillStamp(agentfox::ScrollStamp& aStamp) const;
++
++  /**
++   * AgentFox: what one wheel event scrolls here, as GetScrollWheelDelta does,
++   * for the host's wheel verdict.
++   */
++  ParentLayerPoint AgentFoxWheelDelta(const ScrollWheelInput& aEvent) const {
++    return GetScrollWheelDelta(aEvent);
++  }
++
+   bool AllowOneTouchPinch() const;
+ 
+  private:
+diff --git a/gfx/layers/moz.build b/gfx/layers/moz.build
+index dcee9ad..6295f63 100644
+--- a/gfx/layers/moz.build
++++ b/gfx/layers/moz.build
+@@ -78,6 +78,11 @@ EXPORTS.mozilla.gfx += [
+     "BuildConstants.h",
+ ]
+ 
++# AgentFox: the live picture's scroll stamps and wheel verdicts.
++EXPORTS.mozilla.layers += [
++    "apz/public/AgentFoxScroll.h",
++]
++
+ EXPORTS.mozilla.layers += [
+     "AnimationHelper.h",
+     "AnimationInfo.h",
+@@ -306,6 +311,10 @@ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "android":
+         "apz/src/AndroidVelocityTracker.cpp",
+     ]
+ 
++UNIFIED_SOURCES += [
++    "apz/src/AgentFoxScroll.cpp",
++]
++
+ UNIFIED_SOURCES += [
+     "AnimationHelper.cpp",
+     "AnimationInfo.cpp",
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 64db094..3e305dc 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -52,8 +52,19 @@ constexpr uint8_t kScale = 'Z';     // u8 percent, 10 to 100
+ constexpr uint8_t kHello = 'H';   // u8 version, u8 flags, encoder name
+ constexpr uint8_t kConfig = 'C';  // u16 width, u16 height, avcC record
+ constexpr uint8_t kFrame = 'F';   // u8 key, u16 w, u16 h, u64 captured, u64
+-                                  // encoded (CLOCK_MONOTONIC us), AVCC NALs
++                                  // encoded (CLOCK_MONOTONIC us), u16 length
++                                  // of the scroll block, the block, AVCC NALs
+ constexpr uint8_t kError = 'E';   // short reason
++constexpr uint8_t kVerdict = 'V';  // what a wheel at the pointer does
++constexpr uint8_t kVersion = 2;
++
++// Scroll block flags.
++constexpr uint8_t kStampValid = 1;
++constexpr uint8_t kStampRemote = 2;
++constexpr uint8_t kStampAnimating = 4;
++constexpr uint8_t kStampSnap = 8;
++constexpr uint8_t kStampHiddenX = 16;
++constexpr uint8_t kStampHiddenY = 32;
+ 
+ constexpr size_t kMaxQueuedBytes = 16 * 1024 * 1024;
+ constexpr int32_t kMinSide = 16;
+@@ -82,6 +93,11 @@ void PutU64(nsTArray<uint8_t>& aOut, uint64_t aValue) {
+   PutU32(aOut, uint32_t(aValue));
+   PutU32(aOut, uint32_t(aValue >> 32));
+ }
++void PutF32(nsTArray<uint8_t>& aOut, float aValue) {
++  uint32_t bits;
++  memcpy(&bits, &aValue, sizeof(bits));
++  PutU32(aOut, bits);
++}
+ uint32_t GetU16(const uint8_t* aIn) { return aIn[0] | (uint32_t(aIn[1]) << 8); }
+ uint32_t GetU32(const uint8_t* aIn) {
+   return GetU16(aIn) | (GetU16(aIn + 2) << 16);
+@@ -104,8 +120,59 @@ struct Picture {
+   RefPtr<gfx::DataSourceSurface> mSurface;
+   uint64_t mCaptureMicros = 0;
+   uint64_t mGeneration = 0;
++  // Where the root page was in this picture and the window rect it shows.
++  layers::agentfox::ScrollStamp mStamp;
++  gfx::IntRect mSource;
+ };
+ 
++// The scroll block of a frame: flags, f32 zoom, x, y, destination x, y,
++// range min x, y, max x, y (CSS px), then i32 source x, y, width, height
++// (window px).
++void PutStamp(nsTArray<uint8_t>& aOut, const Picture& aPicture) {
++  const layers::agentfox::ScrollStamp& stamp = aPicture.mStamp;
++  nsTArray<uint8_t> block;
++  block.AppendElement(uint8_t((stamp.mValid ? kStampValid : 0) |
++                              (stamp.mRemote ? kStampRemote : 0) |
++                              (stamp.mAnimating ? kStampAnimating : 0) |
++                              (stamp.mSnap ? kStampSnap : 0) |
++                              (stamp.mHiddenX ? kStampHiddenX : 0) |
++                              (stamp.mHiddenY ? kStampHiddenY : 0)));
++  for (float value : {stamp.mZoom, stamp.mX, stamp.mY, stamp.mDestX,
++                      stamp.mDestY, stamp.mMinX, stamp.mMinY, stamp.mMaxX,
++                      stamp.mMaxY}) {
++    PutF32(block, value);
++  }
++  for (int32_t value : {aPicture.mSource.x, aPicture.mSource.y,
++                        aPicture.mSource.width, aPicture.mSource.height}) {
++    PutU32(block, uint32_t(value));
++  }
++  PutU16(aOut, uint32_t(block.Length()));
++  aOut.AppendElements(block);
++}
++
++nsTArray<uint8_t> VerdictMessage(const layers::agentfox::Verdict& aVerdict) {
++  nsTArray<uint8_t> message = Message(kVerdict);
++  PutF32(message, aVerdict.mPointerX);
++  PutF32(message, aVerdict.mPointerY);
++  message.AppendElement(aVerdict.mRoot);
++  message.AppendElement(aVerdict.mCancelable ? 1 : 0);
++  message.AppendElement(aVerdict.mTransaction);
++  PutF32(message, aVerdict.mLineX);
++  PutF32(message, aVerdict.mLineY);
++  message.AppendElement(aVerdict.mPredictable ? 1 : 0);
++  message.AppendElement(uint8_t(aVerdict.mFixed.Length()));
++  message.AppendElement(uint8_t(aVerdict.mSticky.Length()));
++  for (const nsTArray<layers::agentfox::Box>* boxes :
++       {&aVerdict.mFixed, &aVerdict.mSticky}) {
++    for (const layers::agentfox::Box& box : *boxes) {
++      for (int32_t value : {box.mX, box.mY, box.mWidth, box.mHeight}) {
++        PutU32(message, uint32_t(value));
++      }
++    }
++  }
++  return message;
++}
++
+ class FlushEvent final : public RendererEvent {
+  public:
+   void Run(RenderThread& aRenderThread, wr::WindowId aWindowId) override {
+@@ -149,6 +216,7 @@ class Stream final {
+   void Grabbed(wr::WindowId aWindowId);
+   void Submit(Picture&& aPicture);
+   void Forget(wr::WindowId aWindowId);
++  void SendVerdict(const layers::agentfox::Verdict& aVerdict);
+ 
+  private:
+   explicit Stream(const char* aPath);
+@@ -168,7 +236,7 @@ class Stream final {
+   already_AddRefed<MediaDataEncoder> CreateEncoder(EncoderConfig& aConfig);
+   void Encode(Picture aPicture, bool aKeyframe);
+   void Encoded(MediaDataEncoder::EncodedData&& aData, gfx::IntSize aSize,
+-               uint64_t aCaptureMicros);
++               const Picture& aPicture);
+   void Failed(const MediaResult& aError);
+   void StopEncoder();
+ 
+@@ -238,6 +306,17 @@ Stream* Stream::Get() {
+                           PR_UNJOINABLE_THREAD, 0)) {
+         // Lives for the rest of the process with its connection thread.
+         sStream = stream.forget().take();
++        layers::agentfox::SetVerdictListener(
++            [](const layers::agentfox::Verdict& aVerdict) {
++              Stream* stream;
++              {
++                StaticMutexAutoLock lock(sStreamMutex);
++                stream = sStream;
++              }
++              if (stream) {
++                stream->SendVerdict(aVerdict);
++              }
++            });
+       }
+     }
+   }
+@@ -356,6 +435,7 @@ void Stream::Io() {
+       } else if (count > 0) {
+         input.AppendElements(buffer, size_t(count));
+         size_t used = 0;
++        bool started = false;
+         while (used < input.Length()) {
+           size_t need;
+           switch (input[used]) {
+@@ -373,9 +453,18 @@ void Stream::Io() {
+             break;
+           }
+           Apply(input.Elements() + used, need);
++          // A new encoder after 'K' starts a fresh decoder that needs the
++          // wheel answer again, the same as after 'S'.
++          started = started || input[used] == kStart ||
++                    input[used] == kKeyframe;
+           used += need;
+         }
+         input.RemoveElementsAt(0, std::min(used, input.Length()));
++        layers::agentfox::Verdict verdict;
++        if (started && layers::agentfox::LastVerdict(&verdict)) {
++          // A host that starts watching needs the current answer first.
++          SendVerdict(verdict);
++        }
+       }
+     }
+     while (!lost) {
+@@ -576,6 +665,16 @@ void Stream::Submit(Picture&& aPicture) {
+       "AgentFoxVideo::EncodeNext", [self]() { self->EncodeNext(); }));
+ }
+ 
++void Stream::SendVerdict(const layers::agentfox::Verdict& aVerdict) {
++  {
++    MutexAutoLock lock(mMutex);
++    if (!mActive) {
++      return;
++    }
++  }
++  Queue(VerdictMessage(aVerdict), false);
++}
++
+ void Stream::Queue(nsTArray<uint8_t>&& aMessage, bool aDroppable) {
+   Seal(aMessage);
+   {
+@@ -666,7 +765,7 @@ void Stream::EncodeNext() {
+         nsAutoCString unused;
+         self->mHardware = self->mEncoder->IsHardwareAccelerated(unused);
+         nsTArray<uint8_t> hello = Message(kHello);
+-        hello.AppendElement(1);
++        hello.AppendElement(kVersion);
+         hello.AppendElement(self->mHardware ? kHardware : 0);
+         nsAutoCString name(self->mEncoder->GetDescriptionName());
+         hello.AppendElements(reinterpret_cast<const uint8_t*>(name.get()),
+@@ -727,12 +826,13 @@ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+   }
+   mBusy = true;
+   RefPtr<Stream> self = this;
+-  uint64_t captured = aPicture.mCaptureMicros;
++  Picture stamp{nullptr, aPicture.mCaptureMicros, aPicture.mGeneration,
++                aPicture.mStamp, aPicture.mSource};
+   mEncoder->Encode(frame)->Then(
+       mQueue, __func__,
+-      [self, size, captured](MediaDataEncoder::EncodedData aData) {
++      [self, size, stamp](MediaDataEncoder::EncodedData aData) {
+         self->mBusy = false;
+-        self->Encoded(std::move(aData), size, captured);
++        self->Encoded(std::move(aData), size, stamp);
+         self->EncodeNext();
+       },
+       [self](const MediaResult& aError) {
+@@ -743,7 +843,7 @@ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+ }
+ 
+ void Stream::Encoded(MediaDataEncoder::EncodedData&& aData, gfx::IntSize aSize,
+-                     uint64_t aCaptureMicros) {
++                     const Picture& aPicture) {
+   uint64_t encoded = MonotonicMicros();
+   for (const RefPtr<MediaRawData>& data : aData) {
+     if (data->mKeyframe && data->mExtraData &&
+@@ -763,8 +863,9 @@ void Stream::Encoded(MediaDataEncoder::EncodedData&& aData, gfx::IntSize aSize,
+     frame.AppendElement(data->mKeyframe ? 1 : 0);
+     PutU16(frame, uint32_t(aSize.width));
+     PutU16(frame, uint32_t(aSize.height));
+-    PutU64(frame, aCaptureMicros);
++    PutU64(frame, aPicture.mCaptureMicros);
+     PutU64(frame, encoded);
++    PutStamp(frame, aPicture);
+     frame.AppendElements(data->Data(), data->Size());
+     Queue(std::move(frame), !data->mKeyframe);
+   }
+@@ -847,8 +948,11 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+       buffer.width, buffer.height, ImageFormat::BGRA8, &shot.width,
+       &shot.height);
+ 
+-  mPending.AppendElement(
+-      Pending{handle, shot, MonotonicMicros(), generation, mFrame});
++  mPending.AppendElement(Pending{
++      handle, shot, MonotonicMicros(), generation, mFrame,
++      layers::agentfox::StampFor(wr::AsUint64(aRenderer->GetWindowId()),
++                                 mVsync),
++      source});
+   stream->Grabbed(aRenderer->GetWindowId());
+ }
+ 
+@@ -903,7 +1007,8 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+     }
+     if (stream) {
+       stream->Submit(Picture{surface, pending.mCaptureMicros,
+-                             pending.mGeneration});
++                             pending.mGeneration, pending.mStamp,
++                             pending.mSource});
+     }
+   }
+   mPending = std::move(keep);
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
+index 65d1fd7..da5adea 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.h
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
+@@ -6,6 +6,7 @@
+ #define mozilla_webrender_AgentFoxVideoStream_h
+ 
+ #include "mozilla/TimeStamp.h"
++#include "mozilla/layers/AgentFoxScroll.h"
+ #include "mozilla/gfx/Point.h"
+ #include "mozilla/webrender/webrender_ffi.h"
+ #include "mozilla/webrender/WebRenderTypes.h"
+@@ -39,6 +40,8 @@ class VideoStreamGrabber final {
+   /** Maps every grabbed picture, for a window that stopped changing. */
+   void Flush(RendererOGL* aRenderer);
+   void Destroy(RendererOGL* aRenderer);
++  /** The vsync of the frame about to be rendered, for its scroll stamp. */
++  void SetVsync(uint64_t aVsync) { mVsync = aVsync; }
+ 
+  private:
+   struct Pending {
+@@ -47,11 +50,14 @@ class VideoStreamGrabber final {
+     uint64_t mCaptureMicros;
+     uint64_t mGeneration;
+     uint64_t mFrame;
++    layers::agentfox::ScrollStamp mStamp;
++    gfx::IntRect mSource;
+   };
+   void Process(RendererOGL* aRenderer, bool aAll);
+ 
+   nsTArray<Pending> mPending;
+   uint64_t mFrame = 0;
++  uint64_t mVsync = 0;
+ };
+ 
+ }  // namespace wr
+diff --git a/gfx/webrender_bindings/RenderThread.cpp b/gfx/webrender_bindings/RenderThread.cpp
+index 729c049..54f1e03 100644
+--- a/gfx/webrender_bindings/RenderThread.cpp
++++ b/gfx/webrender_bindings/RenderThread.cpp
+@@ -846,6 +846,7 @@ void RenderThread::UpdateAndRender(
+ 
+   wr::RenderedFrameId latestFrameId;
+   if (render) {
++    renderer->SetVideoVsync(uint64_t(aStartId.mId));
+     latestFrameId = renderer->UpdateAndRender(aReadbackSize, aReadbackFormat,
+                                               aReadbackBuffer, aNeedsYFlip,
+                                               aParams, aStats);
+diff --git a/gfx/webrender_bindings/RendererOGL.h b/gfx/webrender_bindings/RendererOGL.h
+index b92d60f..7a7e77d 100644
+--- a/gfx/webrender_bindings/RendererOGL.h
++++ b/gfx/webrender_bindings/RendererOGL.h
+@@ -189,6 +189,12 @@ class RendererOGL {
+   RendererScreenshotGrabber mScreenshotGrabber;
+   VideoStreamGrabber mVideoGrabber;
+ 
++ public:
++  /** AgentFox: the vsync of the frame about to be rendered. */
++  void SetVideoVsync(uint64_t aVsync) { mVideoGrabber.SetVsync(aVsync); }
++
++ protected:
++
+   // The id of the root WebRender pipeline.
+   //
+   // All other pipelines are considered content.
+diff --git a/gfx/webrender_bindings/WebRenderAPI.cpp b/gfx/webrender_bindings/WebRenderAPI.cpp
+index 1ffce63..5f3f875 100644
+--- a/gfx/webrender_bindings/WebRenderAPI.cpp
++++ b/gfx/webrender_bindings/WebRenderAPI.cpp
+@@ -1633,6 +1633,15 @@ void DisplayListBuilder::PushIFrame(const LayoutDeviceRect& aDevPxBounds,
+                                     bool aIsBackfaceVisible,
+                                     PipelineId aPipeline,
+                                     bool aIgnoreMissingPipeline) {
++  PushIFrame(aDevPxBounds, aDevPxBounds, aIsBackfaceVisible, aPipeline,
++             aIgnoreMissingPipeline);
++}
++
++void DisplayListBuilder::PushIFrame(const LayoutDeviceRect& aDevPxBounds,
++                                    const LayoutDeviceRect& aDevPxClip,
++                                    bool aIsBackfaceVisible,
++                                    PipelineId aPipeline,
++                                    bool aIgnoreMissingPipeline) {
+   // If the incoming bounds size has decimals (As it could when zoom is
+   // involved), and is pushed straight through here, the compositor would end up
+   // calculating the destination rect to paint the rendered iframe into
+@@ -1646,7 +1655,17 @@ void DisplayListBuilder::PushIFrame(const LayoutDeviceRect& aDevPxBounds,
+   snapped.SizeTo(LayoutDeviceSize(br.x - tl.x, br.y - tl.y));
+ 
+   const auto bounds = wr::ToLayoutRect(snapped);
+-  wr_dp_push_iframe(mWrState, bounds, bounds, aIsBackfaceVisible,
++  // The clip snaps the same way; it is the bounds unless a page shows past
++  // its edges.
++  auto clipRect = aDevPxClip;
++  const auto clipTl = clipRect.TopLeft().Round();
++  const auto clipBr = clipRect.BottomRight().Round();
++  clipRect = LayoutDeviceRect(clipTl.x, clipTl.y, clipBr.x - clipTl.x,
++                              clipBr.y - clipTl.y);
++  const auto clip = aDevPxClip.IsEqualEdges(aDevPxBounds)
++                        ? bounds
++                        : wr::ToLayoutRect(clipRect);
++  wr_dp_push_iframe(mWrState, bounds, clip, aIsBackfaceVisible,
+                     &mCurrentSpaceAndClipChain, aPipeline,
+                     aIgnoreMissingPipeline);
+ }
+diff --git a/gfx/webrender_bindings/WebRenderAPI.h b/gfx/webrender_bindings/WebRenderAPI.h
+index c89a1ca..9dc21fd 100644
+--- a/gfx/webrender_bindings/WebRenderAPI.h
++++ b/gfx/webrender_bindings/WebRenderAPI.h
+@@ -750,6 +750,10 @@ class DisplayListBuilder final {
+ 
+   void PushIFrame(const LayoutDeviceRect& aDevPxBounds, bool aIsBackfaceVisible,
+                   wr::PipelineId aPipeline, bool aIgnoreMissingPipeline);
++  // AgentFox: an iframe shown through a clip larger than its bounds.
++  void PushIFrame(const LayoutDeviceRect& aDevPxBounds,
++                  const LayoutDeviceRect& aDevPxClip, bool aIsBackfaceVisible,
++                  wr::PipelineId aPipeline, bool aIgnoreMissingPipeline);
+ 
+   // XXX WrBorderSides are passed with Range.
+   // It is just to bypass compiler bug. See Bug 1357734.
+diff --git a/layout/generic/ScrollContainerFrame.cpp b/layout/generic/ScrollContainerFrame.cpp
+index 63eafcb..2f33394 100644
+--- a/layout/generic/ScrollContainerFrame.cpp
++++ b/layout/generic/ScrollContainerFrame.cpp
+@@ -93,6 +93,7 @@
+ #include "nsIScrollbarMediator.h"
+ #include "nsIXULRuntime.h"
+ #include "nsLayoutUtils.h"
++#include "nsXULAppAPI.h"
+ #include "nsListControlFrame.h"
+ #include "nsNameSpaceManager.h"
+ #include "nsNodeInfoManager.h"
+@@ -4081,6 +4082,20 @@ void ScrollContainerFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
+     }
+   }
+ 
++  // AgentFox: an embedding host shows a little of the page past the top and
++  // bottom of the viewport, so it can move the picture before the next frame
++  // arrives. Only the painted clip grows; the viewport, layout, hit testing
++  // and everything scripts can measure stay the same.
++  if (isRootContent && XRE_IsContentProcess() &&
++      aBuilder->IsPaintingToWindow()) {
++    const int32_t overscan = StaticPrefs::layout_agentfox_overscan();
++    if (overscan > 0) {
++      const nscoord margin = nsPresContext::CSSPixelsToAppUnits(overscan);
++      scrollPortClip.Inflate(0, margin);
++      clipRect.Inflate(0, margin);
++    }
++  }
++
+   {
+     DisplayListClipState::AutoSaveRestore paddingBoxClipState(aBuilder);
+     // The border radius goes around the padding box. This usually matches the
+diff --git a/layout/generic/nsSubDocumentFrame.cpp b/layout/generic/nsSubDocumentFrame.cpp
+index aeb1d63..a5cdc74 100644
+--- a/layout/generic/nsSubDocumentFrame.cpp
++++ b/layout/generic/nsSubDocumentFrame.cpp
+@@ -31,6 +31,8 @@
+ #include "nsFrameSetFrame.h"
+ #include "nsGenericHTMLElement.h"
+ #include "nsGkAtoms.h"
++#include "nsXULAppAPI.h"
++#include "mozilla/dom/Element.h"
+ #include "nsIContentInlines.h"
+ #include "nsIDocShell.h"
+ #include "nsIDocumentViewer.h"
+@@ -321,6 +323,33 @@ static void WrapBackgroundColorInOwnLayer(nsDisplayListBuilder* aBuilder,
+   }
+ }
+ 
++// AgentFox: how far past its top and bottom edges the selected tab's page is
++// shown, for an embedding host that moves the picture ahead of the page. The
++// page paints over the toolbars above it and a spacer below it; its viewport
++// and everything scripts can measure stay the same.
++static nsMargin AgentFoxOverscan(const nsIFrame* aFrame) {
++  const int32_t overscan = StaticPrefs::layout_agentfox_overscan();
++  if (overscan <= 0 || !XRE_IsParentProcess()) {
++    return nsMargin();
++  }
++  nsIContent* content = aFrame->GetContent();
++  if (!content || !content->IsXULElement(nsGkAtoms::browser) ||
++      !content->AsElement()->HasAttribute(u"agentfox-overscan"_ns)) {
++    return nsMargin();
++  }
++  const nsIFrame* root = aFrame->PresShell()->GetRootFrame();
++  if (!root) {
++    return nsMargin();
++  }
++  const nsRect box =
++      aFrame->GetContentRectRelativeToSelf() + aFrame->GetOffsetTo(root);
++  const nscoord want = nsPresContext::CSSPixelsToAppUnits(overscan);
++  const nscoord top = std::clamp(box.y, 0, want);
++  const nscoord bottom =
++      std::clamp(root->GetSize().height - box.YMost(), 0, want);
++  return nsMargin(top, 0, bottom, 0);
++}
++
+ void nsSubDocumentFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
+                                           const nsDisplayListSet& aLists) {
+   if (!IsVisibleForPainting()) {
+@@ -368,7 +397,16 @@ void nsSubDocumentFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
+     // We're the subdoc for <browser remote="true"> and it has
+     // painted content.  Display its shadow layer tree.
+     DisplayListClipState::AutoSaveRestore clipState(aBuilder);
+-    clipState.ClipContainingBlockDescendantsToContentBox(aBuilder, this);
++    const nsMargin overscan =
++        aBuilder->IsPaintingToWindow() ? AgentFoxOverscan(this) : nsMargin();
++    if (overscan.IsAllZero()) {
++      clipState.ClipContainingBlockDescendantsToContentBox(aBuilder, this);
++    } else {
++      nsRect box =
++          GetContentRectRelativeToSelf() + aBuilder->ToReferenceFrame(this);
++      box.Inflate(overscan);
++      clipState.ClipContainingBlockDescendants(box, nullptr);
++    }
+ 
+     aLists.Content()->AppendNewToTop<nsDisplayRemote>(aBuilder, this);
+     return;
+@@ -1273,7 +1311,20 @@ bool nsDisplayRemote::CreateWebRenderCommands(
+   auto rect = LayoutDeviceRect::FromAppUnits(destRect, auPerDevPixel);
+   rect += mOffset;
+ 
+-  aBuilder.PushIFrame(rect, !BackfaceIsHidden(),
++  // AgentFox: the page shows past its edges when the host asked for it.
++  LayoutDeviceRect clip = rect;
++  const nsMargin overscan = aDisplayListBuilder->IsPaintingToWindow()
++                                ? AgentFoxOverscan(mFrame)
++                                : nsMargin();
++  if (!overscan.IsAllZero()) {
++    const float top = NSAppUnitsToFloatPixels(overscan.top, auPerDevPixel);
++    const float bottom =
++        NSAppUnitsToFloatPixels(overscan.bottom, auPerDevPixel);
++    clip = LayoutDeviceRect(rect.X(), rect.Y() - top, rect.Width(),
++                            rect.Height() + top + bottom);
++  }
++
++  aBuilder.PushIFrame(rect, clip, !BackfaceIsHidden(),
+                       mozilla::wr::AsPipelineId(mPaintData.mLayersId),
+                       /*ignoreMissingPipelines*/ true);
+ 
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index b96e9d0..b1df5be 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -10166,6 +10166,13 @@
+ # Prefs starting with "layout."
+ #---------------------------------------------------------------------------
+ 
++# AgentFox: CSS pixels of the selected tab's page shown past the top and
++# bottom of its viewport, for an embedding host. 0 shows none.
++- name: layout.agentfox.overscan
++  type: RelaxedAtomicInt32
++  value: 0
++  mirror: always
++
+ # Debug-only pref to force enable the AccessibleCaret. If you want to
+ # control AccessibleCaret by mouse, you'll need to set
+ # "layout.accessiblecaret.hide_carets_for_mouse_input" to false.
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs
+index c075716..3db0549 100644
+--- a/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/agentfox/view.sys.mjs
+@@ -28,6 +28,10 @@ const MAX_WHEEL_PIXELS = 10000;
+ const NATIVE_INPUT_TIMEOUT_MS = 2000;
+ // One wheel notch scrolls three lines of about nineteen CSS pixels.
+ const NOTCH_PIXELS = 57;
++// Most CSS pixels of page an embedding host may show past the viewport.
++const MAX_OVERSCAN = 512;
++const OVERSCAN_ATTRIBUTE = "agentfox-overscan";
++const OVERSCAN_PREF = "layout.agentfox.overscan";
+ const PAN_PHASES = new Map([
+   ["begin", 0],
+   ["update", 1],
+@@ -36,6 +40,8 @@ const PAN_PHASES = new Map([
+ 
+ class ViewModule extends RootBiDiModule {
+   #changeTimer = null;
++  #overscan = 0;
++  #overscanSheets = new Map();
+   #watched = new Set();
+   #windows = new Set();
+ 
+@@ -60,7 +66,10 @@ class ViewModule extends RootBiDiModule {
+     }
+   }
+ 
+-  handleEvent() {
++  handleEvent(event) {
++    if (event?.type === "TabSelect" && this.#overscan > 0) {
++      this.#markOverscan(event.target?.ownerGlobal);
++    }
+     if (this.#changeTimer !== null) {
+       return;
+     }
+@@ -123,6 +132,84 @@ class ViewModule extends RootBiDiModule {
+     };
+   }
+ 
++  /**
++   * Show "margin" CSS pixels of the selected tab's page past the top and
++   * bottom of its viewport, over the toolbars above it and a spacer of that
++   * height below it, so an embedding host can move the picture ahead of the
++   * page. The viewport, its size and everything a page can measure stay the
++   * same. 0 turns it off. The host keeps the page the size it wants by
++   * resizing the window; the spacer is part of the window's frame.
++   */
++  overscan(options = {}) {
++    const { margin } = options;
++    lazy.assert.integer(
++      margin,
++      lazy.pprint`Expected "margin" to be an integer, got ${margin}`
++    );
++    lazy.assert.that(
++      value => value >= 0 && value <= MAX_OVERSCAN,
++      `Expected "margin" to be between 0 and ${MAX_OVERSCAN}`
++    )(margin);
++    this.#overscan = margin;
++    Services.prefs.setIntPref(OVERSCAN_PREF, margin);
++    for (const win of Services.wm.getEnumerator("navigator:browser")) {
++      this.#styleOverscan(win);
++      this.#markOverscan(win);
++    }
++    this.watch();
++    return { margin };
++  }
++
++  #styleOverscan(win) {
++    const utils = win.windowUtils;
++    const old = this.#overscanSheets.get(win);
++    if (old) {
++      try {
++        utils.removeSheetUsingURIString(old, utils.AGENT_SHEET);
++      } catch {}
++      this.#overscanSheets.delete(win);
++    }
++    if (this.#overscan <= 0) {
++      return;
++    }
++    // The page paints over the toolbars, so its box goes above them.
++    const css =
++      `#browser { margin-bottom: ${this.#overscan}px !important; ` +
++      "position: relative !important; z-index: 2147483000 !important; }";
++    const uri = "data:text/css;charset=utf-8," + encodeURIComponent(css);
++    try {
++      utils.loadSheetUsingURIString(uri, utils.AGENT_SHEET);
++      this.#overscanSheets.set(win, uri);
++    } catch {}
++  }
++
++  #markOverscan(win) {
++    const selected = win?.gBrowser?.selectedBrowser;
++    if (!selected) {
++      return;
++    }
++    for (const browser of win.gBrowser.browsers) {
++      if (browser !== selected || this.#overscan <= 0) {
++        browser.removeAttribute(OVERSCAN_ATTRIBUTE);
++      }
++    }
++    if (this.#overscan <= 0) {
++      return;
++    }
++    selected.setAttribute(OVERSCAN_ATTRIBUTE, "");
++    // Nothing between the page and #browser may clip what it paints past
++    // its edges.
++    const top = win.document.getElementById("browser");
++    for (
++      let node = selected.parentElement;
++      node && node !== top?.parentElement;
++      node = node.parentElement
++    ) {
++      node.style.setProperty("overflow", "visible", "important");
++      node.style.setProperty("contain", "none", "important");
++    }
++  }
++
+   /**
+    * Mute or unmute one tab, as its tab-strip speaker button does.
+    */
+@@ -233,14 +320,24 @@ class ViewModule extends RootBiDiModule {
+       const rect = browser.getBoundingClientRect();
+       const left = Math.round(rect.left * dpr);
+       const top = Math.round(rect.top * dpr);
++      const bottom = Math.round(rect.bottom * dpr);
++      const windowHeight = Math.round(win.innerHeight * dpr);
++      // The rows of page painted past the viewport, clamped the way the
++      // engine clamps its clip: never past the window.
++      const margin =
++        this.#overscan > 0 && browser.hasAttribute(OVERSCAN_ATTRIBUTE)
++          ? Math.round(this.#overscan * dpr)
++          : 0;
+       return {
+         x: left,
+         y: top,
+         width: Math.round(rect.right * dpr) - left,
+-        height: Math.round(rect.bottom * dpr) - top,
++        height: bottom - top,
+         windowWidth: Math.round(win.innerWidth * dpr),
+-        windowHeight: Math.round(win.innerHeight * dpr),
++        windowHeight,
+         scale: dpr,
++        overscanTop: Math.max(0, Math.min(margin, top)),
++        overscanBottom: Math.max(0, Math.min(margin, windowHeight - bottom)),
+       };
+     } catch {
+       return null;

@@ -1,0 +1,93 @@
+From 5169575ff95f1bfe5d55e97371fb92095c8bc33d Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:58:28 +0600
+Subject: [PATCH] Keep Remote Agent listener status false for private pipes
+
+---
+ remote/components/RemoteAgent.sys.mjs          | 15 ++++++++++++---
+ remote/components/nsIRemoteAgent.idl           |  8 +++++++-
+ security/manager/ssl/nsCertOverrideService.cpp |  5 +++++
+ 3 files changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/remote/components/RemoteAgent.sys.mjs b/remote/components/RemoteAgent.sys.mjs
+index 1f35128..d0d1b4b 100644
+--- a/remote/components/RemoteAgent.sys.mjs
++++ b/remote/components/RemoteAgent.sys.mjs
+@@ -127,13 +127,18 @@ class RemoteAgentParentProcess {
+     return this.#host;
+   }
+ 
++  get pipeActive() {
++    return this.#pipe !== null;
++  }
++
+   get port() {
+     return this.#port;
+   }
+ 
+   get running() {
+-    return this.#pipe !== null ||
+-      (!!this.#server && !this.#server.isStopped());
++    // This is the state of the public Remote Agent listener. Gecko's
++    // webdriver flag, update service and translation service consume it.
++    return !!this.#server && !this.#server.isStopped();
+   }
+ 
+   get scheme() {
+@@ -384,7 +389,7 @@ class RemoteAgentParentProcess {
+   }
+ 
+   async #stop() {
+-    if (!this.running) {
++    if (!this.running && !this.#pipe) {
+       return;
+     }
+ 
+@@ -568,6 +573,10 @@ class RemoteAgentParentProcess {
+ }
+ 
+ class RemoteAgentContentProcess {
++  get pipeActive() {
++    return false;
++  }
++
+   get running() {
+     return Services.cpmm.sharedData.get(SHARED_DATA_ACTIVE_KEY) ?? false;
+   }
+diff --git a/remote/components/nsIRemoteAgent.idl b/remote/components/nsIRemoteAgent.idl
+index c51e8d0..ec80615 100644
+--- a/remote/components/nsIRemoteAgent.idl
++++ b/remote/components/nsIRemoteAgent.idl
+@@ -18,9 +18,15 @@
+ interface nsIRemoteAgent : nsISupports
+ {
+   /**
+-   * Indicates whether the Remote Agent is running.
++   * Indicates whether the Remote Agent is listening on a socket.
+    */
+   readonly attribute boolean running;
++
++  /**
++   * Parent-only: whether an inherited control pipe is active. Use only for
++   * explicit privileged commands that require an authorized controller.
++   */
++  readonly attribute boolean pipeActive;
+ };
+ 
+ %{C++
+diff --git a/security/manager/ssl/nsCertOverrideService.cpp b/security/manager/ssl/nsCertOverrideService.cpp
+index 068d970..b5808ec 100644
+--- a/security/manager/ssl/nsCertOverrideService.cpp
++++ b/security/manager/ssl/nsCertOverrideService.cpp
+@@ -641,6 +641,11 @@ static bool IsDebugger() {
+     if (remoteAgentRunning) {
+       return true;
+     }
++    bool pipeActive = false;
++    agent->GetPipeActive(&pipeActive);
++    if (pipeActive) {
++      return true;
++    }
+   }
+ #endif
+ 

@@ -1,0 +1,23 @@
+/* The phone editor, after the design mock: the open file as the top bar's
+   title, the open files in a sheet behind Files, touch-sized rows. */
+.kanto-source-editor[data-phone=true] { --phone-touch: max(44px, calc(44px / var(--ui-scale, 1))); }
+.kanto-editor-phonebar { gap: 4px; padding-inline: 4px; }
+.kanto-editor-phonebar h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; color: var(--kanto-text-primary); font-size: 15px; font-weight: 600; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.kanto-editor-phonebar-icon { display: grid; flex: none; place-items: center; width: var(--phone-touch); height: var(--phone-touch); padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--kanto-text-primary); }
+.kanto-editor-phonebar-icon:disabled { opacity: .45; }
+.kanto-editor-phonebar > h2:first-child { padding-left: var(--phone-touch); }
+.kanto-source-editor[data-phone=true] .kanto-editor-tree { padding-bottom: 0; }
+.kanto-source-editor[data-phone=true] .kanto-editor-layout[data-tree=open] .kanto-editor-main > :not(.kanto-editor-phonebar) { visibility: hidden; }
+.kanto-source-editor[data-phone=true] .kanto-editor-layout[data-tree=open] .kanto-editor-tree { top: calc(var(--phone-touch) + 1px); }
+.kanto-source-editor[data-phone=true] .kanto-explorer-tools { flex-wrap: wrap; }
+.kanto-source-editor[data-phone=true] :is(.kanto-tree-row, .kanto-history-row, .kanto-segmented > button, .kanto-history-more) { min-height: var(--phone-touch); }
+.kanto-source-editor[data-phone=true] .kanto-editor-icon { min-width: var(--phone-touch); min-height: var(--phone-touch); }
+.kanto-source-editor[data-phone=true] .kanto-history-row { flex: none; line-height: 1.5; }
+.kanto-source-editor[data-phone=true] .kanto-history-message { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.kanto-source-editor[data-phone=true] .kanto-editor-status { gap: 8px; min-height: var(--phone-touch); padding: 0 12px env(safe-area-inset-bottom, 0px); font-size: 12px; }
+.kanto-source-editor[data-phone=true] .kanto-editor-status .grow,
+.kanto-source-editor[data-phone=true] .kanto-editor-status .kanto-editor-cursor { display: none; }
+.kanto-editor-language-trigger { min-width: var(--phone-touch); min-height: var(--phone-touch); margin-left: auto; padding: 0 4px; border: 0; background: transparent; color: var(--kanto-text-secondary); font: inherit; }
+.kanto-editor-sheet-title { margin: 0 0 8px; padding: 0 4px; color: var(--kanto-text-primary); font-size: 15px; font-weight: 600; }
+.kanto-editor-sheet-empty { padding: 12px 4px; color: var(--kanto-text-muted); font-size: 13px; }
+.kanto-editor-sheet-check { display: inline-flex; flex: none; margin-left: auto; color: var(--kanto-text-primary); }

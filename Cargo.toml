@@ -1,0 +1,142 @@
+[workspace]
+resolver = "2"
+members = [
+    "frontends/cli",
+    "frontends/client",
+    "frontends/live",
+    "frontends/shared",
+    "frontends/video",
+    "shared/contracts",
+    "shared/platform",
+    "backend/runtime",
+    "backend/browser-input",
+    "backend/api",
+    "backend/daemon",
+    "frontends/graphical/shared",
+    "frontends/graphical/web",
+    "frontends/native/browser-latency",
+    "shared/transport/iroh",
+    "agentfox",
+]
+# Built by the AgentFox engine build with its own lock file.
+exclude = ["agentfox/engine/adblock"]
+
+[workspace.dependencies]
+dioxus = { version = "=0.7.10" }
+anyhow = "1.0.104"
+argon2 = "0.6.0"
+axum = { version = "0.8.9", default-features = false }
+base64 = "0.23.1"
+lz4_flex = { version = "0.14.0", default-features = false, features = ["alloc", "safe-decode", "checked-decode"] }
+data-encoding = "2.11.1"
+rand = "0.10.2"
+regex = "1.12.3"
+globset = "0.4.18"
+html5ever = "0.29.1"
+sha2 = "0.11.0"
+subtle = "2.6.1"
+clap = { version = "4.6.6", features = ["derive"] }
+crossterm = "0.29.0"
+dirs = "7.0.0"
+blocking = "=1.7.0"
+zbus = "5.19.0"
+futures-channel = "0.3.34"
+futures-util = "0.3.34"
+gpui = "=0.2.1"
+futures-timer = { version = "3.0.4", features = ["wasm-bindgen"] }
+pulldown-cmark = "0.13.4"
+ratatui = "0.30.2"
+jsonschema = { version = "=0.59.0", default-features = false }
+reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "json", "form", "query", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "sqlite", "migrate", "macros"] }
+# SQLx 0.9 requires libsqlite3-sys <0.38; 0.40.x cannot coexist in one binary.
+rusqlite = { version = "0.39.0", features = ["bundled"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+time = { version = "0.3.55", features = ["formatting"] }
+toml = "1.1.5"
+tower = "0.5.3"
+tower-http = "0.7.1"
+url = "2.5.8"
+wasm-bindgen = "0.2.128"
+web-sys = "0.3.105"
+wasm-bindgen-futures = "=0.4.78"
+zstd = "0.14.0"
+qdrant-edge = "0.8.0"
+# fastembed's defaults, on rustls instead of native-tls: OpenSSL is not in the glibc 2.31
+# sysroot the Linux daemon builds against, and every other HTTP client here uses rustls.
+fastembed = { version = "6.0.3", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "image-models"] }
+uuid = { version = "1.26.0", features = ["v5"] }
+iroh = "1.1.0"
+iroh-tickets = "1.0.0"
+postcard = { version = "1.1.3", features = ["use-std"] }
+
+# workspace
+kanto-runtime = { path = "backend/runtime" }
+kanto-browser-input = { path = "backend/browser-input" }
+kanto-contracts = { path = "shared/contracts" }
+kanto-platform = { path = "shared/platform" }
+kanto-client = { path = "frontends/client" }
+kanto-live = { path = "frontends/live" }
+kanto-video = { path = "frontends/video" }
+kanto-frontend-shared = { path = "frontends/shared" }
+kanto-ui = { path = "frontends/graphical/shared" }
+kanto-api = { path = "backend/api" }
+kanto-daemon = { path = "backend/daemon" }
+kanto-iroh-transport = { path = "shared/transport/iroh" }
+
+# Production daemon/web builds: no debug loader or dev websocket, bounded link cost.
+# Development builds keep full debug info out of linked binaries: the Android
+# bridge library alone is ~750 MB unstripped, and debug builds stay usable with
+# symbol names in backtraces. Override locally if line-level debugging is needed.
+[profile.dev]
+strip = "debuginfo"
+
+[profile.daemon]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+strip = "debuginfo"
+# Keep panic recovery in the long-running daemon even though [profile.release]
+# aborts: axum/tower use catch_unwind to turn a handler panic into a 500.
+panic = "unwind"
+
+# Size-first release for shipped binaries (docs G-77). dx passes these exact
+# profile names (dioxus-cli platform.rs `profile_name`: wasm-release,
+# server-release), and only uses its adhoc defaults when a profile is NOT
+# defined here; declaring them makes dx build with these settings.
+[profile.release]
+opt-level = "z"
+debug = false
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+incremental = false
+
+[profile.wasm-release]
+inherits = "release"
+
+# The Flutter phone bridge (frontends/native/mobile/tool/build-apk.sh) prioritizes
+# latency, not iteration speed or binary size. Thin LTO retains cross-crate
+# optimization without fat LTO's peak memory cost.
+[profile.android-release]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+incremental = false
+
+# The fullstack server keeps unwinding for the same reason as the daemon.
+[profile.server-release]
+inherits = "release"
+panic = "unwind"
+
+[patch.crates-io]
+# Current-render volatile attributes; Rust-only native editor reconciliation.
+dioxus-core = { path = "vendor/dioxus-core" }
+qdrant-edge = { path = "vendor/qdrant-edge" }
+# adblock's serialized engines hash like the AgentFox engine's (rustc-hash 2).
+rustc-hash = { path = "agentfox/engine/adblock/rustc-hash" }

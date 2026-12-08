@@ -1,0 +1,990 @@
+diff --git a/dom/base/EventSource.cpp b/dom/base/EventSource.cpp
+index 0f0e3bb014..2b320a5086 100644
+--- a/dom/base/EventSource.cpp
++++ b/dom/base/EventSource.cpp
+@@ -50,6 +50,7 @@
+ #include "nsPresContext.h"
+ #include "nsProxyRelease.h"
+ #include "nsWrapperCacheInlines.h"
++#include "nsWeakReference.h"
+ #include "xpcpublic.h"
+ 
+ namespace mozilla::dom {
+@@ -76,6 +77,8 @@ class EventSourceImpl final : public nsIChannelEventSink,
+                               public nsITimerCallback,
+                               public nsINamed,
+                               public nsIThreadRetargetableStreamListener,
++                              public nsIAgentFoxEventSourceControl,
++                              public nsSupportsWeakReference,
+                               public GlobalTeardownObserver,
+                               public GlobalFreezeObserver {
+  public:
+@@ -88,6 +91,7 @@ class EventSourceImpl final : public nsIChannelEventSink,
+   NS_DECL_NSITIMERCALLBACK
+   NS_DECL_NSINAMED
+   NS_DECL_NSITHREADRETARGETABLESTREAMLISTENER
++  NS_DECL_NSIAGENTFOXEVENTSOURCECONTROL
+ 
+   EventSourceImpl(EventSource* aEventSource,
+                   nsICookieJarSettings* aCookieJarSettings);
+@@ -144,6 +148,9 @@ class EventSourceImpl final : public nsIChannelEventSink,
+   void ClearFields();
+   nsresult ResetEvent();
+   nsresult DispatchCurrentMessageEvent();
++  nsresult QueueAgentFoxInjectedEvent(const nsAString& aEventName,
++                                      const nsAString& aLastEventID,
++                                      const nsAString& aData);
+   nsresult ParseCharacter(char16_t aChr);
+   nsresult CheckHealthOfRequestCallback(nsIRequest* aRequestCallback);
+   nsresult OnRedirectVerifyCallback(nsresult result);
+@@ -257,6 +264,7 @@ class EventSourceImpl final : public nsIChannelEventSink,
+     // We can't check for the 1st state with a simple nsString.
+     Maybe<nsString> mLastEventID;
+     nsString mData;
++    bool mAgentFoxInjected = false;
+   };
+ 
+   // Message related data members. May be set / initialized when initializing
+@@ -293,6 +301,7 @@ class EventSourceImpl final : public nsIChannelEventSink,
+           mConnectionOpened(false) {
+       AssertIsOnMainThread();
+       mService = EventSourceEventService::GetOrCreate();
++      mService->AssociateControl(mHttpChannelId, mEventSourceImpl);
+     }
+ 
+     void ConnectionOpened() {
+@@ -320,6 +329,7 @@ class EventSourceImpl final : public nsIChannelEventSink,
+         // on the main thread while close() is called on a worker thread.
+         mService->EventSourceConnectionClosed(mHttpChannelId, mInnerWindowID);
+       }
++      mService->RemoveControl(mHttpChannelId);
+       NS_ReleaseOnMainThread("EventSourceServiceNotifier::mService",
+                              mService.forget());
+     }
+@@ -378,7 +388,8 @@ NS_IMPL_ISUPPORTS(EventSourceImpl, nsIStreamListener, nsIRequestObserver,
+                   nsIChannelEventSink, nsIInterfaceRequestor,
+                   nsISerialEventTarget, nsIEventTarget,
+                   nsIThreadRetargetableStreamListener, nsITimerCallback,
+-                  nsINamed)
++                  nsINamed, nsIAgentFoxEventSourceControl,
++                  nsISupportsWeakReference)
+ 
+ EventSourceImpl::EventSourceImpl(EventSource* aEventSource,
+                                  nsICookieJarSettings* aCookieJarSettings)
+@@ -397,6 +408,58 @@ EventSourceImpl::EventSourceImpl(EventSource* aEventSource,
+   SetReadyState(CONNECTING);
+ }
+ 
++NS_IMETHODIMP
++EventSourceImpl::InjectEvent(const nsAString& aEventName,
++                             const nsAString& aLastEventID,
++                             const nsAString& aData) {
++  if (aEventName.Length() > 1024 || aLastEventID.Length() > 4096 ||
++      aData.Length() > 1024 * 1024) {
++    return NS_ERROR_ILLEGAL_VALUE;
++  }
++  if (IsTargetThread()) {
++    return QueueAgentFoxInjectedEvent(aEventName, aLastEventID, aData);
++  }
++  nsString eventName(aEventName);
++  nsString lastEventID(aLastEventID);
++  nsString data(aData);
++  return Dispatch(
++      NS_NewRunnableFunction(
++          "EventSourceImpl::InjectEvent",
++          [self = RefPtr{this}, eventName = std::move(eventName),
++           lastEventID = std::move(lastEventID), data = std::move(data)]() {
++            (void)self->QueueAgentFoxInjectedEvent(eventName, lastEventID,
++                                                   data);
++          }),
++      NS_DISPATCH_NORMAL);
++}
++
++nsresult EventSourceImpl::QueueAgentFoxInjectedEvent(
++    const nsAString& aEventName, const nsAString& aLastEventID,
++    const nsAString& aData) {
++  AssertIsOnTargetThread();
++  if (IsClosed() || mFrozen) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  if (mMessagesToDispatch.GetSize() >= 1024) {
++    return NS_ERROR_FILE_TOO_BIG;
++  }
++  auto message = MakeUnique<Message>();
++  message->mEventName.Assign(aEventName.IsEmpty() ? u"message"_ns : aEventName);
++  message->mLastEventID = Some(nsString(aLastEventID));
++  message->mData.Assign(aData);
++  message->mAgentFoxInjected = true;
++  mMessagesToDispatch.Push(message.release());
++  if (!mGoingToDispatchAllMessages) {
++    nsCOMPtr<nsIRunnable> event =
++        NewRunnableMethod("dom::EventSourceImpl::DispatchAllMessageEvents",
++                          this, &EventSourceImpl::DispatchAllMessageEvents);
++    NS_ENSURE_STATE(event);
++    mGoingToDispatchAllMessages = true;
++    return Dispatch(event.forget(), NS_DISPATCH_NORMAL);
++  }
++  return NS_OK;
++}
++
+ class CleanupRunnable final : public WorkerMainThreadRunnable {
+  public:
+   explicit CleanupRunnable(RefPtr<EventSourceImpl>&& aEventSourceImpl)
+@@ -1498,15 +1561,20 @@ void EventSourceImpl::DispatchAllMessageEvents() {
+   while (mMessagesToDispatch.GetSize() > 0) {
+     UniquePtr<Message> message(mMessagesToDispatch.PopFront());
+ 
+-    if (message->mLastEventID.isSome()) {
+-      mLastEventID.Assign(message->mLastEventID.value());
+-    }
+-
+-    if (message->mLastEventID.isNothing() && !mLastEventID.IsEmpty()) {
+-      message->mLastEventID = Some(mLastEventID);
+-    }
++    nsString eventLastEventID;
++    if (message->mAgentFoxInjected) {
++      if (message->mLastEventID.isSome()) {
++        eventLastEventID.Assign(message->mLastEventID.value());
++      }
++    } else {
++      if (message->mLastEventID.isSome()) {
++        mLastEventID.Assign(message->mLastEventID.value());
++      }
++      if (message->mLastEventID.isNothing() && !mLastEventID.IsEmpty()) {
++        message->mLastEventID = Some(mLastEventID);
++      }
++      eventLastEventID.Assign(mLastEventID);
+ 
+-    {
+       auto lock = mSharedData.Lock();
+       if (lock->mServiceNotifier) {
+         lock->mServiceNotifier->EventReceived(message->mEventName, mLastEventID,
+@@ -1534,7 +1602,7 @@ void EventSourceImpl::DispatchAllMessageEvents() {
+         new MessageEvent(eventSource, nullptr, nullptr);
+ 
+     event->InitMessageEvent(nullptr, message->mEventName, CanBubble::eNo,
+-                            Cancelable::eNo, jsData, mOrigin, mLastEventID,
++                            Cancelable::eNo, jsData, mOrigin, eventLastEventID,
+                             nullptr, Sequence<OwningNonNull<MessagePort>>());
+     event->SetTrusted(true);
+ 
+diff --git a/dom/base/EventSourceEventService.cpp b/dom/base/EventSourceEventService.cpp
+index ebaaf6b39b..f481eab077 100644
+--- a/dom/base/EventSourceEventService.cpp
++++ b/dom/base/EventSourceEventService.cpp
+@@ -136,7 +136,8 @@ NS_INTERFACE_MAP_END
+ NS_IMPL_ADDREF(EventSourceEventService)
+ NS_IMPL_RELEASE(EventSourceEventService)
+ 
+-EventSourceEventService::EventSourceEventService() : mCountListeners(0) {
++EventSourceEventService::EventSourceEventService()
++    : mControls("EventSourceEventService::mControls"), mCountListeners(0) {
+   MOZ_ASSERT(NS_IsMainThread());
+ 
+   nsCOMPtr<nsIObserverService> obs = mozilla::services::GetObserverService();
+@@ -191,6 +192,34 @@ void EventSourceEventService::EventReceived(
+   NS_WARNING_ASSERTION(NS_SUCCEEDED(rv), "NS_DispatchToMainThread failed");
+ }
+ 
++void EventSourceEventService::AssociateControl(
++    uint64_t aHttpChannelId, nsIAgentFoxEventSourceControl* aControl) {
++  auto controls = mControls.Lock();
++  controls->InsertOrUpdate(aHttpChannelId, do_GetWeakReference(aControl));
++}
++
++void EventSourceEventService::RemoveControl(uint64_t aHttpChannelId) {
++  auto controls = mControls.Lock();
++  controls->Remove(aHttpChannelId);
++}
++
++NS_IMETHODIMP
++EventSourceEventService::InjectEvent(uint64_t aHttpChannelId,
++                                     const nsAString& aEventName,
++                                     const nsAString& aLastEventID,
++                                     const nsAString& aData) {
++  nsWeakPtr weak;
++  {
++    auto controls = mControls.Lock();
++    weak = controls->Get(aHttpChannelId);
++  }
++  nsCOMPtr<nsIAgentFoxEventSourceControl> control = do_QueryReferent(weak);
++  if (!control) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  return control->InjectEvent(aEventName, aLastEventID, aData);
++}
++
+ NS_IMETHODIMP
+ EventSourceEventService::AddListener(uint64_t aInnerWindowID,
+                                      nsIEventSourceEventListener* aListener) {
+@@ -289,6 +318,10 @@ void EventSourceEventService::Shutdown() {
+     }
+ 
+     mWindows.Clear();
++    {
++      auto controls = mControls.Lock();
++      controls->Clear();
++    }
+     gEventSourceEventService = nullptr;
+   }
+ }
+diff --git a/dom/base/EventSourceEventService.h b/dom/base/EventSourceEventService.h
+index 319e3f5c8b..8e2474da90 100644
+--- a/dom/base/EventSourceEventService.h
++++ b/dom/base/EventSourceEventService.h
+@@ -7,6 +7,7 @@
+ 
+ #include "mozilla/AlreadyAddRefed.h"
+ #include "mozilla/Atomics.h"
++#include "mozilla/DataMutex.h"
+ #include "nsCOMPtr.h"
+ #include "nsClassHashtable.h"
+ #include "nsHashKeys.h"
+@@ -14,6 +15,7 @@
+ #include "nsIObserver.h"
+ #include "nsISupportsImpl.h"
+ #include "nsTArray.h"
++#include "nsWeakReference.h"
+ 
+ namespace mozilla::dom {
+ 
+@@ -39,6 +41,10 @@ class EventSourceEventService final : public nsIEventSourceEventService,
+                      const nsAString& aData, uint32_t aRetry,
+                      DOMHighResTimeStamp aTimeStamp);
+ 
++  void AssociateControl(uint64_t aHttpChannelId,
++                        nsIAgentFoxEventSourceControl* aControl);
++  void RemoveControl(uint64_t aHttpChannelId);
++
+  private:
+   EventSourceEventService();
+   ~EventSourceEventService();
+@@ -57,6 +63,7 @@ class EventSourceEventService final : public nsIEventSourceEventService,
+ 
+   // Used only on the main-thread.
+   nsClassHashtable<nsUint64HashKey, WindowListener> mWindows;
++  DataMutex<nsTHashMap<nsUint64HashKey, nsWeakPtr>> mControls;
+ 
+   Atomic<uint64_t> mCountListeners;
+ };
+diff --git a/dom/base/nsIEventSourceEventService.idl b/dom/base/nsIEventSourceEventService.idl
+index 96c1a8a36d..296ac8ff04 100644
+--- a/dom/base/nsIEventSourceEventService.idl
++++ b/dom/base/nsIEventSourceEventService.idl
+@@ -20,7 +20,15 @@ interface nsIEventSourceEventListener : nsISupports
+                                 in DOMHighResTimeStamp aTimeStamp);
+ };
+ 
+-[scriptable, builtinclass, uuid(c0378840-8a74-4b0a-9225-c3a0ac1fac41)]
++[scriptable, uuid(a489ecf4-10d0-4679-97fb-b1a09edbeffe)]
++interface nsIAgentFoxEventSourceControl : nsISupports
++{
++  [must_use] void injectEvent(in AString aEventName,
++                              in AString aLastEventID,
++                              in AString aData);
++};
++
++[scriptable, builtinclass, uuid(8dd22402-89ee-496a-a115-68f329a80f49)]
+ interface nsIEventSourceEventService : nsISupports
+ {
+   [must_use] void addListener(in unsigned long long aInnerWindowID,
+@@ -30,4 +38,9 @@ interface nsIEventSourceEventService : nsISupports
+                                  in nsIEventSourceEventListener aListener);
+ 
+   [must_use] boolean hasListenerFor(in unsigned long long aInnerWindowID);
++
++  [must_use] void injectEvent(in unsigned long long aHttpChannelId,
++                              in AString aEventName,
++                              in AString aLastEventID,
++                              in AString aData);
+ };
+diff --git a/dom/websocket/WebSocket.cpp b/dom/websocket/WebSocket.cpp
+index 0d0a16d0fb..694db6e41f 100644
+--- a/dom/websocket/WebSocket.cpp
++++ b/dom/websocket/WebSocket.cpp
+@@ -65,6 +65,7 @@
+ #include "nsProxyRelease.h"
+ #include "nsThreadUtils.h"
+ #include "nsWrapperCacheInlines.h"
++#include "nsWeakReference.h"
+ #include "nsXPCOM.h"
+ #include "xpcpublic.h"
+ 
+@@ -83,6 +84,7 @@ class WebSocketImpl;
+ // interfaces to WebSocketImpl. WebSocketImplProxy should be only accessed on
+ // main thread, so we can let it support weak reference.
+ class WebSocketImplProxy final : public nsIWebSocketImpl,
++                                 public nsSupportsWeakReference,
+                                  public GlobalTeardownObserver,
+                                  public GlobalFreezeObserver {
+  public:
+@@ -286,7 +288,8 @@ class WebSocketImpl final : public nsIInterfaceRequestor,
+   }
+ };
+ 
+-NS_IMPL_ISUPPORTS(WebSocketImplProxy, nsIWebSocketImpl)
++NS_IMPL_ISUPPORTS(WebSocketImplProxy, nsIWebSocketImpl,
++                  nsISupportsWeakReference)
+ 
+ void WebSocketImplProxy::DisconnectFromOwner() {
+   if (!mOwner) {
+@@ -314,6 +317,22 @@ WebSocketImplProxy::SendMessage(const nsAString& aMessage) {
+   return mOwner->SendMessage(aMessage);
+ }
+ 
++NS_IMETHODIMP
++WebSocketImplProxy::SendBinary(const nsACString& aMessage) {
++  if (!mOwner) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  return mOwner->SendBinary(aMessage);
++}
++
++NS_IMETHODIMP
++WebSocketImplProxy::InjectMessage(const nsACString& aMessage, bool aBinary) {
++  if (!mOwner) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  return mOwner->InjectMessage(aMessage, aBinary);
++}
++
+ NS_IMPL_ISUPPORTS(WebSocketImpl, nsIInterfaceRequestor, nsIWebSocketListener,
+                   nsIRequest, nsIEventTarget, nsISerialEventTarget,
+                   nsIWebSocketImpl)
+@@ -718,6 +737,28 @@ WebSocketImpl::SendMessage(const nsAString& aMessage) {
+   return Dispatch(runnable.forget(), NS_DISPATCH_NORMAL);
+ }
+ 
++NS_IMETHODIMP
++WebSocketImpl::SendBinary(const nsACString& aMessage) {
++  nsCString message(aMessage);
++  nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
++      "WebSocketImpl::SendBinary",
++      [self = RefPtr<WebSocketImpl>(this), message = std::move(message)]() {
++        ErrorResult ignored;
++        self->mWebSocket->Send(nullptr, message, message.Length(), true, ignored);
++      });
++  return Dispatch(runnable.forget(), NS_DISPATCH_NORMAL);
++}
++
++NS_IMETHODIMP
++WebSocketImpl::InjectMessage(const nsACString& aMessage, bool aBinary) {
++  nsCString message(aMessage);
++  nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
++      "WebSocketImpl::InjectMessage",
++      [self = RefPtr<WebSocketImpl>(this), message = std::move(message),
++       aBinary]() { (void)self->DoOnMessageAvailable(message, aBinary); });
++  return Dispatch(runnable.forget(), NS_DISPATCH_NORMAL);
++}
++
+ //-----------------------------------------------------------------------------
+ // WebSocketImpl::nsIWebSocketListener methods:
+ //-----------------------------------------------------------------------------
+diff --git a/netwerk/protocol/websocket/WebSocketEventService.cpp b/netwerk/protocol/websocket/WebSocketEventService.cpp
+index 16a51a6c96..af9216092d 100644
+--- a/netwerk/protocol/websocket/WebSocketEventService.cpp
++++ b/netwerk/protocol/websocket/WebSocketEventService.cpp
+@@ -356,6 +356,33 @@ WebSocketEventService::SendMessage(uint32_t aWebSocketSerialID,
+   return webSocketImpl->SendMessage(aMessage);
+ }
+ 
++NS_IMETHODIMP
++WebSocketEventService::SendBinary(uint32_t aWebSocketSerialID,
++                                  const nsACString& aMessage) {
++  MOZ_ASSERT(NS_IsMainThread());
++
++  nsWeakPtr weakPtr = mWebSocketImplMap.Get(aWebSocketSerialID);
++  nsCOMPtr<nsIWebSocketImpl> webSocketImpl = do_QueryReferent(weakPtr);
++  if (!webSocketImpl) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  return webSocketImpl->SendBinary(aMessage);
++}
++
++NS_IMETHODIMP
++WebSocketEventService::InjectMessage(uint32_t aWebSocketSerialID,
++                                     const nsACString& aMessage,
++                                     bool aBinary) {
++  MOZ_ASSERT(NS_IsMainThread());
++
++  nsWeakPtr weakPtr = mWebSocketImplMap.Get(aWebSocketSerialID);
++  nsCOMPtr<nsIWebSocketImpl> webSocketImpl = do_QueryReferent(weakPtr);
++  if (!webSocketImpl) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  return webSocketImpl->InjectMessage(aMessage, aBinary);
++}
++
+ NS_IMETHODIMP
+ WebSocketEventService::AddListener(uint64_t aInnerWindowID,
+                                    nsIWebSocketEventListener* aListener) {
+diff --git a/netwerk/protocol/websocket/nsIWebSocketEventService.idl b/netwerk/protocol/websocket/nsIWebSocketEventService.idl
+index 92427d6f13..45340ae4b5 100644
+--- a/netwerk/protocol/websocket/nsIWebSocketEventService.idl
++++ b/netwerk/protocol/websocket/nsIWebSocketEventService.idl
+@@ -70,12 +70,20 @@ interface nsIWebSocketEventListener : nsISupports
+                             in nsIWebSocketFrame aFrame);
+ };
+ 
+-[scriptable, builtinclass, uuid(b89d1b90-2cf3-4d8f-ac21-5aedfb25c760)]
++[scriptable, builtinclass, uuid(32a40400-c858-47f1-a1de-141792bbc7ff)]
+ interface nsIWebSocketEventService : nsISupports
+ {
+   [must_use] void sendMessage(in unsigned long aWebSocketSerialID,
+                               in AString aMessage);
+ 
++  [must_use] void sendBinary(in unsigned long aWebSocketSerialID,
++                             in ACString aMessage);
++
++  /** Inject an explicitly synthetic inbound message on an existing DOM socket. */
++  [must_use] void injectMessage(in unsigned long aWebSocketSerialID,
++                                in ACString aMessage,
++                                in boolean aBinary);
++
+   [must_use] void addListener(in unsigned long long aInnerWindowID,
+                               in nsIWebSocketEventListener aListener);
+ 
+diff --git a/netwerk/protocol/websocket/nsIWebSocketImpl.idl b/netwerk/protocol/websocket/nsIWebSocketImpl.idl
+index 1cfd93fac1..71ed404648 100644
+--- a/netwerk/protocol/websocket/nsIWebSocketImpl.idl
++++ b/netwerk/protocol/websocket/nsIWebSocketImpl.idl
+@@ -4,7 +4,7 @@
+ 
+ #include "nsISupports.idl"
+ 
+-[scriptable, uuid(db1f4e2b-3cff-4615-a03c-341fda66c53d)]
++[scriptable, uuid(04a2b090-7422-4a7a-925e-37d403ddd999)]
+ interface nsIWebSocketImpl : nsISupports
+ {
+     /**
+@@ -13,4 +13,9 @@ interface nsIWebSocketImpl : nsISupports
+      * @param aMessage the message to send
+      */
+     [must_use] void sendMessage(in AString aMessage);
++
++    [must_use] void sendBinary(in ACString aMessage);
++
++    /** AgentFox forensic mode: inject an explicitly synthetic inbound message. */
++    [must_use] void injectMessage(in ACString aMessage, in boolean aBinary);
+ };
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index 7376f38df5..93c44c8f37 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -48,6 +48,7 @@ remote.jar:
+   content/webdriver-bidi/modules/windowglobal/log.sys.mjs (modules/windowglobal/log.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/network.sys.mjs (modules/windowglobal/network.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/script.sys.mjs (modules/windowglobal/script.sys.mjs)
++  content/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs (modules/windowglobal/agentfox/browser.sys.mjs)
+   content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs (modules/windowglobal/agentfox/dom.sys.mjs)
+ 
+   # WebDriver BiDi windowglobal-in-root modules
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index c207c4c334..4e742e2575 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -64,7 +64,10 @@ ChromeUtils.defineESModuleGetters(modules["windowglobal-in-root"], {
+ });
+ 
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+-ChromeUtils.defineESModuleGetters(modules.windowglobal.agentfox,{dom:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs"});
++ChromeUtils.defineESModuleGetters(modules.windowglobal.agentfox,{
++  browser:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs",
++  dom:"chrome://remote/content/webdriver-bidi/modules/windowglobal/agentfox/dom.sys.mjs",
++});
+ 
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+ ChromeUtils.defineESModuleGetters(modules.windowglobal, {
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+index 79ec08c977..782e57e3d3 100644
+--- a/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/agentfox/browser.sys.mjs
+@@ -242,6 +242,87 @@ class BrowserModule extends RootBiDiModule {
+     return this.#webSocketResult(state);
+   }
+ 
++  async eventSourceInject(options = {}) {
++    const { context } = options;
++    lazy.assert.string(context, "Expected EventSource context to be a string");
++    const navigable = this._getNavigable(context);
++    return this._forwardToWindowGlobal("eventSourceInject", navigable.id, options);
++  }
++
++  async webSocketControl(options = {}) {
++    const { context } = options;
++    lazy.assert.string(context, "Expected WebSocket context to be a string");
++    const navigable = this._getNavigable(context);
++    return this._forwardToWindowGlobal("webSocketControl", navigable.id, options);
++  }
++
++  webSocketSend(options = {}) {
++    const { base64 = null, context, serial, text = null } = options;
++    const state = this.#webSocketState(context, serial);
++    if ((text === null) === (base64 === null)) {
++      throw new lazy.error.InvalidArgumentError("exactly one of text or base64 is required");
++    }
++    const service = Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService);
++    if (base64 !== null) {
++      lazy.assert.string(base64, "Expected WebSocket base64 to be a string");
++      let raw;
++      try { raw = atob(base64); } catch { throw new lazy.error.InvalidArgumentError("base64 is invalid"); }
++      if (raw.length > 1024 * 1024) { throw new lazy.error.InvalidArgumentError("WebSocket binary data exceeds 1 MiB"); }
++      service.sendBinary(serial, raw);
++    } else {
++      lazy.assert.string(text, "Expected WebSocket text to be a string");
++      if (new TextEncoder().encode(text).byteLength > 1024 * 1024) { throw new lazy.error.InvalidArgumentError("WebSocket text exceeds 1 MiB"); }
++      service.sendMessage(serial, text);
++    }
++    return { binary: base64 !== null, injected: false, mutation: true, serial, sent: true, synthetic: false, trustedInput: false, context: state.context };
++  }
++
++  webSocketInject(options = {}) {
++    const { base64 = null, context, serial, text = null } = options;
++    const state = this.#webSocketState(context, serial);
++    if ((text === null) === (base64 === null)) {
++      throw new lazy.error.InvalidArgumentError("exactly one of text or base64 is required");
++    }
++    let binary = false, payload, raw;
++    if (base64 !== null) {
++      lazy.assert.string(base64, "Expected WebSocket base64 to be a string");
++      try { raw = atob(base64); } catch { throw new lazy.error.InvalidArgumentError("base64 is invalid"); }
++      if (raw.length > 1024 * 1024) { throw new lazy.error.InvalidArgumentError("WebSocket binary data exceeds 1 MiB"); }
++      binary = true;
++      payload = base64;
++    } else {
++      lazy.assert.string(text, "Expected WebSocket text to be a string");
++      const bytes = new TextEncoder().encode(text);
++      if (bytes.byteLength > 1024 * 1024) { throw new lazy.error.InvalidArgumentError("WebSocket text exceeds 1 MiB"); }
++      raw = this.#binaryString(bytes);
++      payload = text;
++    }
++    const service = Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService);
++    service.injectMessage(serial, raw, binary);
++    this.#onWebSocket(state, null, "injected", { frame: { encoding: binary ? "base64" : "string", payload, size: raw.length, truncated: false }, injected: true, serial, synthetic: true });
++    return { binary, injected: true, mutation: true, pageEventTrusted: true, serial, synthetic: true, trustedInput: false };
++  }
++
++  #webSocketState(context, serial) {
++    lazy.assert.string(context, "Expected WebSocket context to be a string");
++    if (!Number.isInteger(serial) || serial < 1 || serial > 0xffffffff) {
++      throw new lazy.error.InvalidArgumentError("serial must be an unsigned 32-bit WebSocket ID");
++    }
++    const state = this.#webSocketHistories.get(context);
++    if (!state?.entries.some(entry => entry.serial === serial)) {
++      throw new lazy.error.InvalidArgumentError("serial is not retained for this context");
++    }
++    return state;
++  }
++
++  #binaryString(bytes) {
++    let result = "";
++    for (let offset = 0; offset < bytes.length; offset += 32768) {
++      result += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
++    }
++    return result;
++  }
++
+   #startWebSocketObserver() {
+     if (this.#webSocketObserver) {
+       return;
+@@ -250,7 +331,7 @@ class BrowserModule extends RootBiDiModule {
+       for (const state of this.#webSocketHistories.values()) {
+         try {
+           if (state.recording && subject.browsingContext?.top === this._getNavigable(state.context)) {
+-            this.#syncWebSocketListeners(state);
++            this.#syncWebSocketListeners(state, subject.innerWindowId);
+           }
+         } catch {}
+       }
+@@ -275,7 +356,7 @@ class BrowserModule extends RootBiDiModule {
+     };
+   }
+ 
+-  #syncWebSocketListeners(state) {
++  #syncWebSocketListeners(state, extraInnerWindowId = null) {
+     const service = Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService);
+     const active = new Map();
+     const visit = navigable => {
+@@ -288,6 +369,9 @@ class BrowserModule extends RootBiDiModule {
+       }
+     };
+     visit(this._getNavigable(state.context));
++    if (extraInnerWindowId) {
++      active.set(extraInnerWindowId, null);
++    }
+     for (const [innerWindowId, listener] of state.listeners) {
+       if (!active.has(innerWindowId)) {
+         try { service.removeListener(innerWindowId, listener); } catch {}
+@@ -583,7 +667,11 @@ class BrowserModule extends RootBiDiModule {
+   }
+ 
+   static get supportedEvents() {
+-    return ["agentfox:browser.workerLogEntryAdded"];
++    return [
++      "agentfox:browser.eventSourceEvent",
++      "agentfox:browser.webSocketEvent",
++      "agentfox:browser.workerLogEntryAdded",
++    ];
+   }
+ 
+   #principal(origin) {
+diff --git a/remote/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs b/remote/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs
+new file mode 100644
+index 0000000000..4c842e99dc
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/windowglobal/agentfox/browser.sys.mjs
+@@ -0,0 +1,354 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { WindowGlobalBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/WindowGlobalBiDiModule.sys.mjs";
++
++const lazy = {};
++ChromeUtils.defineESModuleGetters(lazy, {
++  error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
++  NavigableManager: "chrome://remote/content/shared/NavigableManager.sys.mjs",
++});
++
++const EVENT = "agentfox:browser.eventSourceEvent";
++const WEBSOCKET_EVENT = "agentfox:browser.webSocketEvent";
++const MAX_PAYLOAD_BYTES = 1024 * 1024;
++
++class BrowserModule extends WindowGlobalBiDiModule {
++  #eventSources = new Map();
++  #listening = false;
++  #service;
++  #sockets = new Map();
++  #webSocketService;
++
++  constructor(messageHandler) {
++    super(messageHandler);
++    this.#service = Cc["@mozilla.org/eventsourceevent/service;1"].getService(Ci.nsIEventSourceEventService);
++    this.#webSocketService = Cc["@mozilla.org/websocketevent/service;1"].getService(Ci.nsIWebSocketEventService);
++  }
++
++  destroy() {
++    this.#stop();
++    this.#eventSources.clear();
++    this.#sockets.clear();
++    this.#service = null;
++    this.#webSocketService = null;
++  }
++
++  #start() {
++    if (!this.#listening) {
++      this.#service.addListener(this.messageHandler.innerWindowId, this);
++      this.#webSocketService.addListener(this.messageHandler.innerWindowId, this);
++      this.#listening = true;
++    }
++  }
++
++  #stop() {
++    if (this.#listening) {
++      try { this.#service.removeListener(this.messageHandler.innerWindowId, this); } catch {}
++      try { this.#webSocketService.removeListener(this.messageHandler.innerWindowId, this); } catch {}
++      this.#listening = false;
++    }
++  }
++
++  #eventSource(channel) {
++    const key = String(channel);
++    let state = this.#eventSources.get(key);
++    if (!state) {
++      if (this.#eventSources.size >= 1024) {
++        this.#eventSources.delete(this.#eventSources.keys().next().value);
++      }
++      state = {
++        channel: key,
++        closed: false,
++        source: `es-${Services.uuid.generateUUID().toString().slice(1, -1)}`,
++      };
++      this.#eventSources.set(key, state);
++    }
++    return state;
++  }
++
++  #emit(event, data) {
++    const source = data.channel === undefined ? null : this.#eventSource(data.channel).source;
++    this.emitEvent(EVENT, {
++      injected: false,
++      provenance: "remote-server",
++      synthetic: false,
++      ...data,
++      context: lazy.NavigableManager.getIdForBrowsingContext(this.messageHandler.context),
++      event,
++      kind: "server-sent-event",
++      navigationEpoch: this.messageHandler.innerWindowId,
++      ...(source ? { source } : {}),
++      timestamp: Date.now(),
++    });
++  }
++
++  eventSourceInject(options = {}) {
++    const { channel: legacyChannel = null, data, event = "message", id = "", source = null } = options;
++    let state;
++    if (source !== null) {
++      if (typeof source !== "string" || !source.startsWith("es-")) {
++        throw new Error("source must be a retained opaque EventSource ID");
++      }
++      state = [...this.#eventSources.values()].find(value => value.source === source);
++    } else if (typeof legacyChannel === "string" && /^[1-9][0-9]{0,19}$/.test(legacyChannel)) {
++      state = this.#eventSources.get(legacyChannel);
++    }
++    if (!state || state.closed) {
++      throw new lazy.error.InvalidArgumentError("EventSource ID is stale or closed");
++    }
++    const channel = state.channel;
++    if (typeof event !== "string" || event.length > 1024) {
++      throw new Error("EventSource event must be a string of at most 1,024 characters");
++    }
++    if (typeof id !== "string" || id.length > 4096) {
++      throw new Error("EventSource id must be a string of at most 4,096 characters");
++    }
++    if (typeof data !== "string") {
++      throw new Error("EventSource data must be a string");
++    }
++    const bytes = new TextEncoder().encode(data);
++    if (bytes.byteLength > MAX_PAYLOAD_BYTES) {
++      throw new Error("EventSource data exceeds 1 MiB");
++    }
++    const channelId = Number(channel);
++    if (!Number.isSafeInteger(channelId) || channelId < 1) {
++      throw new Error("EventSource channel is outside the safely addressable range");
++    }
++    this.#service.injectEvent(channelId, event || "message", id, data);
++    this.#emit("injected", {
++      channel,
++      injected: true,
++      message: {
++        capturedBytes: bytes.byteLength,
++        data,
++        event: event || "message",
++        id,
++        size: bytes.byteLength,
++        truncated: false,
++      },
++      provenance: "agentfox-injected",
++      synthetic: true,
++    });
++    return {
++      channel,
++      injected: true,
++      mutation: true,
++      source: state.source,
++      pageEventTrusted: true,
++      queued: true,
++      synthetic: true,
++      trustedInput: false,
++    };
++  }
++
++  eventSourceConnectionOpened(channel) {
++    this.#emit("opened", { channel: String(channel) });
++  }
++
++  eventSourceConnectionClosed(channel) {
++    this.#emit("closed", { channel: String(channel) });
++    this.#eventSource(channel).closed = true;
++  }
++
++  eventReceived(channel, eventName, lastEventId, data, retry, timeStamp) {
++    const bytes = new TextEncoder().encode(data);
++    const captured = bytes.slice(0, MAX_PAYLOAD_BYTES);
++    this.#emit("message", {
++      channel: String(channel),
++      message: {
++        capturedBytes: captured.byteLength,
++        data: new TextDecoder().decode(captured),
++        event: eventName || "message",
++        id: lastEventId,
++        retry,
++        size: bytes.byteLength,
++        timestamp: timeStamp,
++        truncated: captured.byteLength < bytes.byteLength,
++      },
++    });
++  }
++
++  #socket(serial) {
++    let state = this.#sockets.get(serial);
++    if (!state) {
++      if (this.#sockets.size >= 1024) {
++        this.#sockets.delete(this.#sockets.keys().next().value);
++      }
++      state = {
++        closed: false,
++        socket: `ws-${Services.uuid.generateUUID().toString().slice(1, -1)}`,
++      };
++      this.#sockets.set(serial, state);
++    }
++    return state;
++  }
++
++  #emitWebSocket(event, serial, data = {}) {
++    const state = this.#socket(serial);
++    this.emitEvent(WEBSOCKET_EVENT, {
++      injected: false,
++      provenance: event === "frame-received" ? "remote-server" : "browser-client",
++      synthetic: false,
++      ...data,
++      context: lazy.NavigableManager.getIdForBrowsingContext(this.messageHandler.context),
++      event,
++      kind: "websocket",
++      navigationEpoch: this.messageHandler.innerWindowId,
++      socket: state.socket,
++      timestamp: Date.now(),
++    });
++  }
++
++  #frame(frame) {
++    const raw = frame.payload || "";
++    const bytes = Uint8Array.from(raw, character => character.charCodeAt(0) & 0xff);
++    const captured = bytes.slice(0, MAX_PAYLOAD_BYTES);
++    const binary = frame.opCode === Ci.nsIWebSocketFrame.OPCODE_BINARY;
++    let payload;
++    if (binary) {
++      let value = "";
++      for (let offset = 0; offset < captured.length; offset += 32768) {
++        value += String.fromCharCode(...captured.subarray(offset, offset + 32768));
++      }
++      payload = btoa(value);
++    } else {
++      payload = new TextDecoder().decode(captured);
++    }
++    return {
++      capturedBytes: captured.byteLength,
++      encoding: binary ? "base64" : "string",
++      fin: frame.finBit,
++      mask: frame.maskBit,
++      opcode: frame.opCode,
++      payload,
++      size: bytes.byteLength,
++      timestamp: frame.timeStamp,
++      truncated: captured.byteLength < bytes.byteLength,
++    };
++  }
++
++  webSocketCreated(serial, url, protocols) {
++    this.#emitWebSocket("created", serial, { protocols, url });
++  }
++
++  webSocketOpened(serial, url, protocols, extensions, channel) {
++    this.#emitWebSocket("opened", serial, {
++      channel: String(channel), extensions, protocols, url,
++    });
++  }
++
++  webSocketMessageAvailable() {}
++
++  webSocketClosed(serial, wasClean, code, reason) {
++    const state = this.#socket(serial);
++    state.closed = true;
++    this.#emitWebSocket("closed", serial, {
++      close: { code, error: !wasClean || code === 1006, reason, wasClean },
++    });
++  }
++
++  frameReceived(serial, frame) {
++    this.#emitWebSocket("frame-received", serial, { frame: this.#frame(frame) });
++  }
++
++  frameSent(serial, frame) {
++    this.#emitWebSocket("frame-sent", serial, { frame: this.#frame(frame) });
++  }
++
++  webSocketControl(options = {}) {
++    const { action, base64 = null, socket, text = null } = options;
++    if (typeof socket !== "string" || !socket.startsWith("ws-")) {
++      throw new Error("socket must be a retained opaque WebSocket ID");
++    }
++    const found = [...this.#sockets].find(([, state]) => state.socket === socket);
++    if (!found || found[1].closed) {
++      throw new lazy.error.InvalidArgumentError("WebSocket ID is stale or closed");
++    }
++    if (!['send', 'inject'].includes(action)) {
++      throw new Error("WebSocket control action must be send or inject");
++    }
++    if ((text === null) === (base64 === null)) {
++      throw new Error("exactly one of text or base64 is required");
++    }
++    const [serial] = found;
++    let binary = false;
++    let raw;
++    if (base64 !== null) {
++      if (typeof base64 !== "string") {
++        throw new Error("base64 must be a string");
++      }
++      try { raw = atob(base64); } catch { throw new Error("base64 is invalid"); }
++      if (raw.length > MAX_PAYLOAD_BYTES) {
++        throw new Error("WebSocket binary data exceeds 1 MiB");
++      }
++      binary = true;
++    } else {
++      if (typeof text !== "string") {
++        throw new Error("text must be a string");
++      }
++      const bytes = new TextEncoder().encode(text);
++      if (bytes.byteLength > MAX_PAYLOAD_BYTES) {
++        throw new Error("WebSocket text exceeds 1 MiB");
++      }
++      raw = "";
++      for (let offset = 0; offset < bytes.length; offset += 32768) {
++        raw += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
++      }
++    }
++    if (action === "inject") {
++      this.#webSocketService.injectMessage(serial, raw, binary);
++      this.#emitWebSocket("injected", serial, {
++        frame: {
++          capturedBytes: raw.length,
++          encoding: binary ? "base64" : "string",
++          fin: true,
++          opcode: binary ? Ci.nsIWebSocketFrame.OPCODE_BINARY : Ci.nsIWebSocketFrame.OPCODE_TEXT,
++          payload: binary ? base64 : text,
++          size: raw.length,
++          truncated: false,
++        },
++        injected: true,
++        provenance: "agentfox-injected",
++        synthetic: true,
++      });
++    } else if (binary) {
++      this.#webSocketService.sendBinary(serial, raw);
++    } else {
++      this.#webSocketService.sendMessage(serial, text);
++    }
++    return {
++      action,
++      binary,
++      injected: action === "inject",
++      mutation: true,
++      pageEventTrusted: action === "inject",
++      sent: action === "send",
++      socket,
++      synthetic: action === "inject",
++      trustedInput: false,
++    };
++  }
++
++  _applySessionData(params) {
++    if (params.category !== "event") {
++      return;
++    }
++    const subscribed = params.sessionData.some(item =>
++      [EVENT, WEBSOCKET_EVENT].includes(item.value) && this.messageHandler.matchesContext(item.contextDescriptor)
++    );
++    if (subscribed) {
++      this.#start();
++    } else {
++      this.#stop();
++    }
++  }
++}
++
++BrowserModule.prototype.QueryInterface = ChromeUtils.generateQI([
++  "nsIEventSourceEventListener",
++  "nsIWebSocketEventListener",
++]);
++
++export const browser = BrowserModule;

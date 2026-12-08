@@ -1,0 +1,88 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Kanto latency fixture</title>
+<style>
+html,body{margin:0;background:#fff;color:#222;font:18px/1.5 sans-serif}
+#marker{position:fixed;left:0;top:0;width:192px;height:84px;z-index:10}
+#hover{position:fixed;left:300px;top:12px;width:120px;height:60px;background:#2040ff}
+#hover:hover{background:#00c000}
+#press{position:fixed;left:440px;top:12px;width:120px;height:60px;border:0;padding:0;margin:0;background:#808080;-moz-appearance:none;appearance:none}
+#press:active{background:#e00000}
+#field{position:fixed;left:580px;top:12px;width:420px;height:60px;font:32px sans-serif;border:2px solid #444;padding:0 8px;margin:0;box-sizing:border-box;background:#fff;color:#000}
+#tone{position:fixed;left:1020px;top:12px;width:120px;height:60px;border:0;padding:0;margin:0;background:#ffd000;-moz-appearance:none;appearance:none}
+#content{padding:120px 60px 0 220px}
+#para{font:22px/1.6 serif;margin:0 0 40px}
+.block{height:400px;border-bottom:1px solid #bbb;font-size:40px;padding-left:20px}
+.block:nth-child(odd){background:#eee}
+</style></head><body>
+<canvas id="marker" width="192" height="84"></canvas>
+<div id="hover"></div><button id="press"></button><input id="field" autocomplete="off" spellcheck="false"><button id="tone"></button>
+<div id="content"><p id="para">Kanto measures how long a person waits between moving, clicking, typing or scrolling and seeing the page answer. This paragraph is for selecting text by dragging across it, the way a reader marks a sentence to quote it. The blocks below make the page long enough to scroll for a while.</p><div id="blocks"></div></div>
+<audio id="sound" src="/tone.wav" preload="auto"></audio>
+<script>
+"use strict";
+const blocks = document.getElementById("blocks");
+for (let i = 1; i <= 70; i++) { const b = document.createElement("div"); b.className = "block"; b.textContent = "Block " + i; blocks.appendChild(b); }
+const field = document.getElementById("field");
+const ctx = document.getElementById("marker").getContext("2d");
+const f = {x: 0, y: 0, wheel: 0, keys: 0, sel: 0, downs: 0};
+function row(r, word) { for (let i = 0; i < 16; i++) { ctx.fillStyle = (word >> (15 - i)) & 1 ? "#fff" : "#000"; ctx.fillRect(i * 12, r * 12, 12, 12); } }
+function field14(v) { v &= 0x3fff; let n = 0; for (let b = v; b; b >>= 1) n += b & 1; return (v << 2) | (n & 3); }
+function draw() { row(0, 0xACE2); [f.x, f.y, f.wheel, f.keys, f.sel, f.downs].forEach((v, i) => row(i + 1, field14(v))); }
+draw();
+let pending = [], unsent = [], rafWanted = false;
+function rec(kind, v, stamp, extra) {
+  const r = {k: kind, v: v, ev: stamp, h: performance.now(), raf: null};
+  if (extra) Object.assign(r, extra);
+  pending.push(r); unsent.push(r); draw();
+  if (!rafWanted) { rafWanted = true; requestAnimationFrame(t => { rafWanted = false; for (const p of pending.splice(0)) p.raf = t; }); }
+}
+function post(body) { fetch("/report", {method: "POST", body: JSON.stringify(body), keepalive: true}).catch(() => {}); }
+setInterval(() => { const done = unsent.filter(r => r.raf !== null); if (!done.length) return; unsent = unsent.filter(r => r.raf === null); post({t: "recs", recs: done}); }, 200);
+addEventListener("pointermove", e => { f.x = Math.round(e.clientX); f.y = Math.round(e.clientY); rec("move", [f.x, f.y], e.timeStamp); });
+// At /cancel the page takes the wheel itself, as maps and editors do: it cancels each
+// wheel event and scrolls 40 px in its own listener.
+const takesWheel = location.pathname === "/cancel";
+addEventListener("wheel", e => {
+  f.wheel++; rec("wheel", [f.wheel], e.timeStamp, {dy: e.deltaY, mode: e.deltaMode});
+  if (takesWheel) { e.preventDefault(); scrollBy({top: Math.sign(e.deltaY) * 40, behavior: "instant"}); }
+}, {passive: !takesWheel});
+addEventListener("pointerdown", e => { f.downs++; rec("down", [f.downs], e.timeStamp); });
+const keyDowns = [];
+field.addEventListener("keydown", e => keyDowns.push(e.timeStamp));
+field.addEventListener("input", e => { f.keys = field.value.length; const at = keyDowns.length ? keyDowns[keyDowns.length - 1] : e.timeStamp; keyDowns.length = 0; rec("key", [f.keys], at); });
+// With ?typing the field has the focus from the start and says its whole value after each
+// input, numbered, so the typing check reads the last one.
+let fieldPosts = 0;
+if (new URLSearchParams(location.search).has("typing")) {
+  field.addEventListener("input", () => post({t: "field", n: ++fieldPosts, v: field.value}));
+  field.focus();
+}
+document.addEventListener("selectionchange", e => { const n = String(getSelection()).length; if (n === f.sel) return; f.sel = n; rec("sel", [f.sel], e.timeStamp); });
+// With ?video=1 a video plays in the page's left gutter, under the marker: every frame
+// changes, as a playing video's do.
+if (new URLSearchParams(location.search).get("video") === "1") {
+  const screen = document.createElement("canvas");
+  screen.width = 192; screen.height = 540;
+  screen.style.cssText = "position:fixed;left:0;top:100px;z-index:5";
+  document.body.appendChild(screen);
+  const v = screen.getContext("2d");
+  const play = t => {
+    for (let i = 0; i < 18; i++) { v.fillStyle = "hsl(" + ((t / 8 + i * 20) % 360) + " 80% 50%)"; v.fillRect(0, i * 30, 192, 30); }
+    v.fillStyle = "#fff"; v.fillRect((t / 4) % 172, (t / 3) % 520, 20, 20);
+    requestAnimationFrame(play);
+  };
+  requestAnimationFrame(play);
+}
+document.getElementById("tone").addEventListener("pointerdown", e => { document.getElementById("sound").currentTime = 0; document.getElementById("sound").play(); });
+addEventListener("load", () => {
+  const rect = id => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
+  post({t: "layout", origin: performance.timeOrigin, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, maxY: scrollMaxY,
+        rects: {hover: rect("hover"), press: rect("press"), field: rect("field"), tone: rect("tone"), para: rect("para")}});
+  // The clock's step, read for at most 20 ms so the page is never held up.
+  const start = performance.now(); let last = start, smallest = 1e9;
+  while (last - start < 20 && smallest >= 0.01) { const now = performance.now(); if (now > last) { smallest = Math.min(smallest, now - last); last = now; } }
+  const ticks = []; let n = 0;
+  const tick = t => { ticks.push(t); if (++n < 90) requestAnimationFrame(tick); else post({t: "refresh", ticks: ticks, timer: smallest}); };
+  requestAnimationFrame(tick);
+});
+</script></body></html>

@@ -1,0 +1,52 @@
+# Roots of the compat sysroot (Debian bullseye: glibc 2.31, GCC 10). pin.py adds
+# their dependencies. Mozilla's build-sysroot.sh list, minus gconf and valgrind,
+# plus what Kanto's native pieces (cage, kanto-ffmpeg, libva, the desktop app) link.
+libc6-dev
+linux-libc-dev
+libgcc-10-dev
+libstdc++-10-dev
+# The engine (toolkit/moz.configure pkg_check_modules).
+libgtk-3-dev
+libpango1.0-dev
+libfontconfig1-dev
+libfreetype6-dev
+libdbus-1-dev
+libasound2-dev
+libpulse-dev
+libjack-jackd2-dev
+libsndio-dev
+libx11-xcb-dev
+libxt-dev
+libxrandr-dev
+libxcomposite-dev
+libxdamage-dev
+libxfixes-dev
+libxext-dev
+libxcursor-dev
+libxi-dev
+libxrender-dev
+libxcb-shm0-dev
+libsm-dev
+libice-dev
+# cage and wlroots: EGL and GLES2 dispatch (libglvnd), libffi for libwayland.
+libegl-dev
+libgles-dev
+libffi-dev
+# The desktop app (GPUI): xkbcommon-x11 and xcb.
+libxkbcommon-x11-dev
+libxcb1-dev
+# Data the browser folder ships (pinned as is, no dependencies): XKB files,
+# GTK's GSettings schemas, fallback fonts, and the copyright file libgcc-s1 and
+# libstdc++6 point their documentation at.
+=xkb-data
+=gcc-10-base
+=libgtk-3-common
+=fonts-dejavu-core
+=fonts-liberation2
+# The browser's no-GPU fallback (browser/lib/fallback/), for the runtime only:
+# libglvnd's EGL and GLES, Mesa's EGL and gbm, and its DRI drivers with llvmpipe.
++libegl1
++libgles2
++libegl-mesa0
++libgbm1
++libgl1-mesa-dri

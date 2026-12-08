@@ -1,0 +1,22 @@
+# adblock 0.12.1 asks for rustc-hash 1, and its serialized engines hold a hash
+# index built with that FxHasher. The engine builds adblock with rustc-hash 2
+# (Gecko's build/rust/rustc-hash shim), so everything that compiles or reads
+# frames here gets rustc-hash 2 the same way; frame::version() checks it.
+[package]
+name = "rustc-hash"
+version = "1.999.999"
+edition = "2018"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies.rustc-hash]
+version = "2.1.1"
+default-features = false
+
+[features]
+default = ["rustc-hash/default"]
+std = ["rustc-hash/std"]
+rand = ["rustc-hash/rand"]

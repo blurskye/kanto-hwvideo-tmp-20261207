@@ -1,0 +1,3227 @@
+From 3f9df85d68a0ef4093f0baec8da9ada321638b82 Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:31:32 +0600
+Subject: [PATCH] Live picture with fewer copies on Linux
+
+For a host watching the window, the render thread now draws each picture the
+cheapest way the window and encoder allow:
+- With GL and VA-API, one blit straight into a BGRX surface the encoder owns
+  (exported as a dmabuf and imported with EGL), then the GPU's video
+  processor makes NV12. No CPU copies.
+- Otherwise a blit plus a shader that packs NV12 for VA-API or I420 for
+  OpenH264, with one read back.
+- Under software WebRender, one libyuv pass from its frame in memory.
+- When none of these works, WebRender's screenshot.
+
+The greeting (version 4) says how pictures reach the encoder: the path, the
+GPU passes, the CPU copies and whether the CPU converts colours. A path that
+fails is logged and reported with an E message, and the next picture goes
+the next way under a new greeting. FFmpeg's software H.264 is OpenH264
+(libopenh264), never libx264.
+---
+ dom/media/gtest/TestAgentFoxFrame.cpp         | 196 ++++++
+ dom/media/gtest/moz.build                     |   2 +
+ dom/media/platforms/AgentFoxFrame.h           | 376 ++++++++++
+ dom/media/platforms/PlatformEncoderModule.h   |  21 +
+ .../platforms/ffmpeg/FFmpegDataEncoder.cpp    |  23 +-
+ .../platforms/ffmpeg/FFmpegVideoEncoder.cpp   | 397 +++++++++--
+ .../platforms/ffmpeg/FFmpegVideoEncoder.h     |  23 +-
+ dom/media/platforms/moz.build                 |   1 +
+ gfx/layers/ImageContainer.h                   |   6 +
+ gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 654 ++++++++++++++++++
+ gfx/webrender_bindings/AgentFoxVideoGL.h      | 126 ++++
+ .../AgentFoxVideoStream.cpp                   | 579 ++++++++++++++--
+ gfx/webrender_bindings/AgentFoxVideoStream.h  |  39 +-
+ gfx/webrender_bindings/RenderCompositor.h     |   7 +
+ .../RenderCompositorSWGL.cpp                  |  16 +
+ gfx/webrender_bindings/RenderCompositorSWGL.h |   5 +
+ gfx/webrender_bindings/moz.build              |   2 +
+ media/mozva/mozva.c                           |  16 +
+ 18 files changed, 2359 insertions(+), 130 deletions(-)
+ create mode 100644 dom/media/gtest/TestAgentFoxFrame.cpp
+ create mode 100644 dom/media/platforms/AgentFoxFrame.h
+ create mode 100644 gfx/webrender_bindings/AgentFoxVideoGL.cpp
+ create mode 100644 gfx/webrender_bindings/AgentFoxVideoGL.h
+
+diff --git a/dom/media/gtest/TestAgentFoxFrame.cpp b/dom/media/gtest/TestAgentFoxFrame.cpp
+new file mode 100644
+index 0000000000..befd6eca89
+--- /dev/null
++++ b/dom/media/gtest/TestAgentFoxFrame.cpp
+@@ -0,0 +1,196 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <string.h>
++
++#include "AgentFoxFrame.h"
++#include "gtest/gtest.h"
++
++#ifdef XP_UNIX
++#  include <fcntl.h>
++#  include <unistd.h>
++#endif
++
++using namespace mozilla;
++
++TEST(AgentFoxFrame, Nv12Layout)
++{
++  agentfox::YuvLayout layout =
++      agentfox::YuvLayout::For(agentfox::Packing::Nv12, gfx::IntSize(640, 480));
++  EXPECT_EQ(layout.mWidth, 640);
++  EXPECT_EQ(layout.mHeight, 480);
++  EXPECT_EQ(layout.mTexels, 160);
++  EXPECT_EQ(layout.mRows, 720);
++  EXPECT_EQ(layout.mStride, 640u);
++  EXPECT_EQ(layout.mChromaStride, 640u);
++  EXPECT_EQ(layout.mUOffset, 640u * 480u);
++  EXPECT_EQ(layout.mBytes, 640u * 720u);
++
++  // An odd last row and column are left out; a row ends on a whole texel.
++  layout =
++      agentfox::YuvLayout::For(agentfox::Packing::Nv12, gfx::IntSize(643, 11));
++  EXPECT_EQ(layout.mWidth, 642);
++  EXPECT_EQ(layout.mHeight, 10);
++  EXPECT_EQ(layout.mTexels, 161);
++  EXPECT_EQ(layout.mStride, 644u);
++  EXPECT_EQ(layout.mRows, 15);
++  EXPECT_EQ(layout.mUOffset, 6440u);
++  EXPECT_EQ(layout.mBytes, 9660u);
++}
++
++TEST(AgentFoxFrame, I420Layout)
++{
++  agentfox::YuvLayout layout =
++      agentfox::YuvLayout::For(agentfox::Packing::I420, gfx::IntSize(640, 480));
++  EXPECT_EQ(layout.mTexels, 160);
++  EXPECT_EQ(layout.mRows, 720);
++  EXPECT_EQ(layout.mStride, 640u);
++  EXPECT_EQ(layout.mChromaStride, 320u);
++  EXPECT_EQ(layout.mUOffset, 640u * 480u);
++  EXPECT_EQ(layout.mVOffset, 640u * 480u + 320u * 240u);
++  EXPECT_EQ(layout.mBytes, 640u * 720u);
++
++  // Each half row starts on a texel and holds a chroma row; the V plane ends
++  // where the read back does.
++  layout =
++      agentfox::YuvLayout::For(agentfox::Packing::I420, gfx::IntSize(100, 50));
++  EXPECT_EQ(layout.mTexels, 26);
++  EXPECT_EQ(layout.mStride, 104u);
++  EXPECT_EQ(layout.mChromaStride, 52u);
++  EXPECT_GE(layout.mChromaStride, size_t(layout.mWidth / 2));
++  EXPECT_EQ(layout.mUOffset, 5200u);
++  EXPECT_EQ(layout.mVOffset, 6500u);
++  EXPECT_EQ(layout.mRows, 75);
++  EXPECT_EQ(layout.mBytes, 7800u);
++  EXPECT_EQ(layout.mVOffset + layout.mChromaStride * size_t(layout.mHeight / 2),
++            layout.mBytes);
++
++  // Packed row r past the luma holds chroma rows 2 (r - height) and the next.
++  size_t row = size_t(layout.mHeight) + 3;
++  EXPECT_EQ(layout.mUOffset + 6 * layout.mChromaStride, row * layout.mStride);
++  EXPECT_EQ(layout.mUOffset + 7 * layout.mChromaStride,
++            row * layout.mStride + layout.mStride / 2);
++}
++
++static int sAgentFoxFreed = 0;
++static void AgentFoxFreed() { sAgentFoxFreed++; }
++
++TEST(AgentFoxFrame, Slots)
++{
++  sAgentFoxFreed = 0;
++  RefPtr<agentfox::FrameSlots> slots =
++      new agentfox::FrameSlots(3, AgentFoxFreed);
++  EXPECT_EQ(slots->Count(), 3u);
++  EXPECT_EQ(slots->Take(), 0);
++  EXPECT_EQ(slots->Take(), 1);
++  EXPECT_EQ(slots->Take(), 2);
++  EXPECT_FALSE(slots->Starved());
++  EXPECT_EQ(slots->Take(), -1);
++  EXPECT_TRUE(slots->Starved());
++
++  // The taker that found none is told once.
++  slots->Give(1);
++  EXPECT_EQ(sAgentFoxFreed, 1);
++  EXPECT_FALSE(slots->InUse(1));
++  slots->Give(0);
++  EXPECT_EQ(sAgentFoxFreed, 1);
++
++  EXPECT_EQ(slots->Take(), 0);
++  EXPECT_EQ(slots->Take(), 1);
++  EXPECT_FALSE(slots->Starved());
++  EXPECT_TRUE(slots->InUse(0) && slots->InUse(1) && slots->InUse(2));
++
++  RefPtr<agentfox::FrameSlots> none = new agentfox::FrameSlots(0);
++  EXPECT_EQ(none->Count(), 1u);
++  RefPtr<agentfox::FrameSlots> many = new agentfox::FrameSlots(20);
++  EXPECT_EQ(many->Count(), agentfox::FrameSlots::kMaxSlots);
++}
++
++TEST(AgentFoxFrame, Hello)
++{
++  nsTArray<uint8_t> hello;
++  agentfox::FrameCopies copies{"dmabuf", 2, 0, false};
++  agentfox::AppendHello(hello, 4, 1, "h264_vaapi"_ns, &copies);
++  const uint8_t expected[] = {4,   1,   10,  'h', '2', '6', '4', '_',
++                              'v', 'a', 'a', 'p', 'i', 6,   'd', 'm',
++                              'a', 'b', 'u', 'f', 2,   0,   0};
++  ASSERT_EQ(hello.Length(), sizeof(expected));
++  EXPECT_EQ(memcmp(hello.Elements(), expected, sizeof(expected)), 0);
++
++  hello.Clear();
++  copies = agentfox::FrameCopies{"readback", 0, 2, true};
++  agentfox::AppendHello(hello, 4, 0, "libopenh264"_ns, &copies);
++  // Ends with kCopyConvert.
++  const uint8_t software[] = {4,   0,   11,  'l', 'i', 'b', 'o', 'p', 'e',
++                              'n', 'h', '2', '6', '4', 8,   'r', 'e', 'a',
++                              'd', 'b', 'a', 'c', 'k', 0,   2,   1};
++  ASSERT_EQ(hello.Length(), sizeof(software));
++  EXPECT_EQ(memcmp(hello.Elements(), software, sizeof(software)), 0);
++
++  // The layers greeting has no copies.
++  hello.Clear();
++  agentfox::AppendHello(hello, 4, 0, "layers"_ns, nullptr);
++  const uint8_t layers[] = {4, 0, 6, 'l', 'a', 'y', 'e', 'r', 's'};
++  ASSERT_EQ(hello.Length(), sizeof(layers));
++  EXPECT_EQ(memcmp(hello.Elements(), layers, sizeof(layers)), 0);
++
++  // A long name is cut.
++  hello.Clear();
++  nsAutoCString name;
++  for (int i = 0; i < 100; i++) {
++    name.Append('x');
++  }
++  agentfox::AppendHello(hello, 4, 0, name, nullptr);
++  EXPECT_EQ(hello[2], agentfox::kMaxHelloName);
++  EXPECT_EQ(hello.Length(), 3 + agentfox::kMaxHelloName);
++
++  EXPECT_EQ((agentfox::FrameCopies{"readback", 2, 1, false}),
++            (agentfox::FrameCopies{"readback", 2, 1, false}));
++  EXPECT_NE((agentfox::FrameCopies{"readback", 2, 1, false}),
++            (agentfox::FrameCopies{"dmabuf", 2, 1, false}));
++  EXPECT_NE((agentfox::FrameCopies{"readback", 2, 1, false}),
++            (agentfox::FrameCopies{"readback", 2, 1, true}));
++}
++
++#ifdef XP_UNIX
++TEST(AgentFoxFrame, FdFence)
++{
++  int fds[2];
++  ASSERT_EQ(pipe(fds), 0);
++  {
++    agentfox::FdFence fence(fds[0]);
++    EXPECT_FALSE(fence.Wait(0));
++    char byte = 1;
++    ASSERT_EQ(write(fds[1], &byte, 1), 1);
++    EXPECT_TRUE(fence.Wait(100));
++  }
++  // The fence closed its end.
++  EXPECT_EQ(fcntl(fds[0], F_GETFD), -1);
++  close(fds[1]);
++
++  agentfox::FdFence broken(-1);
++  EXPECT_FALSE(broken.Wait(0));
++}
++
++TEST(AgentFoxFrame, TargetsCloseTheirPlanes)
++{
++  int fds[2];
++  ASSERT_EQ(pipe(fds), 0);
++  {
++    RefPtr<agentfox::FrameTargets> targets =
++        new agentfox::FrameTargets(gfx::IntSize(64, 32), 2);
++    agentfox::TargetLayer layer;
++    layer.mPlanes = 1;
++    layer.mFds[0] = fds[0];
++    targets->Add(1, layer);
++    EXPECT_FALSE(targets->IsComplete());
++    layer.mFds[0] = fds[1];
++    targets->Add(2, layer);
++    EXPECT_TRUE(targets->IsComplete());
++    EXPECT_EQ(targets->Get(1).mHandle, 2u);
++  }
++  EXPECT_EQ(fcntl(fds[0], F_GETFD), -1);
++  EXPECT_EQ(fcntl(fds[1], F_GETFD), -1);
++}
++#endif
+diff --git a/dom/media/gtest/moz.build b/dom/media/gtest/moz.build
+index 3caebe63e5..11be33316c 100644
+--- a/dom/media/gtest/moz.build
++++ b/dom/media/gtest/moz.build
+@@ -20,6 +20,8 @@ LOCAL_INCLUDES += [
+     "/xpcom/components",
+ ]
+ 
++SOURCES += ["TestAgentFoxFrame.cpp"]
++
+ UNIFIED_SOURCES += [
+     "MockMediaResource.cpp",
+     "TestAOMDecoder.cpp",
+diff --git a/dom/media/platforms/AgentFoxFrame.h b/dom/media/platforms/AgentFoxFrame.h
+new file mode 100644
+index 0000000000..d7147d6d31
+--- /dev/null
++++ b/dom/media/platforms/AgentFoxFrame.h
+@@ -0,0 +1,376 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef DOM_MEDIA_PLATFORMS_AGENTFOXFRAME_H_
++#define DOM_MEDIA_PLATFORMS_AGENTFOXFRAME_H_
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#include <algorithm>
++
++#include "ImageContainer.h"
++#include "mozilla/Assertions.h"
++#include "mozilla/Atomics.h"
++#include "mozilla/RefPtr.h"
++#include "mozilla/UniquePtr.h"
++#include "mozilla/gfx/Point.h"
++#include "nsISupportsImpl.h"
++#include "nsString.h"
++#include "nsTArray.h"
++
++#ifdef XP_UNIX
++#  include <errno.h>
++#  include <poll.h>
++#  include <unistd.h>
++#endif
++
++// AgentFox's live picture on its way from WebRender's frame to the encoder,
++// shared by the render thread (gfx/webrender_bindings/AgentFoxVideoStream.cpp)
++// and the encoders that take it without a copy.
++namespace mozilla::agentfox {
++
++// How a picture got from WebRender's frame to the encoder's input: the path
++// (dmabuf, iosurface, d3d11 or readback), the GPU passes that wrote a whole
++// new picture, the whole-picture transfers that touched the CPU, and whether
++// the CPU converted its colours.
++struct FrameCopies {
++  const char* mPath = "readback";
++  uint8_t mGpuPasses = 0;
++  uint8_t mCpuCopies = 0;
++  bool mCpuConvert = false;
++
++  bool operator==(const FrameCopies& aOther) const {
++    return !strcmp(mPath, aOther.mPath) && mGpuPasses == aOther.mGpuPasses &&
++           mCpuCopies == aOther.mCpuCopies && mCpuConvert == aOther.mCpuConvert;
++  }
++  bool operator!=(const FrameCopies& aOther) const {
++    return !(*this == aOther);
++  }
++};
++
++constexpr size_t kMaxHelloName = 64;
++// Copy flags in the greeting.
++constexpr uint8_t kCopyConvert = 1;  // the CPU converts colours
++
++// The greeting after its kind byte: u8 version, u8 flags, u8 name length, the
++// encoder's name, then the copies: u8 path length, path, u8 GPU passes, u8 CPU
++// copies, u8 copy flags. The layers greeting has no copies and ends after the
++// name.
++inline void AppendHello(nsTArray<uint8_t>& aOut, uint8_t aVersion,
++                        uint8_t aFlags, const nsACString& aName,
++                        const FrameCopies* aCopies) {
++  aOut.AppendElement(aVersion);
++  aOut.AppendElement(aFlags);
++  size_t name = std::min<size_t>(aName.Length(), kMaxHelloName);
++  aOut.AppendElement(uint8_t(name));
++  aOut.AppendElements(reinterpret_cast<const uint8_t*>(aName.BeginReading()),
++                      name);
++  if (!aCopies) {
++    return;
++  }
++  size_t path = std::min<size_t>(strlen(aCopies->mPath), 255);
++  aOut.AppendElement(uint8_t(path));
++  aOut.AppendElements(reinterpret_cast<const uint8_t*>(aCopies->mPath), path);
++  aOut.AppendElement(aCopies->mGpuPasses);
++  aOut.AppendElement(aCopies->mCpuCopies);
++  aOut.AppendElement(aCopies->mCpuConvert ? kCopyConvert : 0);
++}
++
++// The YUV layout an encoder takes pictures in memory in: NV12 for VA-API,
++// I420 for OpenH264, or none (BGRA only).
++enum class Packing : uint8_t { None, Nv12, I420 };
++
++// A YUV picture packed into RGBA8 texels, as the GPU writes it for one read
++// back: four bytes a texel, the luma rows, then half as many rows of chroma.
++// An NV12 chroma row holds interleaved U and V; an I420 one holds two rows of
++// half the stride, the U rows first, then the V rows.
++struct YuvLayout {
++  Packing mPacking = Packing::None;
++  int32_t mWidth = 0;
++  int32_t mHeight = 0;
++  int32_t mTexels = 0;  // texels in a row
++  int32_t mRows = 0;
++  size_t mStride = 0;
++  size_t mChromaStride = 0;
++  size_t mUOffset = 0;  // NV12: the interleaved plane
++  size_t mVOffset = 0;  // I420 only
++  size_t mBytes = 0;
++
++  // Encoders take even sizes, so an odd last row or column is left out.
++  static YuvLayout For(Packing aPacking, const gfx::IntSize& aSize) {
++    YuvLayout layout;
++    bool i420 = aPacking == Packing::I420;
++    layout.mPacking = aPacking;
++    layout.mWidth = std::max(aSize.width, 0) & ~1;
++    layout.mHeight = std::max(aSize.height, 0) & ~1;
++    // An I420 half row starts on a texel.
++    layout.mTexels =
++        i420 ? (layout.mWidth + 7) / 8 * 2 : (layout.mWidth + 3) / 4;
++    layout.mRows = layout.mHeight / 2 * 3;
++    layout.mStride = size_t(layout.mTexels) * 4;
++    layout.mChromaStride = i420 ? layout.mStride / 2 : layout.mStride;
++    layout.mUOffset = layout.mStride * size_t(layout.mHeight);
++    layout.mVOffset = i420 ? layout.mUOffset + layout.mChromaStride *
++                                                   size_t(layout.mHeight / 2)
++                           : 0;
++    layout.mBytes = layout.mStride * size_t(layout.mRows);
++    return layout;
++  }
++};
++
++// Which of a few pictures shared with the encoder are in use. One thread
++// takes them; any thread gives them back. A taker that found none free is
++// told, through the callback, when one comes back, so a still page still
++// gets its last picture.
++class FrameSlots final {
++ public:
++  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(FrameSlots)
++
++  static constexpr uint32_t kMaxSlots = 8;
++
++  explicit FrameSlots(uint32_t aCount, void (*aOnFreed)() = nullptr)
++      : mCount(std::clamp<uint32_t>(aCount, 1, kMaxSlots)),
++        mOnFreed(aOnFreed) {}
++
++  uint32_t Count() const { return mCount; }
++  bool InUse(uint32_t aSlot) const { return mBusy & (1u << aSlot); }
++  bool Starved() const { return mStarved; }
++
++  // The first free slot from the one after the last taken, or -1.
++  int32_t Take() {
++    for (int attempt = 0; attempt < 2; attempt++) {
++      for (uint32_t i = 0; i < mCount; i++) {
++        uint32_t slot = (mNext + i) % mCount;
++        uint32_t bit = 1u << slot;
++        for (uint32_t busy = mBusy; !(busy & bit); busy = mBusy) {
++          if (mBusy.compareExchange(busy, busy | bit)) {
++            mNext = (slot + 1) % mCount;
++            mStarved = false;
++            return int32_t(slot);
++          }
++        }
++      }
++      // Look once more: a slot given back before the flag was set would not
++      // call back.
++      mStarved = true;
++    }
++    return -1;
++  }
++
++  void Give(uint32_t aSlot) {
++    MOZ_ASSERT(aSlot < mCount && InUse(aSlot));
++    mBusy &= ~(1u << aSlot);
++    if (mStarved.exchange(false) && mOnFreed) {
++      mOnFreed();
++    }
++  }
++
++ private:
++  ~FrameSlots() = default;
++
++  const uint32_t mCount;
++  void (*const mOnFreed)();
++  uint32_t mNext = 0;  // taker only
++  Atomic<uint32_t> mBusy{0};
++  Atomic<bool> mStarved{false};
++};
++
++// Something the GPU signals once it wrote a picture. Waited once, on the
++// encoder's thread.
++class FrameFence {
++ public:
++  virtual ~FrameFence() = default;
++  // False when the GPU did not finish in time or the fence broke.
++  virtual bool Wait(uint32_t aTimeoutMs) = 0;
++};
++
++#ifdef XP_UNIX
++// A sync file: readable once the GPU work before it is done.
++class FdFence final : public FrameFence {
++ public:
++  explicit FdFence(int aFd) : mFd(aFd) {}
++  ~FdFence() override {
++    if (mFd >= 0) {
++      close(mFd);
++    }
++  }
++  bool Wait(uint32_t aTimeoutMs) override {
++    if (mFd < 0) {
++      return false;
++    }
++    struct pollfd fd = {mFd, POLLIN, 0};
++    for (;;) {
++      int ready = poll(&fd, 1, int(aTimeoutMs));
++      if (ready > 0) {
++        return !(fd.revents & (POLLERR | POLLNVAL));
++      }
++      if (ready == 0 || errno != EINTR) {
++        return false;
++      }
++    }
++  }
++
++ private:
++  const int mFd;
++};
++#endif
++
++// One picture of FrameTargets as a dmabuf: one layer of a DRM format, with
++// a plane more for each compression or metadata plane its layout has. Each
++// plane owns its fd.
++struct TargetLayer {
++  static constexpr uint32_t kMaxPlanes = 4;
++  uint32_t mFourcc = 0;
++  uint64_t mModifier = 0;
++  uint32_t mPlanes = 0;
++  int mFds[kMaxPlanes] = {-1, -1, -1, -1};
++  uint32_t mOffsets[kMaxPlanes] = {};
++  uint32_t mPitches[kMaxPlanes] = {};
++};
++
++// Pictures of the encoder's own, of its size, that the render thread draws
++// into: VA-API surfaces exported as dmabufs on Linux. Filled by the encoder,
++// then only read; the slots say which are in use.
++class FrameTargets final {
++ public:
++  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(FrameTargets)
++
++  FrameTargets(const gfx::IntSize& aSize, uint32_t aCount,
++               void (*aOnFreed)() = nullptr)
++      : mSize(aSize), mSlots(new FrameSlots(aCount, aOnFreed)) {}
++
++  struct Target {
++    uintptr_t mHandle;  // the encoder's own, a VASurfaceID on Linux
++    TargetLayer mLayer;
++  };
++
++  void Add(uintptr_t aHandle, const TargetLayer& aLayer) {
++    mTargets.AppendElement(Target{aHandle, aLayer});
++  }
++  // Complete once it has one target for each slot.
++  bool IsComplete() const { return mTargets.Length() == mSlots->Count(); }
++  const Target& Get(uint32_t aSlot) const { return mTargets[aSlot]; }
++
++  const gfx::IntSize mSize;
++  const RefPtr<FrameSlots> mSlots;
++
++ private:
++  ~FrameTargets() {
++#ifdef XP_UNIX
++    for (const Target& target : mTargets) {
++      for (uint32_t i = 0; i < target.mLayer.mPlanes; i++) {
++        if (target.mLayer.mFds[i] >= 0) {
++          close(target.mLayer.mFds[i]);
++        }
++      }
++    }
++#endif
++  }
++
++  nsTArray<Target> mTargets;
++};
++
++// A live picture an encoder takes as it is: a slot of its own FrameTargets
++// that the GPU writes (wait for the fence first), YUV planes in memory that
++// stay valid while the image lives, or a platform picture (a CVPixelBuffer on
++// macOS, a shared texture on Windows). A slot it holds goes back when the
++// image goes.
++class FrameImage final : public layers::Image {
++ public:
++  enum class Kind : uint8_t { Target, Yuv, Native };
++
++  FrameImage(FrameTargets* aTargets, uint32_t aSlot,
++             UniquePtr<FrameFence> aFence)
++      : layers::Image(nullptr, ImageFormat::TEXTURE_WRAPPER),
++        mKind(Kind::Target),
++        mSize(aTargets->mSize),
++        mTargets(aTargets),
++        mSlots(aTargets->mSlots),
++        mSlot(int32_t(aSlot)),
++        mFence(std::move(aFence)) {}
++
++  // aData holds the planes as aLayout says. Either aSlot of aSlots or aOwned
++  // keeps them.
++  FrameImage(const YuvLayout& aLayout, const uint8_t* aData, FrameSlots* aSlots,
++             int32_t aSlot, UniquePtr<uint8_t[]> aOwned)
++      : layers::Image(nullptr, ImageFormat::TEXTURE_WRAPPER),
++        mKind(Kind::Yuv),
++        mSize(aLayout.mWidth, aLayout.mHeight),
++        mLayout(aLayout),
++        mData(aData),
++        mOwned(std::move(aOwned)),
++        mSlots(aSlots),
++        mSlot(aSlot) {}
++
++  // aNative is retained by the caller for this image and let go with
++  // aRelease.
++  FrameImage(const gfx::IntSize& aSize, void* aNative, void (*aRelease)(void*),
++             FrameSlots* aSlots, int32_t aSlot)
++      : layers::Image(nullptr, ImageFormat::TEXTURE_WRAPPER),
++        mKind(Kind::Native),
++        mSize(aSize),
++        mNative(aNative),
++        mRelease(aRelease),
++        mSlots(aSlots),
++        mSlot(aSlot) {}
++
++  gfx::IntSize GetSize() const override { return mSize; }
++  // Only encoders that know these pictures get them.
++  already_AddRefed<gfx::SourceSurface> GetAsSourceSurface() override {
++    return nullptr;
++  }
++  FrameImage* AsAgentFoxFrame() override { return this; }
++
++  Kind GetKind() const { return mKind; }
++
++  // Target pictures.
++  FrameTargets* Targets() const { return mTargets; }
++  uint32_t Slot() const { return uint32_t(mSlot); }
++  // Waits for the GPU once; false when it did not finish.
++  bool WaitReady(uint32_t aTimeoutMs) {
++    if (!mFence) {
++      return true;
++    }
++    bool ready = mFence->Wait(aTimeoutMs);
++    mFence = nullptr;
++    return ready;
++  }
++
++  // YUV pictures.
++  const YuvLayout& Layout() const { return mLayout; }
++  const uint8_t* Luma() const { return mData; }
++  const uint8_t* U() const { return mData + mLayout.mUOffset; }
++  const uint8_t* V() const { return mData + mLayout.mVOffset; }
++
++  // Platform pictures.
++  void* Native() const { return mNative; }
++
++ private:
++  ~FrameImage() override {
++    if (mNative && mRelease) {
++      mRelease(mNative);
++    }
++    if (mSlots && mSlot >= 0) {
++      mSlots->Give(uint32_t(mSlot));
++    }
++  }
++
++  const Kind mKind;
++  const gfx::IntSize mSize;
++  YuvLayout mLayout;
++  const uint8_t* mData = nullptr;
++  UniquePtr<uint8_t[]> mOwned;
++  void* mNative = nullptr;
++  void (*mRelease)(void*) = nullptr;
++  RefPtr<FrameTargets> mTargets;
++  RefPtr<FrameSlots> mSlots;
++  int32_t mSlot = -1;
++  UniquePtr<FrameFence> mFence;
++};
++
++}  // namespace mozilla::agentfox
++
++#endif  // DOM_MEDIA_PLATFORMS_AGENTFOXFRAME_H_
+\ No newline at end of file
+diff --git a/dom/media/platforms/PlatformEncoderModule.h b/dom/media/platforms/PlatformEncoderModule.h
+index 7cd95aeff0..76b9e3b2e1 100644
+--- a/dom/media/platforms/PlatformEncoderModule.h
++++ b/dom/media/platforms/PlatformEncoderModule.h
+@@ -24,6 +24,11 @@ class MediaDataEncoder;
+ class MediaData;
+ class EncoderConfigurationChangeList;
+ 
++namespace agentfox {
++class FrameTargets;
++enum class Packing : uint8_t;
++}  // namespace agentfox
++
+ class PlatformEncoderModule {
+  public:
+   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(PlatformEncoderModule)
+@@ -133,6 +138,22 @@ class MediaDataEncoder {
+   // May be accessed in a non thread-safe fashion.
+   virtual nsCString GetDescriptionName() const = 0;
+ 
++  // AgentFox's live view: aCount pictures of the encoder's own, of its size,
++  // that the browser draws into and the encoder then takes without a copy
++  // (AgentFoxFrame.h), laid out with one of aModifiers when given. aOnFreed
++  // runs when a slot comes back to a browser that found none free. Null, with
++  // the reason, when this encoder has none. On the encoder's task queue,
++  // after Init.
++  virtual already_AddRefed<::mozilla::agentfox::FrameTargets> AgentFoxTargets(
++      uint32_t aCount, const nsTArray<uint64_t>& aModifiers, void (*aOnFreed)(),
++      nsACString& aReason) {
++    aReason.AssignLiteral("this encoder takes pictures in memory");
++    return nullptr;
++  }
++  // The YUV layout it takes AgentFox's pictures in memory in, as well as BGRA
++  // ones; None for BGRA only.
++  virtual ::mozilla::agentfox::Packing AgentFoxPacking() const { return {}; }
++
+   friend class PlatformEncoderModule;
+ 
+  protected:
+diff --git a/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp b/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp
+index 2bd36cad55..43906e5e90 100644
+--- a/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "FFmpegDataEncoder.h"
+ 
++#include <string.h>
++
+ #include <utility>
+ 
+ #include "FFmpegLog.h"
+@@ -75,12 +77,10 @@ AVCodec* FFmpegDataEncoder<LIBAV_VER>::FindSoftwareEncoder(
+       continue;
+     }
+ 
+-    // Prioritize libx264 for now since it's the only h264 codec we tested.
+-    // Once libopenh264 is supported, we can simply use the first one we find.
+-    if (aCodecId == AV_CODEC_ID_H264 && strcmp(codec->name, "libx264") != 0) {
+-      if (!fallbackCodec) {
+-        fallbackCodec = codec;
+-      }
++    // AgentFox ships an FFmpeg without GPL parts: H.264 is OpenH264, built
++    // from source, and never libx264 even where a system FFmpeg has it.
++    if (aCodecId == AV_CODEC_ID_H264 &&
++        strcmp(codec->name, "libopenh264") != 0) {
+       continue;
+     }
+ 
+@@ -100,16 +100,9 @@ AVCodec* FFmpegDataEncoder<LIBAV_VER>::FindSoftwareEncoder(
+   }
+   return fallbackCodec;
+ #else
+-  // Prioritize libx264 for now since it's the only h264 codec we tested. Once
+-  // libopenh264 is supported, we can simply use `avcodec_find_encoder` and
+-  // rename this function.
++  // H.264 is OpenH264 only, as above.
+   if (aCodecId == AV_CODEC_ID_H264) {
+-    AVCodec* codec = aLib->avcodec_find_encoder_by_name("libx264");
+-    if (codec) {
+-      FFMPEGV_LOG("Prefer libx264 for h264 codec");
+-      return codec;
+-    }
+-    FFMPEGV_LOG("Fallback to other h264 library. Fingers crossed");
++    return aLib->avcodec_find_encoder_by_name("libopenh264");
+   }
+ 
+   return aLib->avcodec_find_encoder(aCodecId);
+diff --git a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp
+index 8933c9815c..3aa2708714 100644
+--- a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp
++++ b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp
+@@ -7,6 +7,7 @@
+ #include <aom/aomcx.h>
+ 
+ #include <algorithm>
++#include <utility>
+ 
+ #include "AnnexB.h"
+ #include "BufferReader.h"
+@@ -29,9 +30,13 @@
+ #  include "mozilla/gfx/gfxVars.h"
+ #endif
+ #ifdef MOZ_FFMPEG_ENCODER_VAAPI
++#  include <fcntl.h>
++#  include <unistd.h>
++
+ #  include "libavutil/hwcontext.h"
+ #  include "mozilla/ScopeExit.h"
+ #  include "mozilla/gfx/2D.h"
++#  include "mozilla/widget/va_drmcommon.h"
+ #  include "va/va_vpp.h"
+ #endif
+ #include "nsPrintfCString.h"
+@@ -310,7 +315,8 @@ RefPtr<MediaDataEncoder::InitPromise> FFmpegVideoEncoder<LIBAV_VER>::Init() {
+ 
+ nsCString FFmpegVideoEncoder<LIBAV_VER>::GetDescriptionName() const {
+   // The embedder's live view names the encoder FFmpeg picked, such as
+-  // h264_vaapi or libx264. It asks on the encoder's queue once Init resolved.
++  // h264_vaapi or libopenh264. It asks on the encoder's queue once Init
++  // resolved.
+   if (mConfig.mLowDelay && !mCodecName.IsEmpty()) {
+     return mCodecName;
+   }
+@@ -578,15 +584,17 @@ MediaResult FFmpegVideoEncoder<LIBAV_VER>::InitEncoderInternal(bool aHardware) {
+       mLib->av_opt_set(mCodecContext->priv_data, pair.first.get(),
+                        pair.second.get(), 0);
+     }
+-    if (mConfig.mLowDelay && mCodecName.Equals("libx264"_ns)) {
+-      // No lookahead or B frames, so each picture comes out as it goes in.
+-      // Sliced threads keep that while using more than one core.
+-      mLib->av_opt_set(mCodecContext->priv_data, "preset", "veryfast", 0);
+-      mLib->av_opt_set(mCodecContext->priv_data, "tune", "zerolatency", 0);
+-      // Constant quality keeps page text sharp; the bitrate only caps peaks.
+-      mLib->av_opt_set(mCodecContext->priv_data, "crf", "18", 0);
++    if (mConfig.mLowDelay && mCodecName.Equals("libopenh264"_ns)) {
++      // OpenH264 has no lookahead or B frames, so each picture comes out as
++      // it goes in. Its threads encode one slice each of the same picture,
++      // and it never skips a picture to meet the bitrate.
++      mLib->av_opt_set(mCodecContext->priv_data, "profile",
++                       "constrained_baseline", 0);
++      mLib->av_opt_set(mCodecContext->priv_data, "rc_mode", "quality", 0);
++      mLib->av_opt_set(mCodecContext->priv_data, "allow_skip_frames", "0", 0);
+       mCodecContext->thread_count = std::clamp<int>(
+           AssertedCast<int>(GetNumberOfProcessors()) / 2, 1, 4);
++      mCodecContext->slices = mCodecContext->thread_count;
+     }
+ 
+     // Log the settings.
+@@ -673,6 +681,9 @@ Result<MediaDataEncoder::EncodedData, MediaResult> FFmpegVideoEncoder<
+     return EncodeVAAPI(*sample);
+   }
+ #  endif
++  if (auto* frame = sample->mImage->AsAgentFoxFrame()) {
++    return EncodeAgentFoxFrame(*sample, *frame);
++  }
+ 
+   // Allocate AVFrame.
+   if (!PrepareFrame()) {
+@@ -767,6 +778,83 @@ Result<MediaDataEncoder::EncodedData, MediaResult> FFmpegVideoEncoder<
+   // Now send the AVFrame to ffmpeg for encoding, same code for audio and video.
+   return FFmpegDataEncoder<LIBAV_VER>::EncodeWithModernAPIs();
+ }
++
++static void ReleaseAgentFoxFrame(void* aOpaque, uint8_t* aData) {
++  static_cast<::mozilla::agentfox::FrameImage*>(aOpaque)->Release();
++}
++
++// AgentFox's live view hands OpenH264 I420 planes the GPU converted. The frame
++// points at them and holds the picture until OpenH264 copied it in.
++Result<MediaDataEncoder::EncodedData, MediaResult>
++FFmpegVideoEncoder<LIBAV_VER>::EncodeAgentFoxFrame(
++    const VideoData& aSample, ::mozilla::agentfox::FrameImage& aFrame) {
++  const ::mozilla::agentfox::YuvLayout& layout = aFrame.Layout();
++  if (aFrame.GetKind() != ::mozilla::agentfox::FrameImage::Kind::Yuv ||
++      AgentFoxPacking() != ::mozilla::agentfox::Packing::I420 ||
++      layout.mPacking != ::mozilla::agentfox::Packing::I420 ||
++      layout.mWidth != mConfig.mSize.width ||
++      layout.mHeight != mConfig.mSize.height) {
++    return Err(MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                           "this encoder takes I420 pictures of its size"_ns));
++  }
++  if (!PrepareFrame()) {
++    return Err(
++        MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate frame"_ns));
++  }
++  uint8_t* data = const_cast<uint8_t*>(aFrame.Luma());
++  RefPtr<::mozilla::agentfox::FrameImage> held = &aFrame;
++  mFrame->buf[0] = mLib->av_buffer_create(
++      data, AssertedCast<int>(layout.mBytes), ReleaseAgentFoxFrame, held.get(),
++      AV_BUFFER_FLAG_READONLY);
++  if (!mFrame->buf[0]) {
++    return Err(MediaResult(NS_ERROR_OUT_OF_MEMORY,
++                           "failed to reference the picture"_ns));
++  }
++  (void)held.forget().take();  // released by ReleaseAgentFoxFrame
++  mFrame->format = ffmpeg::FFMPEG_PIX_FMT_YUV420P;
++  mFrame->width = layout.mWidth;
++  mFrame->height = layout.mHeight;
++  mFrame->data[0] = data;
++  mFrame->data[1] = const_cast<uint8_t*>(aFrame.U());
++  mFrame->data[2] = const_cast<uint8_t*>(aFrame.V());
++  mFrame->linesize[0] = AssertedCast<int>(layout.mStride);
++  mFrame->linesize[1] = AssertedCast<int>(layout.mChromaStride);
++  mFrame->linesize[2] = AssertedCast<int>(layout.mChromaStride);
++  mFrame->pict_type =
++      aSample.mKeyframe ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
++#  if LIBAVCODEC_VERSION_MAJOR >= 59
++  mFrame->time_base =
++      AVRational{.num = 1, .den = AssertedCast<int>(USECS_PER_S)};
++#  endif
++  mFrame->pts = aSample.mTime.ToMicroseconds();
++#  ifdef MOZ_FFMPEG_ENCODER_USE_DURATION_MAP
++  if (mUseDurationMap) {
++    mDurationMap.Insert(mFrame->pts, aSample.mDuration.ToMicroseconds());
++  }
++#  else
++  mFrame->duration = aSample.mDuration.ToMicroseconds();
++#  endif
++  Duration(mFrame) = aSample.mDuration.ToMicroseconds();
++  auto encoded = FFmpegDataEncoder<LIBAV_VER>::EncodeWithModernAPIs();
++  // OpenH264 copied the picture in, so it can be drawn into again.
++  mLib->av_frame_unref(mFrame);
++  return encoded;
++}
++
++::mozilla::agentfox::Packing FFmpegVideoEncoder<LIBAV_VER>::AgentFoxPacking()
++    const {
++#  ifdef MOZ_FFMPEG_ENCODER_VAAPI
++  if (mVAAPIContext != VA_INVALID_ID) {
++    return ::mozilla::agentfox::Packing::Nv12;
++  }
++#  endif
++  if (mCodecContext && mConfig.mLowDelay &&
++      mCodecName.Equals("libopenh264"_ns) &&
++      mCodecContext->pix_fmt == ffmpeg::FFMPEG_PIX_FMT_YUV420P) {
++    return ::mozilla::agentfox::Packing::I420;
++  }
++  return ::mozilla::agentfox::Packing::None;
++}
+ #endif  // if LIBAVCODEC_VERSION_MAJOR >= 58
+ 
+ #ifdef MOZ_FFMPEG_ENCODER_VAAPI
+@@ -926,49 +1014,14 @@ VADisplay FFmpegVideoEncoder<LIBAV_VER>::VAAPIDisplay() const {
+ Result<MediaDataEncoder::EncodedData, MediaResult>
+ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
+   MOZ_ASSERT(mTaskQueue->IsOnCurrentThread());
+-  RefPtr<gfx::SourceSurface> surface = aSample.mImage->GetAsSourceSurface();
+-  RefPtr<gfx::DataSourceSurface> picture =
+-      surface ? surface->GetDataSurface() : nullptr;
+-  if (!picture || picture->GetSize() != mConfig.mSize ||
+-      (picture->GetFormat() != gfx::SurfaceFormat::B8G8R8A8 &&
+-       picture->GetFormat() != gfx::SurfaceFormat::B8G8R8X8)) {
+-    return Err(MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                           "VA-API takes BGRA pictures of its own size"_ns));
+-  }
+-  gfx::DataSourceSurface::ScopedMap map(picture,
+-                                        gfx::DataSourceSurface::READ);
+-  if (!map.IsMapped()) {
+-    return Err(MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                           "failed to map the picture"_ns));
+-  }
+-
+-  // The picture, copied into a BGRX surface. It is kept until the encoder
+-  // returned this picture's packet, so the GPU is done reading it.
+-  AVFrame* source = mLib->av_frame_alloc();
++  // The BGRX surface a picture in memory is copied into. It is kept until the
++  // encoder returned this picture's packet, so the GPU is done reading it.
+   AVFrame* upload = mLib->av_frame_alloc();
+-  auto freeFrames = MakeScopeExit([&] {
+-    mLib->av_frame_free(&source);
+-    mLib->av_frame_free(&upload);
+-  });
+-  if (!source || !upload || !PrepareFrame()) {
++  auto freeUpload = MakeScopeExit([&] { mLib->av_frame_free(&upload); });
++  if (!upload || !PrepareFrame()) {
+     return Err(
+         MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate frames"_ns));
+   }
+-  source->format = AV_PIX_FMT_BGR0;
+-  source->width = mConfig.mSize.width;
+-  source->height = mConfig.mSize.height;
+-  source->data[0] = map.GetData();
+-  source->linesize[0] = map.GetStride();
+-  if (int ret = mLib->av_hwframe_get_buffer(mVAAPIUpload, upload, 0); ret < 0) {
+-    return Err(MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                           RESULT_DETAIL("no VA-API BGRX surface: %s",
+-                                         MakeErrorString(mLib, ret).get())));
+-  }
+-  if (int ret = mLib->av_hwframe_transfer_data(upload, source, 0); ret < 0) {
+-    return Err(MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+-                           RESULT_DETAIL("failed to upload the picture: %s",
+-                                         MakeErrorString(mLib, ret).get())));
+-  }
+   if (int ret = mLib->av_hwframe_get_buffer(mCodecContext->hw_frames_ctx,
+                                             mFrame, 0);
+       ret < 0) {
+@@ -976,7 +1029,22 @@ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
+                            RESULT_DETAIL("no VA-API NV12 surface: %s",
+                                          MakeErrorString(mLib, ret).get())));
+   }
+-  MediaResult rv = ConvertWithVAAPI(upload);
++  MediaResult rv = NS_OK;
++  ::mozilla::agentfox::FrameImage* frame = aSample.mImage->AsAgentFoxFrame();
++  if (!frame) {
++    rv = UploadVAAPI(aSample, upload);
++    if (NS_SUCCEEDED(rv.Code())) {
++      rv = ConvertWithVAAPI(static_cast<VASurfaceID>(
++          reinterpret_cast<uintptr_t>(upload->data[3])));
++    }
++  } else if (frame->GetKind() == ::mozilla::agentfox::FrameImage::Kind::Target) {
++    rv = ConvertTargetWithVAAPI(*frame);
++  } else if (frame->GetKind() == ::mozilla::agentfox::FrameImage::Kind::Yuv) {
++    rv = UploadNV12WithVAAPI(*frame);
++  } else {
++    rv = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                     "VA-API cannot take this picture"_ns);
++  }
+   if (NS_FAILED(rv.Code())) {
+     return Err(rv);
+   }
+@@ -1000,14 +1068,111 @@ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
+   return FFmpegDataEncoder<LIBAV_VER>::EncodeWithModernAPIs();
+ }
+ 
+-// Converts the uploaded BGRX surface into mFrame's NV12 surface on the GPU,
+-// as BT.601 limited range like libyuv does for the software path.
++// A BGRA picture in memory, copied once into a BGRX surface.
++MediaResult FFmpegVideoEncoder<LIBAV_VER>::UploadVAAPI(const VideoData& aSample,
++                                                       AVFrame* aUpload) {
++  RefPtr<gfx::SourceSurface> surface = aSample.mImage->GetAsSourceSurface();
++  RefPtr<gfx::DataSourceSurface> picture =
++      surface ? surface->GetDataSurface() : nullptr;
++  if (!picture || picture->GetSize() != mConfig.mSize ||
++      (picture->GetFormat() != gfx::SurfaceFormat::B8G8R8A8 &&
++       picture->GetFormat() != gfx::SurfaceFormat::B8G8R8X8)) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       "VA-API takes BGRA pictures of its own size"_ns);
++  }
++  gfx::DataSourceSurface::ScopedMap map(picture, gfx::DataSourceSurface::READ);
++  if (!map.IsMapped()) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       "failed to map the picture"_ns);
++  }
++  AVFrame* source = mLib->av_frame_alloc();
++  auto freeSource = MakeScopeExit([&] { mLib->av_frame_free(&source); });
++  if (!source) {
++    return MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate a frame"_ns);
++  }
++  source->format = AV_PIX_FMT_BGR0;
++  source->width = mConfig.mSize.width;
++  source->height = mConfig.mSize.height;
++  source->data[0] = map.GetData();
++  source->linesize[0] = map.GetStride();
++  if (int ret = mLib->av_hwframe_get_buffer(mVAAPIUpload, aUpload, 0);
++      ret < 0) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       RESULT_DETAIL("no VA-API BGRX surface: %s",
++                                     MakeErrorString(mLib, ret).get()));
++  }
++  if (int ret = mLib->av_hwframe_transfer_data(aUpload, source, 0); ret < 0) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       RESULT_DETAIL("failed to upload the picture: %s",
++                                     MakeErrorString(mLib, ret).get()));
++  }
++  return NS_OK;
++}
++
++// NV12 the GPU converted and the browser read back: one upload straight into
++// the surface the encoder takes, with nothing left to convert.
++MediaResult FFmpegVideoEncoder<LIBAV_VER>::UploadNV12WithVAAPI(
++    const ::mozilla::agentfox::FrameImage& aFrame) {
++  const ::mozilla::agentfox::YuvLayout& layout = aFrame.Layout();
++  if (layout.mPacking != ::mozilla::agentfox::Packing::Nv12 ||
++      layout.mWidth != mConfig.mSize.width ||
++      layout.mHeight != mConfig.mSize.height) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       "VA-API takes NV12 pictures of its own size"_ns);
++  }
++  AVFrame* source = mLib->av_frame_alloc();
++  auto freeSource = MakeScopeExit([&] { mLib->av_frame_free(&source); });
++  if (!source) {
++    return MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate a frame"_ns);
++  }
++  source->format = AV_PIX_FMT_NV12;
++  source->width = layout.mWidth;
++  source->height = layout.mHeight;
++  source->data[0] = const_cast<uint8_t*>(aFrame.Luma());
++  source->data[1] = const_cast<uint8_t*>(aFrame.U());
++  source->linesize[0] = AssertedCast<int>(layout.mStride);
++  source->linesize[1] = AssertedCast<int>(layout.mChromaStride);
++  if (int ret = mLib->av_hwframe_transfer_data(mFrame, source, 0); ret < 0) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       RESULT_DETAIL("failed to upload the picture: %s",
++                                     MakeErrorString(mLib, ret).get()));
++  }
++  return NS_OK;
++}
++
++// A picture the browser drew into one of our own BGRX surfaces: the video
++// processor reads it in place, with no upload.
++MediaResult FFmpegVideoEncoder<LIBAV_VER>::ConvertTargetWithVAAPI(
++    const ::mozilla::agentfox::FrameImage& aFrame) {
++  if (aFrame.Targets() != mAgentFoxTargets ||
++      aFrame.Slot() >= mVAAPITargets.Length()) {
++    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
++                       "a picture drawn for another encoder"_ns);
++  }
++  MediaResult rv = ConvertWithVAAPI(mVAAPITargets[aFrame.Slot()]);
++  if (NS_FAILED(rv.Code())) {
++    return rv;
++  }
++  // The browser draws into that surface again once the picture goes, so the
++  // video processor must be done reading it.
++  auto target =
++      static_cast<VASurfaceID>(reinterpret_cast<uintptr_t>(mFrame->data[3]));
++  if (VAStatus status = vaSyncSurface(VAAPIDisplay(), target);
++      status != VA_STATUS_SUCCESS) {
++    return MediaResult(
++        NS_ERROR_DOM_MEDIA_FATAL_ERR,
++        RESULT_DETAIL("the VA-API conversion did not finish: %d", status));
++  }
++  return NS_OK;
++}
++
++// Converts a BGRX surface into mFrame's NV12 surface on the GPU, as BT.601
++// limited range like libyuv does for the software path.
+ MediaResult FFmpegVideoEncoder<LIBAV_VER>::ConvertWithVAAPI(
+-    const AVFrame* aPicture) {
++    VASurfaceID aSource) {
+   VADisplay display = VAAPIDisplay();
+   VAProcPipelineParameterBuffer params{};
+-  params.surface =
+-      static_cast<VASurfaceID>(reinterpret_cast<uintptr_t>(aPicture->data[3]));
++  params.surface = aSource;
+   params.surface_color_standard = VAProcColorStandardSRGB;
+   params.output_color_standard = VAProcColorStandardBT601;
+   params.output_background_color = 0xff000000;
+@@ -1041,6 +1206,125 @@ MediaResult FFmpegVideoEncoder<LIBAV_VER>::ConvertWithVAAPI(
+   return NS_OK;
+ }
+ 
++// libva's VADRMFormatModifierList (va/va_drmcommon.h since libva 2.10), which
++// media/mozva does not carry.
++struct AgentFoxModifierList {
++  uint32_t num_modifiers;
++  uint64_t* modifiers;
++};
++
++already_AddRefed<::mozilla::agentfox::FrameTargets>
++FFmpegVideoEncoder<LIBAV_VER>::AgentFoxTargets(
++    uint32_t aCount, const nsTArray<uint64_t>& aModifiers, void (*aOnFreed)(),
++    nsACString& aReason) {
++  MOZ_ASSERT(mTaskQueue->IsOnCurrentThread());
++  if (mAgentFoxTargets) {
++    return do_AddRef(mAgentFoxTargets);
++  }
++  if (mVAAPIContext == VA_INVALID_ID || !mVAAPITargets.IsEmpty()) {
++    aReason.AssignLiteral("the encoder has no VA-API surfaces to share");
++    return nullptr;
++  }
++  VADisplay display = VAAPIDisplay();
++  uint32_t count =
++      std::clamp<uint32_t>(aCount, 1, ::mozilla::agentfox::FrameSlots::kMaxSlots);
++  // BGRX, which GL draws into as DRM_FORMAT_XRGB8888 and the video processor
++  // reads, preferably in a layout GL can draw into.
++  AgentFoxModifierList modifiers{uint32_t(aModifiers.Length()),
++                                 const_cast<uint64_t*>(aModifiers.Elements())};
++  VASurfaceAttrib attribs[3] = {};
++  attribs[0].type = VASurfaceAttribPixelFormat;
++  attribs[0].flags = VA_SURFACE_ATTRIB_SETTABLE;
++  attribs[0].value.type = VAGenericValueTypeInteger;
++  attribs[0].value.value.i = VA_FOURCC_BGRX;
++  attribs[1].type = VASurfaceAttribUsageHint;
++  attribs[1].flags = VA_SURFACE_ATTRIB_SETTABLE;
++  attribs[1].value.type = VAGenericValueTypeInteger;
++  attribs[1].value.value.i = VA_SURFACE_ATTRIB_USAGE_HINT_VPP_READ |
++                             VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT;
++  attribs[2].type = VASurfaceAttribDRMFormatModifiers;
++  attribs[2].flags = VA_SURFACE_ATTRIB_SETTABLE;
++  attribs[2].value.type = VAGenericValueTypePointer;
++  attribs[2].value.value.p = &modifiers;
++  nsTArray<VASurfaceID> surfaces;
++  surfaces.SetLength(count);
++  VAStatus status = VA_STATUS_ERROR_UNIMPLEMENTED;
++  if (!aModifiers.IsEmpty()) {
++    status = vaCreateSurfaces(display, VA_RT_FORMAT_RGB32, mConfig.mSize.width,
++                              mConfig.mSize.height, surfaces.Elements(), count,
++                              attribs, 3);
++  }
++  if (status != VA_STATUS_SUCCESS) {
++    // A driver without modifier lists picks the layout itself.
++    status = vaCreateSurfaces(display, VA_RT_FORMAT_RGB32, mConfig.mSize.width,
++                              mConfig.mSize.height, surfaces.Elements(), count,
++                              attribs, 2);
++  }
++  if (status != VA_STATUS_SUCCESS) {
++    aReason =
++        nsPrintfCString("no BGRX surfaces to share: %s", vaErrorStr(status));
++    return nullptr;
++  }
++  mVAAPITargets = std::move(surfaces);
++
++  RefPtr<::mozilla::agentfox::FrameTargets> targets =
++      new ::mozilla::agentfox::FrameTargets(mConfig.mSize, count, aOnFreed);
++  for (VASurfaceID surface : mVAAPITargets) {
++    VADRMPRIMESurfaceDescriptor desc{};
++    status = vaExportSurfaceHandle(
++        display, surface, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
++        VA_EXPORT_SURFACE_WRITE_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
++        &desc);
++    if (status != VA_STATUS_SUCCESS) {
++      aReason = nsPrintfCString("VA-API cannot share its surfaces: %s",
++                                vaErrorStr(status));
++      return nullptr;
++    }
++    // A packed RGB picture comes as one layer, with a plane more for each
++    // compression or metadata plane its layout has (AMD DCC, Intel CCS).
++    // Each plane gets an fd of its own; the export's go.
++    uint32_t objects = std::min<uint32_t>(desc.num_objects, 4);
++    const auto& exported = desc.layers[0];
++    bool usable = desc.num_layers == 1 && exported.num_planes >= 1 &&
++                  exported.num_planes <=
++                      ::mozilla::agentfox::TargetLayer::kMaxPlanes;
++    for (uint32_t p = 0; usable && p < exported.num_planes; p++) {
++      usable = exported.object_index[p] < objects;
++    }
++    ::mozilla::agentfox::TargetLayer layer;
++    if (usable) {
++      layer.mFourcc = exported.drm_format;
++      layer.mModifier =
++          desc.objects[exported.object_index[0]].drm_format_modifier;
++      layer.mPlanes = exported.num_planes;
++      for (uint32_t p = 0; p < layer.mPlanes; p++) {
++        layer.mFds[p] = fcntl(desc.objects[exported.object_index[p]].fd,
++                              F_DUPFD_CLOEXEC, 0);
++        layer.mOffsets[p] = exported.offset[p];
++        layer.mPitches[p] = exported.pitch[p];
++        usable = usable && layer.mFds[p] >= 0;
++      }
++    }
++    for (uint32_t i = 0; i < objects; i++) {
++      close(desc.objects[i].fd);
++    }
++    if (!usable) {
++      for (int fd : layer.mFds) {
++        if (fd >= 0) {
++          close(fd);
++        }
++      }
++      aReason = nsPrintfCString("a BGRX surface came as %u layers of %u planes",
++                                desc.num_layers,
++                                desc.num_layers ? exported.num_planes : 0);
++      return nullptr;
++    }
++    targets->Add(uintptr_t(surface), layer);
++  }
++  mAgentFoxTargets = targets;
++  return targets.forget();
++}
++
+ void FFmpegVideoEncoder<LIBAV_VER>::ShutdownHardware() {
+   if (mVAAPIDevice) {
+     VADisplay display = VAAPIDisplay();
+@@ -1050,7 +1334,14 @@ void FFmpegVideoEncoder<LIBAV_VER>::ShutdownHardware() {
+     if (mVAAPIConfig != VA_INVALID_ID) {
+       vaDestroyConfig(display, mVAAPIConfig);
+     }
++    // The browser's dmabufs keep the memory until it lets go of them.
++    if (!mVAAPITargets.IsEmpty()) {
++      vaDestroySurfaces(display, mVAAPITargets.Elements(),
++                        AssertedCast<int>(mVAAPITargets.Length()));
++    }
+   }
++  mVAAPITargets.Clear();
++  mAgentFoxTargets = nullptr;
+   mVAAPIContext = VA_INVALID_ID;
+   mVAAPIConfig = VA_INVALID_ID;
+   if (mVAAPIUpload) {
+diff --git a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h
+index 3571c6b979..2f311d15a6 100644
+--- a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h
++++ b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h
+@@ -5,6 +5,7 @@
+ #ifndef DOM_MEDIA_PLATFORMS_FFMPEG_FFMPEGVIDEOENCODER_H_
+ #define DOM_MEDIA_PLATFORMS_FFMPEG_FFMPEGVIDEOENCODER_H_
+ 
++#include "AgentFoxFrame.h"
+ #include "FFmpegDataEncoder.h"
+ #include "FFmpegLibWrapper.h"
+ #include "PlatformEncoderModule.h"
+@@ -50,6 +51,15 @@ class FFmpegVideoEncoder<LIBAV_VER> final
+     return mIsHardwareAccelerated;
+   }
+ 
++#if LIBAVCODEC_VERSION_MAJOR >= 58
++  ::mozilla::agentfox::Packing AgentFoxPacking() const override;
++#endif
++#ifdef MOZ_FFMPEG_ENCODER_VAAPI
++  already_AddRefed<::mozilla::agentfox::FrameTargets> AgentFoxTargets(
++      uint32_t aCount, const nsTArray<uint64_t>& aModifiers, void (*aOnFreed)(),
++      nsACString& aReason) override;
++#endif
++
+  protected:
+   virtual ~FFmpegVideoEncoder() = default;
+   // Methods only called on mTaskQueue.
+@@ -59,12 +69,19 @@ class FFmpegVideoEncoder<LIBAV_VER> final
+ #if LIBAVCODEC_VERSION_MAJOR >= 58
+   Result<EncodedData, MediaResult> EncodeInputWithModernAPIs(
+       RefPtr<const MediaData> aSample) override;
++  Result<EncodedData, MediaResult> EncodeAgentFoxFrame(
++      const VideoData& aSample, ::mozilla::agentfox::FrameImage& aFrame);
+ #endif
+ #ifdef MOZ_FFMPEG_ENCODER_VAAPI
+   MediaResult InitVAAPI();
+   MediaResult InitVAAPIFrames(AVBufferRef** aFrames, AVPixelFormat aFormat);
+   Result<EncodedData, MediaResult> EncodeVAAPI(const VideoData& aSample);
+-  MediaResult ConvertWithVAAPI(const AVFrame* aPicture);
++  MediaResult UploadVAAPI(const VideoData& aSample, AVFrame* aUpload);
++  MediaResult UploadNV12WithVAAPI(
++      const ::mozilla::agentfox::FrameImage& aFrame);
++  MediaResult ConvertTargetWithVAAPI(
++      const ::mozilla::agentfox::FrameImage& aFrame);
++  MediaResult ConvertWithVAAPI(VASurfaceID aSource);
+   VADisplay VAAPIDisplay() const;
+   void ShutdownHardware() override;
+ #endif
+@@ -116,6 +133,10 @@ class FFmpegVideoEncoder<LIBAV_VER> final
+   AVBufferRef* mVAAPIUpload = nullptr;
+   VAConfigID mVAAPIConfig = VA_INVALID_ID;
+   VAContextID mVAAPIContext = VA_INVALID_ID;
++  // The BGRX surfaces AgentFox's browser draws into (AgentFoxTargets), which
++  // the video processor reads in place of an upload.
++  nsTArray<VASurfaceID> mVAAPITargets;
++  RefPtr<::mozilla::agentfox::FrameTargets> mAgentFoxTargets;
+ #endif
+ };
+ 
+diff --git a/dom/media/platforms/moz.build b/dom/media/platforms/moz.build
+index 77803e3379..d7959812d5 100644
+--- a/dom/media/platforms/moz.build
++++ b/dom/media/platforms/moz.build
+@@ -3,6 +3,7 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ EXPORTS += [
++    "AgentFoxFrame.h",
+     "agnostic/AgnosticDecoderModule.h",
+     "agnostic/BlankDecoderModule.h",
+     "agnostic/DummyMediaDataDecoder.h",
+diff --git a/gfx/layers/ImageContainer.h b/gfx/layers/ImageContainer.h
+index dce28a1b22..7969b92989 100644
+--- a/gfx/layers/ImageContainer.h
++++ b/gfx/layers/ImageContainer.h
+@@ -44,6 +44,10 @@ namespace mozilla {
+ 
+ enum class VideoRotation;
+ 
++namespace agentfox {
++class FrameImage;
++}
++
+ namespace layers {
+ 
+ class GPUVideoImage;
+@@ -180,6 +184,8 @@ class Image {
+ #endif
+ 
+   virtual NVImage* AsNVImage() { return nullptr; }
++  // AgentFox's live picture, which only its encoders take.
++  virtual ::mozilla::agentfox::FrameImage* AsAgentFoxFrame() { return nullptr; }
+ 
+   virtual Maybe<SurfaceDescriptor> GetDesc();
+ 
+diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.cpp b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
+new file mode 100644
+index 0000000000..27d153b3df
+--- /dev/null
++++ b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
+@@ -0,0 +1,654 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "AgentFoxVideoGL.h"
++
++#include "GLContext.h"
++#include "GLTypes.h"
++#include "ScopedGLHelpers.h"
++#include "mozilla/Span.h"
++#include "nsPrintfCString.h"
++#include "prinrval.h"
++#include "prthread.h"
++#ifdef MOZ_WIDGET_GTK
++#  include <memory>
++
++#  include "GLContextEGL.h"
++#  include "GLLibraryEGL.h"
++#endif
++
++namespace mozilla {
++namespace wr {
++
++namespace {
++
++// Read backs in flight: one being drawn, one being mapped, one being encoded
++// and two to spare.
++constexpr uint32_t kReadSlots = 5;
++// How long a closing window waits for the encoder to let go of its pictures.
++constexpr uint32_t kDestroyWaitMs = 500;
++
++// A full-screen triangle with no vertex data.
++constexpr char kVertex[] = R"(
++void main() {
++  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
++  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
++}
++)";
++
++// Packs the picture as NV12 or I420 in RGBA8 texels (YuvLayout in
++// AgentFoxFrame.h): four luma bytes of a row; or two U, V pairs of an NV12
++// chroma row, or four U or four V bytes of an I420 one, each the mean of a 2x2
++// block. BT.601 limited range, as libyuv and the VA-API path convert.
++constexpr char kFragment[] = R"(
++uniform highp sampler2D uSource;
++uniform int uPacking;  // 0 NV12, 1 I420
++out vec4 oColor;
++const vec3 kY = vec3(0.2578125, 0.50390625, 0.09765625);
++const vec3 kU = vec3(-0.1484375, -0.2890625, 0.4375);
++const vec3 kV = vec3(0.4375, -0.3671875, -0.0703125);
++vec3 Pixel(int aX, int aY, int aLast) {
++  return texelFetch(uSource, ivec2(min(aX, aLast), aY), 0).rgb;
++}
++void main() {
++  ivec2 size = textureSize(uSource, 0);
++  ivec2 at = ivec2(gl_FragCoord.xy);
++  if (at.y < size.y) {
++    int x = at.x * 4;
++    int last = size.x - 1;
++    oColor = vec4(dot(Pixel(x, at.y, last), kY), dot(Pixel(x + 1, at.y, last), kY),
++                  dot(Pixel(x + 2, at.y, last), kY), dot(Pixel(x + 3, at.y, last), kY)) +
++             16.0 / 255.0;
++  } else if (uPacking == 0) {
++    vec2 scale = 1.0 / vec2(size);
++    float row = float(2 * (at.y - size.y) + 1);
++    vec3 a = texture(uSource, vec2(float(4 * at.x + 1), row) * scale).rgb;
++    vec3 b = texture(uSource, vec2(float(4 * at.x + 3), row) * scale).rgb;
++    oColor = vec4(dot(a, kU), dot(a, kV), dot(b, kU), dot(b, kV)) + 128.0 / 255.0;
++  } else {
++    int texels = (size.x + 7) / 8;
++    int second = at.x >= texels ? 1 : 0;
++    int line = 2 * (at.y - size.y) + second;
++    int lines = size.y / 2;
++    vec3 w = line < lines ? kU : kV;
++    vec2 scale = 1.0 / vec2(size);
++    float row = float(2 * (line < lines ? line : line - lines) + 1);
++    int x = 8 * (at.x - second * texels);
++    oColor = vec4(dot(texture(uSource, vec2(float(x + 1), row) * scale).rgb, w),
++                  dot(texture(uSource, vec2(float(x + 3), row) * scale).rgb, w),
++                  dot(texture(uSource, vec2(float(x + 5), row) * scale).rgb, w),
++                  dot(texture(uSource, vec2(float(x + 7), row) * scale).rgb, w)) +
++             128.0 / 255.0;
++  }
++}
++)";
++
++class ScopedColorMask final {
++ public:
++  explicit ScopedColorMask(gl::GLContext* aGL) : mGL(aGL) {
++    mGL->fGetBooleanv(LOCAL_GL_COLOR_WRITEMASK, mMask);
++    mGL->fColorMask(true, true, true, true);
++  }
++  ~ScopedColorMask() {
++    mGL->fColorMask(mMask[0], mMask[1], mMask[2], mMask[3]);
++  }
++
++ private:
++  gl::GLContext* const mGL;
++  realGLboolean mMask[4] = {1, 1, 1, 1};
++};
++
++// GL state WebRender leaves set that would change a blit or a draw.
++class ScopedPlainState final {
++ public:
++  explicit ScopedPlainState(gl::GLContext* aGL)
++      : mScissor(aGL, LOCAL_GL_SCISSOR_TEST, false),
++        mBlend(aGL, LOCAL_GL_BLEND, false),
++        mDepth(aGL, LOCAL_GL_DEPTH_TEST, false),
++        mStencil(aGL, LOCAL_GL_STENCIL_TEST, false),
++        mCull(aGL, LOCAL_GL_CULL_FACE, false),
++        mDither(aGL, LOCAL_GL_DITHER, false),
++        mMask(aGL) {}
++
++ private:
++  gl::ScopedGLState mScissor;
++  gl::ScopedGLState mBlend;
++  gl::ScopedGLState mDepth;
++  gl::ScopedGLState mStencil;
++  gl::ScopedGLState mCull;
++  gl::ScopedGLState mDither;
++  ScopedColorMask mMask;
++};
++
++GLuint Compile(gl::GLContext* aGL, GLenum aType, const char* aHeader,
++               const char* aSource) {
++  GLuint shader = aGL->fCreateShader(aType);
++  const char* parts[] = {aHeader, aSource};
++  aGL->fShaderSource(shader, 2, parts, nullptr);
++  aGL->fCompileShader(shader);
++  GLint ok = 0;
++  aGL->fGetShaderiv(shader, LOCAL_GL_COMPILE_STATUS, &ok);
++  if (!ok) {
++    aGL->fDeleteShader(shader);
++    return 0;
++  }
++  return shader;
++}
++
++void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
++                     const gfx::IntSize& aSize) {
++  // A pixel unpack buffer WebRender left bound would be read as the data.
++  gl::ResetUnpackState unpack(aGL);
++  gl::ScopedBindTexture bind(aGL, aTexture);
++  aGL->fTexImage2D(LOCAL_GL_TEXTURE_2D, 0, LOCAL_GL_RGBA8, aSize.width,
++                   aSize.height, 0, LOCAL_GL_RGBA, LOCAL_GL_UNSIGNED_BYTE,
++                   nullptr);
++}
++
++#ifdef MOZ_WIDGET_GTK
++constexpr uint32_t kDrmXrgb8888 = 0x34325258;  // DRM_FORMAT_XRGB8888
++constexpr uint64_t kModifierInvalid = 0x00ffffffffffffffull;
++
++// An EGL fence waited on another thread.
++class EglSyncFence final : public agentfox::FrameFence {
++ public:
++  EglSyncFence(std::shared_ptr<gl::EglDisplay> aEgl, EGLSync aSync)
++      : mEgl(std::move(aEgl)), mSync(aSync) {}
++  ~EglSyncFence() override { mEgl->fDestroySync(mSync); }
++  bool Wait(uint32_t aTimeoutMs) override {
++    return mEgl->fClientWaitSync(mSync, 0, EGLTime(aTimeoutMs) * 1000000) ==
++           LOCAL_EGL_CONDITION_SATISFIED;
++  }
++
++ private:
++  const std::shared_ptr<gl::EglDisplay> mEgl;
++  const EGLSync mSync;
++};
++#endif
++
++}  // namespace
++
++UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
++                                   nsACString& aReason) {
++  UniquePtr<VideoGL> video(new VideoGL(aGL, aOnFreed));
++  video->mCanImport = video->InitImport(video->mImportFailure);
++  video->mCanReadBack = video->InitReadback(video->mReadbackFailure);
++  if (!video->mCanImport && !video->mCanReadBack) {
++    aReason = nsPrintfCString("%s; %s", video->mImportFailure.get(),
++                              video->mReadbackFailure.get());
++    video->Destroy();
++    return nullptr;
++  }
++  return video;
++}
++
++VideoGL::VideoGL(gl::GLContext* aGL, void (*aOnFreed)())
++    : mGL(aGL), mOnFreed(aOnFreed) {}
++
++VideoGL::~VideoGL() { MOZ_ASSERT(!mProgram && mImports.IsEmpty()); }
++
++bool VideoGL::InitImport(nsACString& aReason) {
++#ifdef MOZ_WIDGET_GTK
++  if (mGL->GetContextType() != gl::GLContextType::EGL) {
++    aReason.AssignLiteral("WebRender does not draw with EGL");
++    return false;
++  }
++  const auto& egl = gl::GLContextEGL::Cast(mGL)->mEgl;
++  if (!egl->HasKHRImageBase() ||
++      !egl->IsExtensionSupported(gl::EGLExtension::EXT_image_dma_buf_import) ||
++      !mGL->IsExtensionSupported(gl::GLContext::OES_EGL_image) ||
++      !mGL->IsSupported(gl::GLFeature::framebuffer_blit)) {
++    aReason.AssignLiteral("EGL cannot draw into dmabufs");
++    return false;
++  }
++  mEglFence = egl->IsExtensionSupported(gl::EGLExtension::KHR_fence_sync);
++  mNativeFence = mEglFence && egl->IsExtensionSupported(
++                                  gl::EGLExtension::ANDROID_native_fence_sync);
++  // Layouts GL can draw into, not only sample.
++  if (egl->IsExtensionSupported(
++          gl::EGLExtension::EXT_image_dma_buf_import_modifiers)) {
++    EGLint count = 0;
++    if (egl->mLib->fQueryDmaBufModifiersEXT(egl->mDisplay, EGLint(kDrmXrgb8888),
++                                            0, nullptr, nullptr, &count) &&
++        count > 0) {
++      nsTArray<uint64_t> modifiers;
++      nsTArray<EGLBoolean> external;
++      modifiers.SetLength(count);
++      external.SetLength(count);
++      if (egl->mLib->fQueryDmaBufModifiersEXT(
++              egl->mDisplay, EGLint(kDrmXrgb8888), count, modifiers.Elements(),
++              external.Elements(), &count)) {
++        for (EGLint i = 0; i < count && i < EGLint(modifiers.Length()); i++) {
++          if (!external[i]) {
++            mModifiers.AppendElement(modifiers[i]);
++          }
++        }
++      }
++    }
++  }
++  return true;
++#else
++  aReason.AssignLiteral("no dmabufs on this system");
++  return false;
++#endif
++}
++
++bool VideoGL::InitReadback(nsACString& aReason) {
++  if (!mGL->IsSupported(gl::GLFeature::framebuffer_blit) ||
++      !mGL->IsSupported(gl::GLFeature::map_buffer_range) ||
++      !mGL->IsSupported(gl::GLFeature::vertex_array_object) ||
++      !mGL->HasPBOState()) {
++    aReason.AssignLiteral("GL has no blits, mapped buffers or vertex arrays");
++    return false;
++  }
++  bool es = mGL->IsGLES();
++  if (mGL->ShadingLanguageVersion() < (es ? 300u : 140u)) {
++    aReason =
++        nsPrintfCString("GLSL %u is too old", mGL->ShadingLanguageVersion());
++    return false;
++  }
++  const char* header =
++      es ? "#version 300 es\nprecision highp float;\nprecision highp int;\n"
++         : "#version 140\n";
++  GLuint vertex = Compile(mGL, LOCAL_GL_VERTEX_SHADER, header, kVertex);
++  GLuint fragment = Compile(mGL, LOCAL_GL_FRAGMENT_SHADER, header, kFragment);
++  if (vertex && fragment) {
++    mProgram = mGL->fCreateProgram();
++    mGL->fAttachShader(mProgram, vertex);
++    mGL->fAttachShader(mProgram, fragment);
++    mGL->fLinkProgram(mProgram);
++    GLint linked = 0;
++    mGL->fGetProgramiv(mProgram, LOCAL_GL_LINK_STATUS, &linked);
++    if (!linked) {
++      mGL->fDeleteProgram(mProgram);
++      mProgram = 0;
++    }
++  }
++  if (vertex) {
++    mGL->fDeleteShader(vertex);
++  }
++  if (fragment) {
++    mGL->fDeleteShader(fragment);
++  }
++  if (!mProgram) {
++    aReason.AssignLiteral("the YUV shader did not build");
++    return false;
++  }
++  GLint program = 0;
++  mGL->fGetIntegerv(LOCAL_GL_CURRENT_PROGRAM, &program);
++  mGL->fUseProgram(mProgram);
++  mGL->fUniform1i(mGL->fGetUniformLocation(mProgram, "uSource"), 0);
++  mPackingUniform = mGL->fGetUniformLocation(mProgram, "uPacking");
++  mGL->fUseProgram(GLuint(program));
++
++  mGL->fGenVertexArrays(1, &mVertexArray);
++  for (GLuint* texture : {&mScratch, &mPacked}) {
++    mGL->fGenTextures(1, texture);
++    gl::ScopedBindTexture bind(mGL, *texture);
++    mGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_MIN_FILTER,
++                        LOCAL_GL_LINEAR);
++    mGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_MAG_FILTER,
++                        LOCAL_GL_LINEAR);
++    mGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_WRAP_S,
++                        LOCAL_GL_CLAMP_TO_EDGE);
++    mGL->fTexParameteri(LOCAL_GL_TEXTURE_2D, LOCAL_GL_TEXTURE_WRAP_T,
++                        LOCAL_GL_CLAMP_TO_EDGE);
++  }
++  mGL->fGenFramebuffers(1, &mScratchFramebuffer);
++  mGL->fGenFramebuffers(1, &mPackedFramebuffer);
++  mReadSlots = new agentfox::FrameSlots(kReadSlots, mOnFreed);
++  for (uint32_t i = 0; i < mReadSlots->Count(); i++) {
++    mGL->fGenBuffers(1, &mReadbacks[i].mBuffer);
++  }
++  return true;
++}
++
++void VideoGL::Blit(const gfx::IntRect& aSource, const gfx::IntSize& aWindow,
++                   bool aTopLeft, uint32_t aFramebuffer,
++                   const gfx::IntSize& aSize) {
++  // The window's framebuffer stays bound for reading. The picture's top row
++  // goes first, as encoders and VA-API read it, so a window drawn bottom up
++  // is flipped on the way.
++  int32_t y0 = aTopLeft ? aSource.y : aWindow.height - aSource.YMost();
++  int32_t y1 = aTopLeft ? aSource.YMost() : aWindow.height - aSource.y;
++  mGL->fBindFramebuffer(LOCAL_GL_DRAW_FRAMEBUFFER, aFramebuffer);
++  mGL->fBlitFramebuffer(aSource.x, y0, aSource.XMost(), y1, 0,
++                        aTopLeft ? 0 : aSize.height, aSize.width,
++                        aTopLeft ? aSize.height : 0, LOCAL_GL_COLOR_BUFFER_BIT,
++                        LOCAL_GL_LINEAR);
++}
++
++UniquePtr<agentfox::FrameFence> VideoGL::Fence() {
++#ifdef MOZ_WIDGET_GTK
++  const auto& egl = gl::GLContextEGL::Cast(mGL)->mEgl;
++  if (mNativeFence) {
++    EGLSync sync =
++        egl->fCreateSync(LOCAL_EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
++    if (sync) {
++      mGL->fFlush();
++      int fd = egl->fDupNativeFenceFDANDROID(sync);
++      egl->fDestroySync(sync);
++      if (fd >= 0) {
++        return MakeUnique<agentfox::FdFence>(fd);
++      }
++    }
++  }
++  if (mEglFence) {
++    EGLSync sync = egl->fCreateSync(LOCAL_EGL_SYNC_FENCE, nullptr);
++    if (sync) {
++      mGL->fFlush();
++      return MakeUnique<EglSyncFence>(egl, sync);
++    }
++  }
++#endif
++  // No fence: the picture is ready once the GPU finished everything.
++  mGL->fFinish();
++  return nullptr;
++}
++
++bool VideoGL::ImportTargets(agentfox::FrameTargets* aTargets,
++                            nsACString& aFailure) {
++  DropImports();
++#ifdef MOZ_WIDGET_GTK
++  if (!mCanImport || !aTargets->IsComplete()) {
++    aFailure.AssignLiteral("no pictures to draw into");
++    return false;
++  }
++  const auto& egl = gl::GLContextEGL::Cast(mGL)->mEgl;
++  bool modifiers = egl->IsExtensionSupported(
++      gl::EGLExtension::EXT_image_dma_buf_import_modifiers);
++  static const EGLint kPlane[agentfox::TargetLayer::kMaxPlanes][5] = {
++      {LOCAL_EGL_DMA_BUF_PLANE0_FD_EXT, LOCAL_EGL_DMA_BUF_PLANE0_OFFSET_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE0_PITCH_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT},
++      {LOCAL_EGL_DMA_BUF_PLANE1_FD_EXT, LOCAL_EGL_DMA_BUF_PLANE1_OFFSET_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE1_PITCH_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
++      {LOCAL_EGL_DMA_BUF_PLANE2_FD_EXT, LOCAL_EGL_DMA_BUF_PLANE2_OFFSET_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE2_PITCH_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT},
++      {LOCAL_EGL_DMA_BUF_PLANE3_FD_EXT, LOCAL_EGL_DMA_BUF_PLANE3_OFFSET_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE3_PITCH_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT,
++       LOCAL_EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT}};
++  for (uint32_t slot = 0; slot < aTargets->mSlots->Count(); slot++) {
++    const agentfox::TargetLayer& layer = aTargets->Get(slot).mLayer;
++    // Six image attributes, up to ten per plane, and the terminator.
++    AutoTArray<EGLint, 6 + 10 * agentfox::TargetLayer::kMaxPlanes + 1> attribs;
++    const EGLint imageAttribs[] = {
++        LOCAL_EGL_WIDTH, aTargets->mSize.width, LOCAL_EGL_HEIGHT,
++        aTargets->mSize.height, LOCAL_EGL_LINUX_DRM_FOURCC_EXT,
++        EGLint(layer.mFourcc)};
++    attribs.AppendElements(Span<const EGLint>(imageAttribs));
++    for (uint32_t p = 0; p < layer.mPlanes; p++) {
++      const EGLint planeAttribs[] = {kPlane[p][0], layer.mFds[p], kPlane[p][1],
++                                     EGLint(layer.mOffsets[p]), kPlane[p][2],
++                                     EGLint(layer.mPitches[p])};
++      attribs.AppendElements(Span<const EGLint>(planeAttribs));
++      if (modifiers && layer.mModifier != kModifierInvalid) {
++        const EGLint modifierAttribs[] = {
++            kPlane[p][3], EGLint(uint32_t(layer.mModifier)), kPlane[p][4],
++            EGLint(uint32_t(layer.mModifier >> 32))};
++        attribs.AppendElements(Span<const EGLint>(modifierAttribs));
++      }
++    }
++    attribs.AppendElement(LOCAL_EGL_NONE);
++    Import& import = *mImports.AppendElement();
++    EGLImage image =
++        egl->fCreateImage(EGL_NO_CONTEXT, LOCAL_EGL_LINUX_DMA_BUF_EXT,
++                          nullptr, attribs.Elements());
++    if (image == EGL_NO_IMAGE) {
++      aFailure = nsPrintfCString(
++          "EGL cannot take the encoder's picture (layout %llx, error %x)",
++          static_cast<unsigned long long>(layer.mModifier),
++          unsigned(egl->mLib->fGetError()));
++      DropImports();
++      return false;
++    }
++    import.mImage = image;
++    mGL->fGenTextures(1, &import.mTexture);
++    {
++      gl::ScopedBindTexture bind(mGL, import.mTexture);
++      mGL->fEGLImageTargetTexture2D(LOCAL_GL_TEXTURE_2D, image);
++    }
++    mGL->fGenFramebuffers(1, &import.mFramebuffer);
++    gl::ScopedBindFramebuffer bind(mGL, import.mFramebuffer);
++    mGL->fFramebufferTexture2D(LOCAL_GL_FRAMEBUFFER, LOCAL_GL_COLOR_ATTACHMENT0,
++                               LOCAL_GL_TEXTURE_2D, import.mTexture, 0);
++    GLenum status = mGL->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
++    if (status != LOCAL_GL_FRAMEBUFFER_COMPLETE) {
++      aFailure = nsPrintfCString(
++          "GL cannot draw into the encoder's picture (layout %llx, status "
++          "%x)",
++          static_cast<unsigned long long>(layer.mModifier), unsigned(status));
++      DropImports();
++      return false;
++    }
++  }
++  mTargets = aTargets;
++  return true;
++#else
++  aFailure.AssignLiteral("no dmabufs on this system");
++  return false;
++#endif
++}
++
++void VideoGL::DropImports() {
++  for (Import& import : mImports) {
++    if (import.mFramebuffer) {
++      mGL->fDeleteFramebuffers(1, &import.mFramebuffer);
++    }
++    if (import.mTexture) {
++      mGL->fDeleteTextures(1, &import.mTexture);
++    }
++#ifdef MOZ_WIDGET_GTK
++    if (import.mImage) {
++      gl::GLContextEGL::Cast(mGL)->mEgl->fDestroyImage(
++          static_cast<EGLImage>(import.mImage));
++    }
++#endif
++  }
++  mImports.Clear();
++  mTargets = nullptr;
++}
++
++already_AddRefed<agentfox::FrameImage> VideoGL::DrawTarget(
++    agentfox::FrameTargets* aTargets, const gfx::IntRect& aSource,
++    const gfx::IntSize& aWindow, bool aTopLeft, nsACString& aFailure) {
++  if (aTargets != mTargets && !ImportTargets(aTargets, aFailure)) {
++    return nullptr;
++  }
++  int32_t slot = aTargets->mSlots->Take();
++  if (slot < 0) {
++    return nullptr;
++  }
++  (void)mGL->fGetError();
++  {
++    gl::ScopedBindFramebuffer bind(mGL);
++    ScopedPlainState plain(mGL);
++    Blit(aSource, aWindow, aTopLeft, mImports[size_t(slot)].mFramebuffer,
++         aTargets->mSize);
++  }
++  if (GLenum error = mGL->fGetError()) {
++    aTargets->mSlots->Give(uint32_t(slot));
++    aFailure = nsPrintfCString(
++        "GL could not draw into the encoder's picture (error %x)",
++        unsigned(error));
++    return nullptr;
++  }
++  return MakeAndAddRef<agentfox::FrameImage>(aTargets, uint32_t(slot), Fence());
++}
++
++int32_t VideoGL::StartReadback(const gfx::IntRect& aSource,
++                               const gfx::IntSize& aWindow, bool aTopLeft,
++                               agentfox::Packing aPacking,
++                               const gfx::IntSize& aSize,
++                               nsACString& aFailure) {
++  agentfox::YuvLayout layout = agentfox::YuvLayout::For(aPacking, aSize);
++  if (!mCanReadBack) {
++    aFailure = mReadbackFailure;
++    return -1;
++  }
++  if (aPacking == agentfox::Packing::None) {
++    aFailure.AssignLiteral("the encoder takes no YUV");
++    return -1;
++  }
++  if (layout.mWidth < 2 || layout.mHeight < 2) {
++    aFailure.AssignLiteral("the picture is too small");
++    return -1;
++  }
++  int32_t slot = mReadSlots->Take();
++  if (slot < 0) {
++    return -1;
++  }
++  Readback& readback = mReadbacks[size_t(slot)];
++  Unmap(readback);
++  gfx::IntSize picture(layout.mWidth, layout.mHeight);
++  gfx::IntSize packed(layout.mTexels, layout.mRows);
++  (void)mGL->fGetError();
++  {
++    gl::ScopedBindFramebuffer bind(mGL);
++    ScopedPlainState plain(mGL);
++    if (picture != mScratchSize) {
++      AllocateTexture(mGL, mScratch, picture);
++      gl::ScopedBindFramebuffer attach(mGL, mScratchFramebuffer);
++      mGL->fFramebufferTexture2D(LOCAL_GL_FRAMEBUFFER,
++                                 LOCAL_GL_COLOR_ATTACHMENT0,
++                                 LOCAL_GL_TEXTURE_2D, mScratch, 0);
++      mScratchSize = picture;
++    }
++    if (packed != mPackedSize) {
++      AllocateTexture(mGL, mPacked, packed);
++      gl::ScopedBindFramebuffer attach(mGL, mPackedFramebuffer);
++      mGL->fFramebufferTexture2D(LOCAL_GL_FRAMEBUFFER,
++                                 LOCAL_GL_COLOR_ATTACHMENT0,
++                                 LOCAL_GL_TEXTURE_2D, mPacked, 0);
++      mPackedSize = packed;
++    }
++    Blit(aSource, aWindow, aTopLeft, mScratchFramebuffer, picture);
++
++    mGL->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, mPackedFramebuffer);
++    // WebRender sets the viewport itself, so GLContext's cached one may be
++    // stale: set another first so this one is never skipped.
++    mGL->fViewport(0, 0, 1, 1);
++    mGL->fViewport(0, 0, packed.width, packed.height);
++    {
++      gl::ScopedBindTextureUnit unit(mGL, LOCAL_GL_TEXTURE0);
++      gl::ScopedBindTexture texture(mGL, mScratch);
++      GLint program = 0;
++      GLint vertexArray = 0;
++      mGL->fGetIntegerv(LOCAL_GL_CURRENT_PROGRAM, &program);
++      mGL->fGetIntegerv(LOCAL_GL_VERTEX_ARRAY_BINDING, &vertexArray);
++      mGL->fUseProgram(mProgram);
++      mGL->fUniform1i(mPackingUniform,
++                      aPacking == agentfox::Packing::I420 ? 1 : 0);
++      mGL->fBindVertexArray(mVertexArray);
++      mGL->fDrawArrays(LOCAL_GL_TRIANGLES, 0, 3);
++      mGL->fBindVertexArray(GLuint(vertexArray));
++      mGL->fUseProgram(GLuint(program));
++    }
++
++    gl::ScopedPackState pack(mGL);
++    mGL->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, readback.mBuffer);
++    if (readback.mBytes != layout.mBytes) {
++      mGL->fBufferData(LOCAL_GL_PIXEL_PACK_BUFFER, GLsizeiptr(layout.mBytes),
++                       nullptr, LOCAL_GL_STREAM_READ);
++      readback.mBytes = layout.mBytes;
++    }
++    mGL->fReadPixels(0, 0, packed.width, packed.height, LOCAL_GL_RGBA,
++                     LOCAL_GL_UNSIGNED_BYTE, nullptr);
++  }
++  if (GLenum error = mGL->fGetError()) {
++    readback.mBytes = 0;
++    mReadSlots->Give(uint32_t(slot));
++    aFailure = nsPrintfCString("GL could not read back YUV (error %x)",
++                               unsigned(error));
++    return -1;
++  }
++  readback.mLayout = layout;
++  return slot;
++}
++
++already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
++  Readback& readback = mReadbacks[size_t(aSlot)];
++  void* data = nullptr;
++  {
++    gl::ScopedPackState pack(mGL);
++    mGL->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, readback.mBuffer);
++    data = mGL->fMapBufferRange(LOCAL_GL_PIXEL_PACK_BUFFER, 0,
++                                GLsizeiptr(readback.mBytes),
++                                LOCAL_GL_MAP_READ_BIT);
++  }
++  if (!data) {
++    mReadSlots->Give(uint32_t(aSlot));
++    return nullptr;
++  }
++  // Stays mapped until the slot is drawn into again.
++  readback.mMapped = static_cast<const uint8_t*>(data);
++  return MakeAndAddRef<agentfox::FrameImage>(readback.mLayout, readback.mMapped,
++                                             mReadSlots.get(), aSlot,
++                                             UniquePtr<uint8_t[]>());
++}
++
++void VideoGL::DropReadback(int32_t aSlot) { mReadSlots->Give(uint32_t(aSlot)); }
++
++void VideoGL::Unmap(Readback& aReadback) {
++  if (!aReadback.mMapped) {
++    return;
++  }
++  gl::ScopedPackState pack(mGL);
++  mGL->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, aReadback.mBuffer);
++  mGL->fUnmapBuffer(LOCAL_GL_PIXEL_PACK_BUFFER);
++  aReadback.mMapped = nullptr;
++}
++
++void VideoGL::Destroy() {
++  DropImports();
++  if (mReadSlots) {
++    // The encoder may still read a mapped picture: give it a moment.
++    for (uint32_t waited = 0; waited < kDestroyWaitMs; waited++) {
++      bool busy = false;
++      for (uint32_t i = 0; i < mReadSlots->Count(); i++) {
++        busy = busy || (mReadSlots->InUse(i) && mReadbacks[i].mMapped);
++      }
++      if (!busy) {
++        break;
++      }
++      PR_Sleep(PR_MillisecondsToInterval(1));
++    }
++    for (uint32_t i = 0; i < mReadSlots->Count(); i++) {
++      Unmap(mReadbacks[i]);
++      mGL->fDeleteBuffers(1, &mReadbacks[i].mBuffer);
++      mReadbacks[i] = Readback();
++    }
++  }
++  for (GLuint* framebuffer : {&mScratchFramebuffer, &mPackedFramebuffer}) {
++    if (*framebuffer) {
++      mGL->fDeleteFramebuffers(1, framebuffer);
++      *framebuffer = 0;
++    }
++  }
++  for (GLuint* texture : {&mScratch, &mPacked}) {
++    if (*texture) {
++      mGL->fDeleteTextures(1, texture);
++      *texture = 0;
++    }
++  }
++  if (mVertexArray) {
++    mGL->fDeleteVertexArrays(1, &mVertexArray);
++    mVertexArray = 0;
++  }
++  if (mProgram) {
++    mGL->fDeleteProgram(mProgram);
++    mProgram = 0;
++  }
++  mCanImport = false;
++  mCanReadBack = false;
++}
++
++}  // namespace wr
++}  // namespace mozilla
+diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.h b/gfx/webrender_bindings/AgentFoxVideoGL.h
+new file mode 100644
+index 0000000000..a32ca55df0
+--- /dev/null
++++ b/gfx/webrender_bindings/AgentFoxVideoGL.h
+@@ -0,0 +1,126 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_webrender_AgentFoxVideoGL_h
++#define mozilla_webrender_AgentFoxVideoGL_h
++
++#include "AgentFoxFrame.h"
++#include "mozilla/RefPtr.h"
++#include "mozilla/UniquePtr.h"
++#include "mozilla/gfx/Point.h"
++#include "mozilla/gfx/Rect.h"
++#include "nsString.h"
++#include "nsTArray.h"
++
++namespace mozilla {
++namespace gl {
++class GLContext;
++}
++namespace wr {
++
++/**
++ * The GPU side of AgentFox's live picture for a WebRender that draws with GL
++ * into one framebuffer. It crops, scales and flips the composited frame in
++ * one blit, either straight into a picture the encoder owns (a dmabuf of a
++ * VA-API surface on Linux) or into a scratch texture that a shader packs as
++ * NV12 or I420 for one read back into a mapped buffer. Render thread only,
++ * with the window's GL context current.
++ */
++class VideoGL final {
++ public:
++  // Null, with the reason, when this context cannot do either. aOnFreed runs
++  // when a read back slot comes back to a grabber that found none free.
++  static UniquePtr<VideoGL> Create(gl::GLContext* aGL, void (*aOnFreed)(),
++                                   nsACString& aReason);
++  ~VideoGL();
++
++  // Whether it can draw into dmabufs, and the layouts it can draw into as
++  // DRM_FORMAT_XRGB8888 (empty: any the driver picks).
++  bool CanDrawTargets() const { return mCanImport; }
++  const nsTArray<uint64_t>& Modifiers() const { return mModifiers; }
++  bool CanReadBack() const { return mCanReadBack; }
++  // Why it cannot draw into dmabufs or read back YUV.
++  const nsCString& TargetsFailure() const { return mImportFailure; }
++  const nsCString& ReadbackFailure() const { return mReadbackFailure; }
++
++  // Draws aSource of the window into a free slot of aTargets. Null with no
++  // reason when every slot is in use (the slots call back when one comes
++  // back), null with the reason when this failed.
++  already_AddRefed<agentfox::FrameImage> DrawTarget(
++      agentfox::FrameTargets* aTargets, const gfx::IntRect& aSource,
++      const gfx::IntSize& aWindow, bool aTopLeft, nsACString& aFailure);
++
++  // Starts reading aSource back as aPacking (NV12 or I420) of aSize. The slot
++  // to finish on a later frame, or -1: with no reason when every slot is in
++  // use, with the reason when this failed.
++  int32_t StartReadback(const gfx::IntRect& aSource,
++                        const gfx::IntSize& aWindow, bool aTopLeft,
++                        agentfox::Packing aPacking, const gfx::IntSize& aSize,
++                        nsACString& aFailure);
++  // Maps a started read back. The picture holds the slot until it goes.
++  already_AddRefed<agentfox::FrameImage> FinishReadback(int32_t aSlot);
++  // Lets go of a started read back that is not wanted.
++  void DropReadback(int32_t aSlot);
++  // Lets go of the targets drawn into last, for an encoder that is gone.
++  void ForgetTargets() { DropImports(); }
++
++  // Deletes the GL objects; the context must be current.
++  void Destroy();
++
++ private:
++  struct Import {
++    void* mImage = nullptr;  // EGLImage
++    uint32_t mTexture = 0;
++    uint32_t mFramebuffer = 0;
++  };
++  struct Readback {
++    uint32_t mBuffer = 0;
++    size_t mBytes = 0;
++    agentfox::YuvLayout mLayout;
++    const uint8_t* mMapped = nullptr;
++  };
++
++  VideoGL(gl::GLContext* aGL, void (*aOnFreed)());
++  bool InitImport(nsACString& aReason);
++  bool InitReadback(nsACString& aReason);
++  bool ImportTargets(agentfox::FrameTargets* aTargets, nsACString& aFailure);
++  void DropImports();
++  void Blit(const gfx::IntRect& aSource, const gfx::IntSize& aWindow,
++            bool aTopLeft, uint32_t aFramebuffer, const gfx::IntSize& aSize);
++  UniquePtr<agentfox::FrameFence> Fence();
++  void Unmap(Readback& aReadback);
++
++  RefPtr<gl::GLContext> mGL;
++  void (*const mOnFreed)();
++  bool mCanImport = false;
++  nsCString mImportFailure;
++  nsCString mReadbackFailure;
++  bool mNativeFence = false;
++  bool mEglFence = false;
++  nsTArray<uint64_t> mModifiers;
++
++  // The targets drawn into and their imports, one a slot.
++  RefPtr<agentfox::FrameTargets> mTargets;
++  nsTArray<Import> mImports;
++
++  // YUV read back: the cropped picture, the shader that packs it and what it
++  // packs into, and the buffers read into.
++  bool mCanReadBack = false;
++  uint32_t mProgram = 0;
++  int32_t mPackingUniform = -1;
++  uint32_t mVertexArray = 0;
++  uint32_t mScratch = 0;
++  uint32_t mScratchFramebuffer = 0;
++  gfx::IntSize mScratchSize;
++  uint32_t mPacked = 0;
++  uint32_t mPackedFramebuffer = 0;
++  gfx::IntSize mPackedSize;
++  RefPtr<agentfox::FrameSlots> mReadSlots;
++  Readback mReadbacks[agentfox::FrameSlots::kMaxSlots];
++};
++
++}  // namespace wr
++}  // namespace mozilla
++
++#endif  // mozilla_webrender_AgentFoxVideoGL_h
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index 88c931c8e3..c806ce8938 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -5,29 +5,39 @@
+ #include "AgentFoxVideoStream.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <iterator>
++#include <stddef.h>
+ #include <string.h>
++#include <utility>
+ 
++#include "AgentFoxFrame.h"
+ #include "AgentFoxSocket.h"
+ #include "AgentFoxSound.h"
++#include "AgentFoxVideoGL.h"
+ 
+ #include "EncoderConfig.h"
+ #include "ImageContainer.h"
+ #include "MediaData.h"
++#include "MediaResult.h"
+ #include "PlatformEncoderModule.h"
+ #include "mozilla/webrender/RenderThread.h"
+ #include "mozilla/webrender/RendererOGL.h"
+ #include "VideoUtils.h"
+ #include "mozilla/Logging.h"
++#include "mozilla/Maybe.h"
++#include "mozilla/MozPromise.h"
+ #include "mozilla/Mutex.h"
+ #include "mozilla/StaticMutex.h"
+ #include "mozilla/StaticPrefs_gfx.h"
+ #include "mozilla/TaskQueue.h"
+ #include "mozilla/Atomics.h"
+ #include "mozilla/Compression.h"
++#include "mozilla/UniquePtrExtensions.h"
+ #include "mozilla/gfx/2D.h"
+ #include "mozilla/webrender/RenderCompositor.h"
+ #include "mozilla/widget/AgentFoxInput.h"
++#include "libyuv.h"
+ #include "nsXULAppAPI.h"
+ #include "prinrval.h"
+ #include "prthread.h"
+@@ -54,7 +64,8 @@ constexpr uint8_t kKeyframe = 'K';  // the next picture starts a new encoder
+ constexpr uint8_t kCrop = 'C';      // i32 x, y, width, height in window px
+ constexpr uint8_t kScale = 'Z';     // u8 percent, 10 to 100
+ // Engine messages: u32 length of the rest, one kind byte, then its fields.
+-constexpr uint8_t kHello = 'H';   // u8 version, u8 flags, encoder name
++constexpr uint8_t kHello = 'H';   // u8 version, u8 flags, the encoder's name
++                                  // and how pictures reach it (AppendHello)
+ constexpr uint8_t kConfig = 'C';  // u16 width, u16 height, avcC record
+ constexpr uint8_t kFrame = 'F';   // u8 key, u16 w, u16 h, u64 captured, u64
+                                   // encoded (AgentFoxMonotonicMicros), u16
+@@ -69,7 +80,7 @@ constexpr uint8_t kAck = 'A';
+ // that many frames of interleaved signed 16-bit stereo at 48 kHz: the page's
+ // sound from the engine's sound sink (AgentFoxSound.h).
+ constexpr uint8_t kSound = 'U';
+-constexpr uint8_t kVersion = 3;
++constexpr uint8_t kVersion = 4;
+ 
+ // Layers: a host that composites WebRender's tiles itself. Host command:
+ constexpr uint8_t kLayers = 'R';  // u8 1 on, 0 off
+@@ -113,7 +124,10 @@ constexpr uint64_t kFlushDelayMicros = 1000;  // read out 1 ms after drawing
+ constexpr uint32_t kDefaultBitrate = 12000000;
+ // Hello flags.
+ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+-constexpr size_t kMaxEncoderName = 64;
++// Pictures of the encoder's own the GPU draws into, and how long the encoder
++// waits for one to be drawn.
++constexpr uint32_t kTargets = 4;
++constexpr uint32_t kFenceTimeoutMs = 1000;
+ 
+ // The encoders to try, best first. One that will not start gives way to the
+ // next step; a hardware one that fails while encoding gives way to software.
+@@ -137,7 +151,7 @@ constexpr EncoderStep kEncoderSteps[] = {
+     {HardwarePreference::None, Usage::Record},
+     {HardwarePreference::RequireSoftware, Usage::Record}};
+ #else
+-// FFmpeg: VA-API, then libx264.
++// FFmpeg: VA-API, then OpenH264.
+ constexpr EncoderStep kEncoderSteps[] = {
+     {HardwarePreference::RequireHardware, Usage::Realtime},
+     {HardwarePreference::RequireSoftware, Usage::Realtime}};
+@@ -184,14 +198,37 @@ void Seal(nsTArray<uint8_t>& aMessage) {
+ }
+ 
+ struct Picture {
+-  RefPtr<gfx::DataSourceSurface> mSurface;
++  // Null when the stream wants a picture of mSize that no encoder said yet
++  // how to take: it starts one.
++  RefPtr<layers::Image> mImage;
++  gfx::IntSize mSize;
++  agentfox::FrameCopies mCopies;
++  // The offer it was drawn for, when only that encoder takes it.
++  uint32_t mOffer = 0;
++  wr::WindowId mWindow{};
+   uint64_t mCaptureMicros = 0;
+   uint64_t mGeneration = 0;
+   // Where the root page was in this picture and the window rect it shows.
+   layers::agentfox::ScrollStamp mStamp;
+   gfx::IntRect mSource;
++  // What the window can draw into, for the encoder this picture starts.
++  bool mDrawTargets = false;
++  CopyableTArray<uint64_t> mModifiers;
+ };
+ 
++// What the current encoder takes besides BGRA in memory, for the render
++// thread: pictures drawn into its own targets, or YUV in memory.
++struct Offer {
++  uint32_t mSerial = 0;  // 0: no encoder
++  uint64_t mGeneration = 0;
++  gfx::IntSize mSize;
++  RefPtr<agentfox::FrameTargets> mTargets;
++  agentfox::Packing mPacking = agentfox::Packing::None;
++};
++
++// A picture slot came back to a grabber that found none free.
++void SlotFreed();
++
+ // The scroll block of a frame: flags, f32 zoom, x, y, destination x, y,
+ // range min x, y, max x, y (CSS px), then i32 source x, y, width, height
+ // (window px).
+@@ -279,10 +316,13 @@ class Stream final {
+ 
+   bool Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
+              gfx::IntRect* aSource, gfx::IntSize* aBuffer,
+-             uint64_t* aGeneration);
++             uint64_t* aGeneration, Offer* aOffer);
+   void Grabbed(wr::WindowId aWindowId);
+   void Submit(Picture&& aPicture);
+   void Forget(wr::WindowId aWindowId);
++  // Any thread.
++  void Repaint();
++  void PathFailed(const char* aPath, const nsACString& aCause);
+   void SendVerdict(const layers::agentfox::Verdict& aVerdict);
+   void Ack(uint32_t aSeq);
+   void Sound(uint64_t aMicros, const int16_t* aSamples, uint32_t aFrames);
+@@ -321,6 +361,10 @@ class Stream final {
+   void EncodeNext();
+   already_AddRefed<MediaDataEncoder> CreateEncoder(EncoderConfig& aConfig);
+   void Encode(Picture aPicture, bool aKeyframe);
++  void Retry(bool aKeyframe);
++  void Publish(const Picture& aStarter);
++  agentfox::FrameCopies Copies(const Picture& aPicture) const;
++  void Greet(const agentfox::FrameCopies& aCopies);
+ #if defined(XP_WIN) || defined(XP_MACOSX)
+   void Drain(gfx::IntSize aSize, const Picture& aPicture);
+ #endif
+@@ -357,6 +401,11 @@ class Stream final {
+   Maybe<wr::WindowId> mFlushWindow MOZ_GUARDED_BY(mMutex);
+   nsTArray<nsTArray<uint8_t>> mOutgoing MOZ_GUARDED_BY(mMutex);
+   size_t mOutgoingBytes MOZ_GUARDED_BY(mMutex) = 0;
++  Offer mOffer MOZ_GUARDED_BY(mMutex);
++  uint32_t mOfferSerial MOZ_GUARDED_BY(mMutex) = 0;
++  // Drawing into the encoder's own pictures failed once in this browser, so
++  // they are not offered again.
++  bool mZeroCopyFailed MOZ_GUARDED_BY(mMutex) = false;
+ 
+   // Layers: whether the host watches them, needs a full copy, or is behind
+   // (layer messages are dropped until that copy), and the window it watches.
+@@ -385,6 +434,9 @@ class Stream final {
+   uint32_t mFailures = 0;
+   uint64_t mLastPts = 0;
+   RefPtr<MediaByteBuffer> mSentConfig;
++  // The greeting sent for mEncoder: how its pictures reach it.
++  bool mGreeted = false;
++  agentfox::FrameCopies mGreetedCopies;
+ };
+ 
+ StaticMutex sStreamMutex;
+@@ -589,12 +641,14 @@ void Stream::Io() {
+ void Stream::Disconnected() {
+   // What the host held is let go.
+   widget::agentfox::ResetInput();
++  // Pictures go after the lock: one may hand back a slot, which locks.
++  Maybe<Picture> dropped;
+   MutexAutoLock lock(mMutex);
+   mConnected = false;
+   mActive = false;
+   mOutgoing.Clear();
+   mOutgoingBytes = 0;
+-  mNext.reset();
++  dropped = mNext.take();
+   mGeneration++;
+   mRestart = true;
+   mLayers = false;
+@@ -605,6 +659,7 @@ void Stream::Disconnected() {
+ }
+ 
+ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
++  Maybe<Picture> dropped;
+   MutexAutoLock lock(mMutex);
+   switch (aCommand[0]) {
+     case kStart:
+@@ -617,7 +672,7 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
+       break;
+     case kStop:
+       mActive = false;
+-      mNext.reset();
++      dropped = mNext.take();
+       mGeneration++;
+       break;
+     case kKeyframe:
+@@ -646,11 +701,7 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
+           mLayers = true;
+           // The engine's version first, so the host reads the layer messages.
+           nsTArray<uint8_t> hello = Message(kHello);
+-          hello.AppendElement(kVersion);
+-          hello.AppendElement(0);  // flags: no encoder
+-          static const char kName[] = "layers";
+-          hello.AppendElements(reinterpret_cast<const uint8_t*>(kName),
+-                               sizeof(kName) - 1);
++          agentfox::AppendHello(hello, kVersion, 0, "layers"_ns, nullptr);
+           Seal(hello);
+           mOutgoingBytes += hello.Length();
+           mOutgoing.AppendElement(std::move(hello));
+@@ -742,7 +793,7 @@ Maybe<wr::WindowId> Stream::TargetLocked() {
+ 
+ bool Stream::Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
+                    gfx::IntRect* aSource, gfx::IntSize* aBuffer,
+-                   uint64_t* aGeneration) {
++                   uint64_t* aGeneration, Offer* aOffer) {
+   MutexAutoLock lock(mMutex);
+   bool known = false;
+   for (auto& window : mWindows) {
+@@ -787,6 +838,9 @@ bool Stream::Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
+   *aSource = source;
+   *aBuffer = gfx::IntSize(std::max(width, kMinSide), std::max(height, kMinSide));
+   *aGeneration = mGeneration;
++  if (aOffer) {
++    *aOffer = mOffer;
++  }
+   return true;
+ }
+ 
+@@ -800,6 +854,7 @@ void Stream::Grabbed(wr::WindowId aWindowId) {
+ }
+ 
+ void Stream::Forget(wr::WindowId aWindowId) {
++  Maybe<Picture> dropped;
+   MutexAutoLock lock(mMutex);
+   mWindows.RemoveElementsBy(
+       [&](const Window& aWindow) { return aWindow.mId == aWindowId; });
+@@ -809,9 +864,14 @@ void Stream::Forget(wr::WindowId aWindowId) {
+   if (mFlushWindow && *mFlushWindow == aWindowId) {
+     mFlushWindow.reset();
+   }
++  // Its picture may point into buffers the window is about to delete.
++  if (mNext && mNext->mWindow == aWindowId) {
++    dropped = mNext.take();
++  }
+ }
+ 
+ void Stream::Submit(Picture&& aPicture) {
++  Maybe<Picture> dropped;
+   {
+     MutexAutoLock lock(mMutex);
+     if (!mActive || aPicture.mGeneration != mGeneration) {
+@@ -819,6 +879,7 @@ void Stream::Submit(Picture&& aPicture) {
+     }
+     // The newest picture replaces one the encoder has not taken yet, so a
+     // slow encoder skips pictures but always ends on the latest one.
++    dropped = mNext.take();
+     mNext = Some(std::move(aPicture));
+     if (mScheduled) {
+       return;
+@@ -1092,6 +1153,7 @@ void Stream::EncodeNext() {
+   bool restart = false;
+   uint32_t bitrate = 0;
+   uint32_t framerate = 0;
++  uint32_t offer = 0;
+   {
+     MutexAutoLock lock(mMutex);
+     mScheduled = false;
+@@ -1103,25 +1165,31 @@ void Stream::EncodeNext() {
+     mRestart = false;
+     bitrate = mBitrate;
+     framerate = mFramerate;
++    offer = mOffer.mSerial;
+   }
+   if (mGaveUp) {
+     return;
+   }
+-  gfx::IntSize size = next->mSurface->GetSize();
+-  if (mEncoder && size == mEncoderSize &&
++  if (mEncoder && next->mSize == mEncoderSize &&
+       next->mGeneration == mEncoderGeneration) {
+-    // A keyframe needs no new encoder: an I picture from libx264 without open
+-    // GOP, or from h264_vaapi, is an IDR and repeats its parameter sets;
+-    // Media Foundation forces an IDR for a key picture
+-    // (CODECAPI_AVEncVideoForceKeyFrame in MFTEncoder::Encode) and VideoToolbox
+-    // does too (kVTEncodeFrameOptionKey_ForceKeyFrame in
+-    // AppleVTEncoder::ProcessEncode); both add the avcC record to it.
++    if (!next->mImage || (next->mOffer && next->mOffer != offer)) {
++      // Drawn before this encoder said what it takes, or for what it took
++      // before: draw another.
++      Retry(restart);
++      return;
++    }
++    // A keyframe needs no new encoder: an I picture from OpenH264 or
++    // h264_vaapi is an IDR and repeats its parameter sets; Media Foundation
++    // forces an IDR for a key picture (CODECAPI_AVEncVideoForceKeyFrame in
++    // MFTEncoder::Encode) and VideoToolbox does too
++    // (kVTEncodeFrameOptionKey_ForceKeyFrame in AppleVTEncoder::ProcessEncode);
++    // both add the avcC record to it.
+     Encode(std::move(*next), restart);
+     return;
+   }
+   StopEncoder();
+   EncoderConfig config(
+-      CodecType::H264, size, Usage::Realtime,
++      CodecType::H264, next->mSize, Usage::Realtime,
+       EncoderConfig::SampleFormat(dom::ImageBitmapFormat::BGRA32), framerate,
+       /* keyframe interval: the host asks for keyframes */ 0, bitrate,
+       bitrate / 4, bitrate * 2, BitrateMode::Variable,
+@@ -1139,7 +1207,7 @@ void Stream::EncodeNext() {
+     Queue(std::move(message), false);
+     return;
+   }
+-  mEncoderSize = size;
++  mEncoderSize = next->mSize;
+   mEncoderGeneration = next->mGeneration;
+   mBusy = true;
+   RefPtr<Stream> self = this;
+@@ -1150,15 +1218,17 @@ void Stream::EncodeNext() {
+         self->mBusy = false;
+         nsAutoCString unused;
+         self->mHardware = self->mEncoder->IsHardwareAccelerated(unused);
+-        nsTArray<uint8_t> hello = Message(kHello);
+-        hello.AppendElement(kVersion);
+-        hello.AppendElement(self->mHardware ? kHardware : 0);
+-        nsAutoCString name(self->mEncoder->GetDescriptionName());
+-        hello.AppendElements(reinterpret_cast<const uint8_t*>(name.get()),
+-                             std::min<size_t>(name.Length(), kMaxEncoderName));
+-        self->Queue(std::move(hello), false);
+         self->mFailures = 0;
+-        self->Encode(std::move(picture), true);
++        self->Publish(picture);
++        if (picture.mImage && !picture.mOffer) {
++          // Any encoder takes this one.
++          self->Encode(std::move(picture), true);
++          return;
++        }
++        // The render thread draws the next picture the way this encoder
++        // takes it.
++        self->Retry(true);
++        self->EncodeNext();
+       },
+       [self](const MediaResult& aError) {
+         self->mBusy = false;
+@@ -1167,6 +1237,135 @@ void Stream::EncodeNext() {
+       });
+ }
+ 
++// Says what the new encoder takes, so the render thread draws for it: into
++// its own pictures when the window can draw into them, or as YUV in memory.
++void Stream::Publish(const Picture& aStarter) {
++  bool failed;
++  {
++    MutexAutoLock lock(mMutex);
++    failed = mZeroCopyFailed;
++  }
++  RefPtr<agentfox::FrameTargets> targets;
++  if (!failed && aStarter.mDrawTargets) {
++    nsAutoCString reason;
++    targets = mEncoder->AgentFoxTargets(kTargets, aStarter.mModifiers,
++                                        SlotFreed, reason);
++    if (!targets) {
++      MOZ_LOG(sVideoLog, LogLevel::Info,
++              ("AgentFoxVideo: no pictures of the encoder's own: %s",
++               reason.get()));
++    }
++  }
++  agentfox::Packing packing = mEncoder->AgentFoxPacking();
++  MutexAutoLock lock(mMutex);
++  mOffer.mSerial = ++mOfferSerial;
++  mOffer.mGeneration = mEncoderGeneration;
++  mOffer.mSize = mEncoderSize;
++  mOffer.mTargets = std::move(targets);
++  mOffer.mPacking = packing;
++}
++
++// The picture cannot go to the current encoder: draw another.
++void Stream::Retry(bool aKeyframe) {
++  {
++    MutexAutoLock lock(mMutex);
++    mRestart = mRestart || aKeyframe;
++    mRepaint = true;
++  }
++  Wake();
++}
++
++void Stream::Repaint() {
++  {
++    MutexAutoLock lock(mMutex);
++    if (!mActive) {
++      return;
++    }
++    mRepaint = true;
++  }
++  Wake();
++}
++
++// A path stopped working: say why, once, as an encoder fallback is said, and
++// go on with the next one. The greeting before the next picture names it.
++void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
++  {
++    MutexAutoLock lock(mMutex);
++    if (!strcmp(aPath, "dmabuf")) {
++      if (mZeroCopyFailed) {
++        return;
++      }
++      mZeroCopyFailed = true;
++      if (mOffer.mTargets) {
++        mOffer.mTargets = nullptr;
++        mOffer.mSerial = ++mOfferSerial;
++      }
++    }
++    mRepaint = true;
++  }
++  nsAutoCString reason(aPath);
++  reason.AppendLiteral(": ");
++  reason.Append(aCause);
++  if (reason.Length() > 200) {
++    reason.Truncate(200);
++  }
++  MOZ_LOG(sVideoLog, LogLevel::Warning,
++          ("AgentFoxVideo: %s; going on without it", reason.get()));
++  nsTArray<uint8_t> message = Message(kError);
++  message.AppendElements(reinterpret_cast<const uint8_t*>(reason.get()),
++                         reason.Length());
++  Queue(std::move(message), false);
++}
++
++// The whole way a picture took to the encoder's input: the grabber's part,
++// and for BGRA in memory what the encoder does with it first.
++agentfox::FrameCopies Stream::Copies(const Picture& aPicture) const {
++  agentfox::FrameCopies copies = aPicture.mCopies;
++  if (aPicture.mImage->AsAgentFoxFrame()) {
++    return copies;
++  }
++#if defined(XP_WIN)
++  // Media Foundation converts it to NV12 in memory
++  // (WMFMediaDataEncoder::ConvertToNV12InputSample); hardware uploads that.
++  copies.mCpuCopies += mHardware ? 2 : 1;
++  copies.mCpuConvert = true;
++#elif defined(XP_MACOSX)
++  // VideoToolbox wraps it (AppleVTEncoder::CreateCVPixelBuffer) and copies it
++  // into surfaces of its own; in software it converts it too.
++  copies.mCpuCopies += 1;
++  copies.mCpuConvert = copies.mCpuConvert || !mHardware;
++#else
++  if (mHardware) {
++    // Uploaded as BGRX, then converted by the video processor.
++    copies.mCpuCopies += 1;
++    copies.mGpuPasses += 1;
++  } else {
++    // FFmpeg converts it to I420 in memory.
++    copies.mCpuCopies += 1;
++    copies.mCpuConvert = true;
++  }
++#endif
++  return copies;
++}
++
++// The greeting: the encoder, and how pictures reach it. Sent before the
++// encoder's first picture, and again when that way changes.
++void Stream::Greet(const agentfox::FrameCopies& aCopies) {
++  nsAutoCString name(mEncoder->GetDescriptionName());
++  nsTArray<uint8_t> hello = Message(kHello);
++  agentfox::AppendHello(hello, kVersion, mHardware ? kHardware : 0, name,
++                        &aCopies);
++  Queue(std::move(hello), false);
++  mGreeted = true;
++  mGreetedCopies = aCopies;
++  MOZ_LOG(sVideoLog, LogLevel::Info,
++          ("AgentFoxVideo: %s (%s), pictures by %s: %u GPU passes, %u CPU "
++           "copies%s",
++           name.get(), mHardware ? "hardware" : "software", aCopies.mPath,
++           unsigned(aCopies.mGpuPasses), unsigned(aCopies.mCpuCopies),
++           aCopies.mCpuConvert ? ", colours converted on the CPU" : ""));
++}
++
+ // The encoder of the first step from mStep that this system has; null when
+ // none of them is there. The platform's module is made here, in this process,
+ // rather than through PEMFactory, which may hand encoding to another process.
+@@ -1211,24 +1410,40 @@ already_AddRefed<MediaDataEncoder> Stream::CreateEncoder(
+ 
+ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+   MOZ_ASSERT(mQueue->IsCurrentThreadIn());
+-  gfx::IntSize size = aPicture.mSurface->GetSize();
+-  RefPtr<layers::Image> image =
+-      new layers::SourceSurfaceImage(size, aPicture.mSurface);
++  agentfox::FrameImage* drawn = aPicture.mImage->AsAgentFoxFrame();
++  if (drawn && drawn->GetKind() == agentfox::FrameImage::Kind::Target &&
++      !drawn->WaitReady(kFenceTimeoutMs)) {
++    PathFailed("dmabuf", "the GPU did not finish a picture in time"_ns);
++    Retry(aKeyframe);
++    return;
++  }
++  agentfox::FrameCopies copies = Copies(aPicture);
++  if (!mGreeted || copies != mGreetedCopies) {
++    bool again = mGreeted;
++    Greet(copies);
++    if (again) {
++      // The host starts over from the new greeting.
++      aKeyframe = true;
++      mSentConfig = nullptr;
++    }
++  }
++  gfx::IntSize size = aPicture.mSize;
+   // Presentation times must increase even when two pictures share a
+   // microsecond.
+   uint64_t pts = std::max(aPicture.mCaptureMicros, mLastPts + 1);
+   mLastPts = pts;
+   auto time = media::TimeUnit::FromMicroseconds(int64_t(pts));
+   RefPtr<VideoData> frame = VideoData::CreateFromImage(
+-      size, 0, time, media::TimeUnit::FromMicroseconds(16667), image,
++      size, 0, time, media::TimeUnit::FromMicroseconds(16667), aPicture.mImage,
+       aKeyframe, time);
+   if (!frame) {
+     return;
+   }
+   mBusy = true;
+   RefPtr<Stream> self = this;
+-  Picture stamp{nullptr, aPicture.mCaptureMicros, aPicture.mGeneration,
+-                aPicture.mStamp, aPicture.mSource};
++  // The encoder holds the picture itself as long as it needs it.
++  Picture stamp = aPicture;
++  stamp.mImage = nullptr;
+   mEncoder->Encode(frame)->Then(
+       mQueue, __func__,
+       [self, size, stamp](MediaDataEncoder::EncodedData aData) {
+@@ -1344,18 +1559,140 @@ void Stream::StopEncoder() {
+         [encoder](const ShutdownPromise::ResolveOrRejectValue&) {});
+   }
+   mSentConfig = nullptr;
++  mGreeted = false;
++  MutexAutoLock lock(mMutex);
++  mOffer = Offer();
++}
++
++void SlotFreed() {
++  if (Stream* stream = Stream::Get()) {
++    stream->Repaint();
++  }
++}
++
++// WebRender's screenshot, read back and copied once more into memory: what
++// is left when the frame can be drawn no better.
++agentfox::FrameCopies ScreenshotCopies(bool aSoftware) {
++  // Software WebRender scales on the CPU too.
++  return agentfox::FrameCopies{"readback", uint8_t(aSoftware ? 0 : 1),
++                               uint8_t(aSoftware ? 3 : 2), false};
++}
++
++// The size WebRender's screenshot of aSource for aBuffer comes out at
++// (AsyncScreenshotGrabber::get_screenshot), so that every way of drawing a
++// picture gives the encoder the same size.
++gfx::IntSize ShotSize(const gfx::IntRect& aSource,
++                      const gfx::IntSize& aBuffer) {
++  float scale = std::min(float(aBuffer.width) / float(aSource.width),
++                         float(aBuffer.height) / float(aSource.height));
++  return gfx::IntSize(int32_t(std::round(float(aSource.width) * scale)),
++                      int32_t(std::round(float(aSource.height) * scale)));
++}
++
++// A picture of a frame in memory, made in one pass where it can be: I420 for
++// OpenH264, BGRA for any other encoder. aData is the top left of aSize to
++// take; aScaled is kept for scaling into. False when there is no memory.
++bool FromMemory(const uint8_t* aData, int32_t aStride,
++                const gfx::IntSize& aSize, const Offer& aOffer,
++                nsTArray<uint8_t>& aScaled, Picture& aPicture) {
++  gfx::IntSize size = aPicture.mSize;
++  bool scaled = aSize != size;
++  if (aOffer.mPacking == agentfox::Packing::I420) {
++    const uint8_t* bgra = aData;
++    int32_t bgraStride = aStride;
++    if (scaled) {
++      if (!aScaled.SetLength(size_t(size.width) * 4 * size_t(size.height),
++                             fallible)) {
++        return false;
++      }
++      libyuv::ARGBScale(aData, aStride, aSize.width, aSize.height,
++                        aScaled.Elements(), size.width * 4, size.width,
++                        size.height, libyuv::kFilterBilinear);
++      bgra = aScaled.Elements();
++      bgraStride = size.width * 4;
++    }
++    agentfox::YuvLayout layout =
++        agentfox::YuvLayout::For(agentfox::Packing::I420, size);
++    UniquePtr<uint8_t[]> planes = MakeUniqueFallible<uint8_t[]>(layout.mBytes);
++    if (!planes) {
++      return false;
++    }
++    uint8_t* raw = planes.get();
++    libyuv::ARGBToI420(bgra, bgraStride, raw, int(layout.mStride),
++                       raw + layout.mUOffset, int(layout.mChromaStride),
++                       raw + layout.mVOffset, int(layout.mChromaStride),
++                       size.width, size.height);
++    aPicture.mImage =
++        new agentfox::FrameImage(layout, raw, nullptr, -1, std::move(planes));
++    aPicture.mOffer = aOffer.mSerial;
++    aPicture.mCopies =
++        agentfox::FrameCopies{"readback", 0, uint8_t(scaled ? 2 : 1), true};
++    return true;
++  }
++  RefPtr<gfx::DataSourceSurface> surface =
++      gfx::Factory::CreateDataSourceSurface(size, gfx::SurfaceFormat::B8G8R8A8);
++  if (!surface) {
++    return false;
++  }
++  {
++    gfx::DataSourceSurface::ScopedMap map(surface,
++                                          gfx::DataSourceSurface::WRITE);
++    if (!map.IsMapped()) {
++      return false;
++    }
++    if (scaled) {
++      libyuv::ARGBScale(aData, aStride, aSize.width, aSize.height,
++                        map.GetData(), map.GetStride(), size.width, size.height,
++                        libyuv::kFilterBilinear);
++    } else {
++      libyuv::ARGBCopy(aData, aStride, map.GetData(), map.GetStride(),
++                       size.width, size.height);
++    }
++  }
++  aPicture.mImage = new layers::SourceSurfaceImage(size, surface);
++  aPicture.mCopies = agentfox::FrameCopies{"readback", 0, 1, false};
++  return true;
+ }
+ 
+ }  // namespace
+ 
++VideoStreamGrabber::VideoStreamGrabber() = default;
++VideoStreamGrabber::~VideoStreamGrabber() = default;
++
+ bool VideoStreamGrabber::WantsFrame(wr::WindowId aWindowId,
+                                     const gfx::IntSize& aWindowSize) {
+   Stream* stream = Stream::Get();
+   gfx::IntRect source;
+   gfx::IntSize buffer;
+   uint64_t generation;
+-  return stream &&
+-         stream->Wants(aWindowId, aWindowSize, &source, &buffer, &generation);
++  return stream && stream->Wants(aWindowId, aWindowSize, &source, &buffer,
++                                 &generation, nullptr);
++}
++
++// Whether the frame is drawn with GL into the window's own framebuffer, which
++// VideoGL can crop, scale and convert on the GPU.
++bool VideoStreamGrabber::UseGL(RenderCompositor* aCompositor) {
++  gl::GLContext* gl = aCompositor->gl();
++  if (!gl || aCompositor->UseLayerCompositor() ||
++      aCompositor->ShouldUseNativeCompositor()) {
++    return false;
++  }
++  if (!mGLTried) {
++    mGLTried = true;
++    nsAutoCString reason;
++    mGL = VideoGL::Create(gl, SlotFreed, reason);
++    if (!mGL) {
++      MOZ_LOG(sVideoLog, LogLevel::Warning,
++              ("AgentFoxVideo: WebRender's screenshots, as GL cannot draw the "
++               "picture: %s",
++               reason.get()));
++    } else if (!mGL->CanDrawTargets()) {
++      MOZ_LOG(sVideoLog, LogLevel::Info,
++              ("AgentFoxVideo: no drawing into the encoder's pictures: %s",
++               mGL->TargetsFailure().get()));
++    }
++  }
++  return !!mGL;
+ }
+ 
+ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+@@ -1364,30 +1701,117 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+   gfx::IntRect source;
+   gfx::IntSize buffer;
+   uint64_t generation = 0;
+-  if (!stream || !stream->Wants(aRenderer->GetWindowId(), aWindowSize, &source,
+-                                &buffer, &generation)) {
++  Offer offer;
++  wr::WindowId window = aRenderer->GetWindowId();
++  if (!stream || !stream->Wants(window, aWindowSize, &source, &buffer,
++                                &generation, &offer)) {
+     return;
+   }
++  RenderCompositor* compositor = aRenderer->GetCompositor();
++  bool topLeft = compositor->SurfaceOriginIsTopLeft();
++  Picture picture;
++  // Encoders take even sizes; unscaled, the odd last row or column is left
++  // out rather than the picture scaled by a pixel.
++  gfx::IntSize shot = ShotSize(source, buffer);
++  picture.mSize = gfx::IntSize(shot.width & ~1, shot.height & ~1);
++  if (picture.mSize.width < kMinSide || picture.mSize.height < kMinSide) {
++    return;
++  }
++  gfx::IntRect from = shot == source.Size()
++                          ? gfx::IntRect(source.TopLeft(), picture.mSize)
++                          : source;
++  picture.mWindow = window;
++  picture.mCaptureMicros = AgentFoxMonotonicMicros();
++  picture.mGeneration = generation;
++  picture.mStamp = layers::agentfox::StampFor(wr::AsUint64(window), mVsync);
++  picture.mSource = source;
++  bool current = offer.mSerial && offer.mGeneration == generation &&
++                 offer.mSize == picture.mSize;
++
++  // Software WebRender: the frame is in memory already.
++  const uint8_t* data = nullptr;
++  int32_t stride = 0;
++  gfx::IntRect mapped;
++  if (compositor->AgentFoxFrame(&data, &stride, &mapped) &&
++      mapped.Contains(from)) {
++    if (current) {
++      const uint8_t* origin = data + ptrdiff_t(from.y - mapped.y) * stride +
++                              ptrdiff_t(from.x - mapped.x) * 4;
++      if (!FromMemory(origin, stride, from.Size(), offer, mScaled, picture)) {
++        return;
++      }
++    }
++    // Not current: the empty picture starts an encoder for it.
++    stream->Submit(std::move(picture));
++    return;
++  }
++
++  if (UseGL(compositor) &&
++      (mGL->CanDrawTargets() || (mGL->CanReadBack() && !mReadbackFailed))) {
++    if (!current) {
++      picture.mDrawTargets = mGL->CanDrawTargets();
++      picture.mModifiers = mGL->Modifiers();
++      stream->Submit(std::move(picture));
++      return;
++    }
++    if (offer.mTargets && mGL->CanDrawTargets()) {
++      nsAutoCString failure;
++      RefPtr<agentfox::FrameImage> image =
++          mGL->DrawTarget(offer.mTargets, from, aWindowSize, topLeft, failure);
++      if (image) {
++        picture.mImage = std::move(image);
++        picture.mOffer = offer.mSerial;
++        // One blit into the encoder's own surface, which its video processor
++        // converts.
++        picture.mCopies = agentfox::FrameCopies{"dmabuf", 2, 0, false};
++        stream->Submit(std::move(picture));
++        return;
++      }
++      if (failure.IsEmpty()) {
++        return;  // Every picture is in use; the next one back repaints.
++      }
++      stream->PathFailed("dmabuf", failure);
++    } else if (!offer.mTargets) {
++      mGL->ForgetTargets();
++    }
++    if (!mReadbackFailed && offer.mPacking != agentfox::Packing::None &&
++        mGL->CanReadBack()) {
++      nsAutoCString failure;
++      int32_t slot = mGL->StartReadback(from, aWindowSize, topLeft,
++                                        offer.mPacking, picture.mSize, failure);
++      if (slot >= 0) {
++        mPending.AppendElement(
++            Pending{AsyncScreenshotHandle{}, slot, offer.mPacking,
++                    picture.mSize, picture.mCaptureMicros, generation, mFrame,
++                    picture.mStamp, source, offer.mSerial});
++        stream->Grabbed(window);
++        return;
++      }
++      if (failure.IsEmpty()) {
++        return;
++      }
++      mReadbackFailed = true;
++      stream->PathFailed("readback", failure);
++    }
++  }
++
+   if (!aRenderer->EnsureAsyncScreenshot()) {
+     return;
+   }
+   // WebRender reads the framebuffer in its own orientation.
+   int32_t y = source.y;
+-  if (!aRenderer->GetCompositor()->SurfaceOriginIsTopLeft()) {
++  if (!topLeft) {
+     y = aWindowSize.height - source.YMost();
+   }
+-  gfx::IntSize shot;
+   AsyncScreenshotHandle handle = wr_renderer_get_screenshot_async(
+       aRenderer->GetRenderer(), source.x, y, source.width, source.height,
+       buffer.width, buffer.height, ImageFormat::BGRA8, &shot.width,
+       &shot.height);
+ 
+-  mPending.AppendElement(Pending{
+-      handle, shot, AgentFoxMonotonicMicros(), generation, mFrame,
+-      layers::agentfox::StampFor(wr::AsUint64(aRenderer->GetWindowId()),
+-                                 mVsync),
+-      source});
+-  stream->Grabbed(aRenderer->GetWindowId());
++  mPending.AppendElement(Pending{handle, -1, agentfox::Packing::None, shot,
++                                 picture.mCaptureMicros, generation, mFrame,
++                                 picture.mStamp, source, 0});
++  stream->Grabbed(window);
+ }
+ 
+ void VideoStreamGrabber::SetVsync(uint64_t aVsync) {
+@@ -1409,12 +1833,46 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+     return;
+   }
+   Stream* stream = Stream::Get();
++  bool software = !!aRenderer->GetCompositor()->swgl();
+   nsTArray<Pending> keep;
+   for (const Pending& pending : mPending) {
+     if (!aAll && pending.mFrame >= mFrame) {
+       keep.AppendElement(pending);
+       continue;
+     }
++    Picture picture;
++    picture.mWindow = aRenderer->GetWindowId();
++    picture.mCaptureMicros = pending.mCaptureMicros;
++    picture.mGeneration = pending.mGeneration;
++    picture.mStamp = pending.mStamp;
++    picture.mSource = pending.mSource;
++    if (pending.mReadback >= 0) {
++      RefPtr<agentfox::FrameImage> image;
++      if (mGL) {
++        image = mGL->FinishReadback(pending.mReadback);
++      }
++      if (!image) {
++        if (mGL && !mReadbackFailed) {
++          mReadbackFailed = true;
++          if (stream) {
++            stream->PathFailed("readback", "GL could not map a read back"_ns);
++          }
++        }
++        continue;
++      }
++      picture.mImage = std::move(image);
++      picture.mSize = pending.mSize;
++      picture.mOffer = pending.mOffer;
++      // Blit and pack on the GPU, one read back; VA-API uploads NV12 once
++      // more, OpenH264 reads I420 where it is.
++      picture.mCopies = agentfox::FrameCopies{
++          "readback", 2,
++          uint8_t(pending.mPacking == agentfox::Packing::Nv12 ? 2 : 1), false};
++      if (stream) {
++        stream->Submit(std::move(picture));
++      }
++      continue;
++    }
+     // Encoders take even sizes; a WebRender row is never wider than its
+     // stride, so the odd last row or column is simply left out.
+     gfx::IntSize even(pending.mSize.width & ~1, pending.mSize.height & ~1);
+@@ -1444,10 +1902,11 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+                                              scratch.Length(), size_t(stride));
+       continue;
+     }
++    picture.mImage = new layers::SourceSurfaceImage(even, surface);
++    picture.mSize = even;
++    picture.mCopies = ScreenshotCopies(software);
+     if (stream) {
+-      stream->Submit(Picture{surface, pending.mCaptureMicros,
+-                             pending.mGeneration, pending.mStamp,
+-                             pending.mSource});
++      stream->Submit(std::move(picture));
+     }
+   }
+   mPending = std::move(keep);
+@@ -1457,6 +1916,20 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
+   if (Stream* stream = Stream::Get()) {
+     stream->Forget(aRenderer->GetWindowId());
+   }
++  if (mGL) {
++    if (aRenderer->GetCompositor()->MakeCurrent()) {
++      for (const Pending& pending : mPending) {
++        if (pending.mReadback >= 0) {
++          mGL->DropReadback(pending.mReadback);
++        }
++      }
++      mGL->Destroy();
++      mGL = nullptr;
++    } else {
++      // Its GL objects go with the lost context.
++      (void)mGL.release();
++    }
++  }
+   mPending.Clear();
+ }
+ 
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
+index a0e280fc6c..47532ea0f6 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.h
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
+@@ -6,6 +6,7 @@
+ #define mozilla_webrender_AgentFoxVideoStream_h
+ 
+ #include "mozilla/TimeStamp.h"
++#include "mozilla/UniquePtr.h"
+ #include "mozilla/layers/AgentFoxScroll.h"
+ #include "mozilla/gfx/Point.h"
+ #include "mozilla/webrender/webrender_ffi.h"
+@@ -13,9 +14,14 @@
+ #include "nsTArray.h"
+ 
+ namespace mozilla {
++namespace agentfox {
++enum class Packing : uint8_t;
++}
+ namespace wr {
+ 
++class RenderCompositor;
+ class RendererOGL;
++class VideoGL;
+ 
+ // AgentFoxLayer, one layer of a composited frame as WebRender's software
+ // compositor hands it over, comes from the Rust side through
+@@ -26,17 +32,23 @@ class RendererOGL;
+  * the browser. Only active when the host started the browser with
+  * AGENTFOX_VIDEO_SOCKET and asked for pictures over that socket.
+  *
+- * The grabber crops and scales the composited frame on the GPU with
+- * WebRender's asynchronous screenshot path (the one the profiler uses), after
+- * WebRender composites and before the frame is presented. Pictures are mapped
+- * on a later frame, or shortly after the last one when the window stops
+- * changing, and handed to the process-wide stream, which encodes them with
+- * the system's H.264 encoder (FFmpeg on Linux, Media Foundation on Windows,
+- * VideoToolbox on macOS) and writes H.264 to the host. Nothing runs in a
+- * content process and no page-visible state changes. Render thread only.
++ * The grabber takes the composited frame after WebRender composites and
++ * before the frame is presented, cropped and scaled, the cheapest way the
++ * window and the encoder allow: with GL, one blit straight into a picture the
++ * encoder owns (VideoGL), or a blit and a shader that packs YUV for one read
++ * back; with software WebRender, one pass from its frame in memory; otherwise
++ * WebRender's asynchronous screenshot (the one the profiler uses). Read backs
++ * are mapped on a later frame, or shortly after the last one when the window
++ * stops changing. The process-wide stream encodes pictures with the system's
++ * H.264 encoder (FFmpeg on Linux, Media Foundation on Windows, VideoToolbox
++ * on macOS) and writes H.264 to the host. Nothing runs in a content process
++ * and no page-visible state changes. Render thread only.
+  */
+ class VideoStreamGrabber final {
+  public:
++  VideoStreamGrabber();
++  ~VideoStreamGrabber();
++
+   /** Whether frames must be fully rendered and readable this frame. */
+   bool WantsFrame(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize);
+   void MaybeGrab(RendererOGL* aRenderer, const gfx::IntSize& aWindowSize);
+@@ -50,19 +62,30 @@ class VideoStreamGrabber final {
+ 
+  private:
+   struct Pending {
++    // A WebRender screenshot, or VideoGL's read back slot when not -1.
+     AsyncScreenshotHandle mHandle;
++    int32_t mReadback;
++    ::mozilla::agentfox::Packing mPacking;
+     gfx::IntSize mSize;
+     uint64_t mCaptureMicros;
+     uint64_t mGeneration;
+     uint64_t mFrame;
+     layers::agentfox::ScrollStamp mStamp;
+     gfx::IntRect mSource;
++    // The encoder offer the read back was drawn for.
++    uint32_t mOffer;
+   };
+   void Process(RendererOGL* aRenderer, bool aAll);
++  bool UseGL(RenderCompositor* aCompositor);
+ 
+   nsTArray<Pending> mPending;
+   uint64_t mFrame = 0;
+   uint64_t mVsync = 0;
++  UniquePtr<VideoGL> mGL;
++  bool mGLTried = false;
++  bool mReadbackFailed = false;
++  // Software WebRender's frame scaled, before it is converted.
++  nsTArray<uint8_t> mScaled;
+ };
+ 
+ }  // namespace wr
+diff --git a/gfx/webrender_bindings/RenderCompositor.h b/gfx/webrender_bindings/RenderCompositor.h
+index b731ca47b3..3fc061570b 100644
+--- a/gfx/webrender_bindings/RenderCompositor.h
++++ b/gfx/webrender_bindings/RenderCompositor.h
+@@ -232,6 +232,13 @@ class RenderCompositor {
+     return false;
+   }
+   virtual bool MaybeProcessScreenshotQueue() { return false; }
++  // AgentFox's live picture: the frame being composited, when it is in
++  // memory (software WebRender), as BGRA rows from the top of aRect in window
++  // pixels. Valid until EndFrame.
++  virtual bool AgentFoxFrame(const uint8_t** aData, int32_t* aStride,
++                             gfx::IntRect* aRect) {
++    return false;
++  }
+ #ifdef MOZ_WIDGET_ANDROID
+   virtual bool MaybeCaptureScreenPixels(
+       const gfx::IntRect& aSourceRect,
+diff --git a/gfx/webrender_bindings/RenderCompositorSWGL.cpp b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+index d143cf92f5..cfe89f93d2 100644
+--- a/gfx/webrender_bindings/RenderCompositorSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+@@ -46,9 +46,24 @@ RenderCompositorSWGL::~RenderCompositorSWGL() {
+ void RenderCompositorSWGL::ClearMappedBuffer() {
+   mMappedData = nullptr;
+   mMappedStride = 0;
++  mMappedRect = gfx::IntRect();
+   mDT = nullptr;
+ }
+ 
++bool RenderCompositorSWGL::AgentFoxFrame(const uint8_t** aData,
++                                         int32_t* aStride,
++                                         gfx::IntRect* aRect) {
++  if (!mMappedData || mMappedRect.IsEmpty()) {
++    return false;
++  }
++  // Clears SWGL put off land first.
++  wr_swgl_resolve_framebuffer(mContext, 0);
++  *aData = mMappedData;
++  *aStride = mMappedStride;
++  *aRect = mMappedRect;
++  return true;
++}
++
+ bool RenderCompositorSWGL::MakeCurrent() {
+   wr_swgl_make_current(mContext);
+   return true;
+@@ -138,6 +153,7 @@ bool RenderCompositorSWGL::AllocateMappedBuffer(
+     mMappedStride = map.mStride;
+   }
+   MOZ_ASSERT(mMappedData != nullptr && mMappedStride > 0);
++  mMappedRect = bounds.ToUnknownRect();
+   wr_swgl_init_default_framebuffer(mContext, bounds.x, bounds.y, bounds.width,
+                                    bounds.height, mMappedStride, mMappedData);
+ 
+diff --git a/gfx/webrender_bindings/RenderCompositorSWGL.h b/gfx/webrender_bindings/RenderCompositorSWGL.h
+index 7567edbdab..5301f9c9e4 100644
+--- a/gfx/webrender_bindings/RenderCompositorSWGL.h
++++ b/gfx/webrender_bindings/RenderCompositorSWGL.h
+@@ -50,6 +50,9 @@ class RenderCompositorSWGL : public RenderCompositor {
+ 
+   bool SurfaceOriginIsTopLeft() override { return true; }
+ 
++  bool AgentFoxFrame(const uint8_t** aData, int32_t* aStride,
++                     gfx::IntRect* aRect) override;
++
+   LayoutDeviceIntSize GetBufferSize() override;
+ 
+   bool SupportsExternalBufferTextures() const override { return true; }
+@@ -67,6 +70,8 @@ class RenderCompositorSWGL : public RenderCompositor {
+   RefPtr<gfx::DataSourceSurface> mSurface;
+   uint8_t* mMappedData = nullptr;
+   int32_t mMappedStride = 0;
++  // The window rect mMappedData starts at.
++  gfx::IntRect mMappedRect;
+ #ifdef MOZ_WIDGET_GTK
+   // On Wayland we need to request full render if widget size is changed
+   // because SW rendering backend reallocates and clears target surface.
+diff --git a/gfx/webrender_bindings/moz.build b/gfx/webrender_bindings/moz.build
+index 508cf0dcca..b85d3d092f 100644
+--- a/gfx/webrender_bindings/moz.build
++++ b/gfx/webrender_bindings/moz.build
+@@ -57,6 +57,7 @@ UNIFIED_SOURCES += [
+ # sources do not.
+ SOURCES += [
+     "AgentFoxSocket.cpp",
++    "AgentFoxVideoGL.cpp",
+     "AgentFoxVideoStream.cpp",
+ ]
+ 
+@@ -138,6 +139,7 @@ FINAL_LIBRARY = "xul"
+ 
+ LOCAL_INCLUDES += [
+     "/gfx/cairo/cairo/src",
++    "/media/libyuv/libyuv/include",  # AgentFoxVideoStream
+ ]
+ if CONFIG["OS_ARCH"] == "WINNT":
+     # AgentFoxSocket.
+diff --git a/media/mozva/mozva.c b/media/mozva/mozva.c
+index 46bdf544d5..f91104cb97 100644
+--- a/media/mozva/mozva.c
++++ b/media/mozva/mozva.c
+@@ -67,6 +67,10 @@ static VAStatus (*vaPutImageFn)(VADisplay dpy, VASurfaceID surface,
+                                 int dest_x, int dest_y, unsigned int dest_width,
+                                 unsigned int dest_height);
+ static VAStatus (*vaSyncSurfaceFn)(VADisplay dpy, VASurfaceID render_target);
++static VAStatus (*vaExportSurfaceHandleFn)(VADisplay dpy,
++                                           VASurfaceID surface_id,
++                                           uint32_t mem_type, uint32_t flags,
++                                           void* descriptor);
+ static VAStatus (*vaCreateImageFn)(VADisplay dpy, VAImageFormat* format,
+                                    int width, int height,
+                                    VAImage* image /* out */);
+@@ -140,6 +144,8 @@ int LoadVALibrary() {
+     GET_FUNC(vaQueryConfigEntrypoints, sVALib);
+     GET_FUNC(vaSetErrorCallback, sVALib);
+     GET_FUNC(vaSetInfoCallback, sVALib);
++    // Optional: AgentFox's live view shares surfaces with GL when it is there.
++    GET_FUNC(vaExportSurfaceHandle, sVALib);
+ 
+     sVALoaded =
+         (IS_FUNC_LOADED(vaDestroyBuffer) && IS_FUNC_LOADED(vaBeginPicture) &&
+@@ -352,6 +358,16 @@ VAStatus vaPutImage(VADisplay dpy, VASurfaceID surface, VAImageID image,
+   return VA_STATUS_ERROR_UNIMPLEMENTED;
+ }
+ 
++VAStatus vaExportSurfaceHandle(VADisplay dpy, VASurfaceID surface_id,
++                               uint32_t mem_type, uint32_t flags,
++                               void* descriptor) {
++  if (LoadVALibrary() && IS_FUNC_LOADED(vaExportSurfaceHandle)) {
++    return vaExportSurfaceHandleFn(dpy, surface_id, mem_type, flags,
++                                   descriptor);
++  }
++  return VA_STATUS_ERROR_UNIMPLEMENTED;
++}
++
+ VAStatus vaSyncSurface(VADisplay dpy, VASurfaceID render_target) {
+   if (LoadVALibrary()) {
+     return vaSyncSurfaceFn(dpy, render_target);

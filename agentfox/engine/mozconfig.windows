@@ -1,0 +1,16 @@
+# Windows: configure with MOZCONFIG pointing at this file.
+. "$topsrcdir/mozconfig"
+# The host starts the engine itself and hands it pipes, the picture socket and
+# a job object; a launcher process would start the browser again outside them.
+ac_add_options --disable-launcher-process
+# Mozilla's own toolchains, with Visual Studio's and the Windows SDK's files.
+ac_add_options --enable-bootstrap
+ac_add_options --with-ccache=sccache
+# The package carries the Visual C++ runtime DLLs (from the bootstrapped Visual Studio
+# files), so it needs nothing beyond the OS.
+ac_add_options --with-redist
+# Kanto starts and updates the engine itself: no maintenance service and no
+# default-browser agent (the base mozconfig already leaves out the updater and the crash
+# reporter).
+ac_add_options --disable-maintenance-service
+ac_add_options --disable-default-browser-agent

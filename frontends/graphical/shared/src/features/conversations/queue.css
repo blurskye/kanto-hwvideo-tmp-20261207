@@ -1,0 +1,49 @@
+.composer-queue {
+    align-self: stretch;
+    min-width: 0;
+    margin: 0 12px -12px;
+    padding: 4px 6px 16px;
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+    background: var(--chrome, var(--panel));
+    color: var(--muted);
+    font-size: 12px;
+}
+.composer-queue-head, .composer-queue-row, .composer-queue-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.composer-queue-head { min-height: 24px; justify-content: space-between; padding: 0 6px; }
+/* The count follows its label, as the dashboard's "Done 1". */
+.composer-queue-count { margin-left: 6px; color: var(--muted); }
+.composer-queue ol { display: grid; gap: 2px; max-height: 132px; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.composer-queue-row { min-height: 26px; padding: 0 4px; border-radius: 6px; }
+.composer-queue-row:hover, .composer-queue-row:focus-within { background: var(--hover); }
+.composer-queue-row > span { min-width: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.composer-queue-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+    color: var(--text);
+}
+.composer-queue-row textarea { flex: 1; min-width: 0; resize: vertical; color: var(--text); }
+.composer-queue button { border-radius: 4px; }
+.composer-queue button:not(:disabled):hover { color: var(--text); background: var(--selected, var(--hover)); }
+.composer-queue button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.composer-queue button:disabled { opacity: .45; }
+.composer-queue-actions { flex: none; }
+.composer-queue-actions button { display: grid; place-items: center; width: 24px; height: 24px; }
+.composer-queue-actions svg, .composer-queue-add svg { width: 14px; height: 14px; }
+.composer-queue-add { display: grid; place-items: center; min-width: 32px; min-height: 32px; }
+.kanto-app[data-phone=true] .composer-queue-actions button,
+.kanto-app[data-phone=true] .composer-queue-add { min-width: 44px; min-height: 44px; }
+@media (hover: hover) {
+    .composer-queue-actions { opacity: 0; }
+    .composer-queue-row:hover .composer-queue-actions,
+    .composer-queue-row:focus-within .composer-queue-actions { opacity: 1; }
+}

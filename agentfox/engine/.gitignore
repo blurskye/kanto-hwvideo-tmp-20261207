@@ -1,0 +1,9 @@
+/.mozbuild/
+/.tmp/
+/downloads/
+/source/
+/objdir/
+/dist/
+/result*
+*.rej
+*.orig

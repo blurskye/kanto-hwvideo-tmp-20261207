@@ -1,0 +1,66 @@
+[package]
+name = "kanto-video"
+version = "0.1.0"
+edition = "2021"
+description = "H.264 decoding for Kanto's live browser picture: the platform's video hardware first, OpenH264 in software when there is none."
+
+# Pure types and H.264 helpers build everywhere, wasm included. The decoders are native,
+# chosen by target and built only with "decode" (kanto-live's "native" turns it on); the web
+# decodes with WebCodecs in its own platform code, and the web UI server decodes nothing.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The software fallback on every native system, built from OpenH264's source into the
+# binary (BSD-2); never Cisco's prebuilt library loaded at run time.
+openh264 = { version = "0.9.10", optional = true, default-features = false, features = ["source"] }
+tracing = { version = "0.1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# VA-API decode and encode through FFmpeg's hwaccel; only apps that ship FFmpeg turn it on.
+ffmpeg-sys-next = { version = "8.1.0", default-features = false, features = ["avcodec"], optional = true }
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# GPUI's surface element draws this type; the decoder hands out its own reference to it.
+core-foundation = { version = "0.10.1", optional = true }
+core-video = { version = "0.4.3", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Media Foundation's H.264 decoder in D3D11 mode, textures shared with the window (NT
+# handles need Win32_Security), the GPU's video processor for BGRA, and the GPU's own H.264
+# encoder.
+windows = { version = "0.62.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# MediaCodec and the window come from the NDK's C libraries (libmediandk, libandroid).
+libc = { version = "0.2", optional = true }
+
+[features]
+default = []
+# The native decoders: the platform's video hardware, OpenH264 in software.
+decode = [
+    "dep:openh264",
+    "dep:tracing",
+    "dep:libc",
+    "dep:core-foundation",
+    "dep:core-video",
+    "dep:windows",
+]
+# Linux: decode (and with "encode", encode) on VA-API through FFmpeg; needs FFmpeg's
+# libavcodec at build and run time.
+vaapi = ["decode", "dep:ffmpeg-sys-next"]
+# H.264 encoders, hardware first: for probes and round-trip checks.
+encode = ["decode"]
+
+[[example]]
+name = "hwprobe"
+required-features = ["encode"]

@@ -1,0 +1,361 @@
+/* Transcript geometry, motion and evidence markers. Ordinary row layout lives
+   in literal Tailwind classes; all surfaces use the existing appearance owner. */
+.chat-transcript .chat-scroll-area { scroll-behavior: auto; scrollbar-width: none; container: transcript / inline-size; }
+.chat-transcript .chat-scroll-area::-webkit-scrollbar { display: none; }
+/* The transcript takes focus so arrow keys scroll it; a ring around the whole pane is noise. */
+.chat-transcript .chat-scroll-area:focus-visible { outline: none; }
+.new-divider { display: flex; align-items: center; gap: 10px; margin-block: 16px 12px; color: var(--kanto-accent); font-size: var(--text-caption, 12px); font-weight: 500; line-height: 1; }
+.new-divider::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--kanto-accent) 40%, transparent); }
+.chat-transcript [data-scroll-anchor] { min-width: 0; }
+.history-auto-sentinel { height: 120px; margin-bottom: -120px; pointer-events: none; }
+.message-continuation { min-height: 24px; padding-block: 4px; color: var(--kanto-text-muted); font: 12px/1.5 system-ui, sans-serif; }
+.transcript-thinking-toggle::-webkit-details-marker { display: none; }
+.transcript-thinking-toggle::marker { content: ''; }
+/* A drawn chevron, not a typed glyph: right when closed, down when open. */
+.transcript-thinking-toggle::before { content: ''; flex: none; width: 5px; height: 5px; margin-inline: 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 160ms cubic-bezier(.33,1,.68,1); }
+.transcript-thinking[open] .transcript-thinking-toggle::before { transform: rotate(45deg); }
+.transcript-thinking-toggle:has(.transcript-thinking-grid)::before { display: none; }
+.transcript-thinking-grid i { background: var(--kanto-text-secondary); opacity: .55; animation: transcript-pixel 1.2s ease-in-out var(--pixel-delay,0ms) infinite; }
+.transcript-thinking-label.active { animation: transcript-shimmer 1.4s ease-in-out infinite; }
+@keyframes transcript-pixel { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+@keyframes transcript-shimmer { 0%,100% { opacity: .7; } 50% { opacity: 1; } }
+/* AppearanceStyle's effective reduced-motion policy disables these animations,
+   including System/On/Off. No competing device-motion preference is defined here. */
+.transcript-copy { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--kanto-text-secondary); cursor: pointer; flex-shrink: 0; }
+.transcript-copy:hover { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.transcript-copy:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 2px; }
+.transcript-copy:disabled { opacity: .5; cursor: wait; }
+.transcript-copy svg { width: 17px; height: 17px; }
+.transcript-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding-block: 12px; border-bottom: 1px solid var(--kanto-border); }
+.transcript-setting-row input { flex-shrink: 0; }
+.transcript-file-tool-header .tool-disclosure { flex: 1; min-width: 0; width: auto; align-items: center; }
+.file-evidence-actions { display: flex; align-items: center; gap: 8px; padding: 4px 12px; min-height: 32px; }
+.transcript-file-evidence { border-radius: 12px; }
+.transcript-file-evidence :is(.file-diff-single,.file-diff-split,.tool-code) { max-height: none; overflow: visible; }
+.transcript-file-evidence .file-diff-split > div { overflow: visible; }
+.transcript-file-evidence .file-diff-split > div > div { min-width: 0; }
+.transcript-file-evidence :is(.diff-side-cell,.transcript-diff-row) { min-width: 0; }
+.transcript-file-evidence code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; user-select: text; background: transparent; }
+.transcript-source-code { padding: 12px 0; color: var(--kanto-text-primary); font: var(--code-font-size,12px)/1.75 ui-monospace, monospace; }
+.transcript-source-line { display: grid; grid-template-columns: var(--transcript-gutter-width,6ch) minmax(0,1fr); min-height: 1.75em; }
+.transcript-source-line code { padding-inline: 12px; }
+.transcript-code-gutter { width: var(--transcript-gutter-width,6ch); padding-inline: 8px; border-right: 1px solid var(--kanto-border); color: var(--kanto-text-muted); text-align: right; font-size: .85em; font-variant-numeric: tabular-nums; user-select: none; }
+.transcript-diff-row[data-diff-kind='add'] { border-left: 3px solid var(--kanto-diff-add-fg, var(--kanto-success)); }
+.transcript-diff-row[data-diff-kind='remove'] { border-left: 3px solid var(--kanto-diff-remove-fg, var(--kanto-danger)); position: relative; }
+.transcript-diff-row[data-diff-kind='remove']::before { content: ''; position: absolute; left: -3px; top: 0; bottom: 0; width: 3px; background: repeating-linear-gradient(135deg,transparent 0 2px,var(--kanto-border) 2px 3px); pointer-events: none; }
+@container transcript (max-width:600px) {
+ .tool-message > div:not(.transcript-file-tool-header) { margin-left: 0; }
+ .transcript-file-tool-header .tool-disclosure { flex-wrap: wrap; }
+}
+@media(max-width:768px) {
+ .transcript-copy { min-height: 44px; width: 44px; height: 44px; }
+ .transcript-file-tool-header .tool-disclosure { min-width: min(100%,220px); }
+ .transcript-setting-row { padding-block: 12px; }
+}
+/* Wide layout, from the crisp mock: quiet tool rows with the verb, the target and the
+   status and time right-aligned in mono; a "Thought" marker; codemode scripts as cards. */
+.kanto-app[data-phone=false] .transcript-tool { margin: 2px 0; font-size: var(--text-base); }
+.kanto-app[data-phone=false] .transcript-tool .tool-head { display: flex; align-items: center; gap: 8px; min-height: var(--row); padding: 4px 6px; margin-inline: -6px; width: calc(100% + 12px); border: 0; border-radius: var(--radius); background: transparent; color: var(--secondary); font-size: var(--text-base); text-align: left; cursor: pointer; }
+.kanto-app[data-phone=false] .transcript-tool .tool-head-row { display: flex; align-items: center; gap: 4px; }
+.kanto-app[data-phone=false] .transcript-tool .tool-head-row > .copy-button { display: flex; align-items: center; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.kanto-app[data-phone=false] .transcript-tool .tool-head-row > .copy-button:hover { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .transcript-tool .tool-head-row > .copy-button svg { width: 14px; height: 14px; }
+.kanto-app[data-phone=false] .transcript-tool .tool-head:hover { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .transcript-tool .tool-head > :not(.tool-summary) { flex-shrink: 0; }
+.kanto-app[data-phone=false] .transcript-tool .tool-icon { display: inline-flex; color: var(--muted); }
+.kanto-app[data-phone=false] .transcript-tool .tool-icon svg { width: 15px; height: 15px; }
+.kanto-app[data-phone=false] .transcript-tool .tool-summary { min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kanto-app[data-phone=false] .transcript-tool .tool-target { color: var(--text); }
+.kanto-app[data-phone=false] .transcript-tool :is(.tool-status, .tool-duration) { font: 400 var(--text-caption)/1 var(--mono-font); color: var(--muted); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+/* Only the icon of a failed call turns red; its status stays muted mono like the rest. */
+.kanto-app[data-phone=false] .transcript-tool .tool-failed:not(.tool-status) { color: var(--red); }
+.kanto-app[data-phone=false] .transcript-tool.minimal .tool-head { min-height: 28px; padding-block: 3px; }
+.kanto-app[data-phone=false] .transcript-tool .tool-body { margin: 2px 0 10px 22px; }
+.kanto-app[data-phone=false] .transcript-tool .tool-body pre { font: 12px/1.6 var(--mono-font); color: var(--secondary); }
+.kanto-app[data-phone=false] .transcript-tool .tool-raw-output > div:first-child { min-height: 24px; font: 500 10px/1 var(--mono-font); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.kanto-app[data-phone=false] .transcript-tool .tool-sources { margin-left: 22px; }
+.kanto-app[data-phone=false] .transcript-tool .tool-raw-summary { min-height: 24px; color: var(--muted); font-size: var(--text-small); cursor: pointer; }
+.kanto-app[data-phone=false] .tool-spinner { animation: tool-spin 1s linear infinite; }
+@keyframes tool-spin { to { transform: rotate(360deg); } }
+.kanto-app[data-phone=false] .tool-spinner svg { display: block; }
+/* A turn's activity line uses the same row metrics as the tool and thought rows. */
+.kanto-app .chat-transcript .chat-message-column > .activity { min-width: 0; margin: 2px 0 12px; }
+.kanto-app .chat-transcript .chat-message-column > .activity:has(+ :is(.tool-row, .activity-step)) { margin-bottom: 4px; }
+.kanto-app[data-phone=true] .chat-transcript .chat-message-column > .activity:has(+ :is(.tool-row, .activity-step)) { margin-bottom: -12px; }
+.activity-line { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: var(--row, 28px); margin-inline: -6px; padding: 0 6px; border: 0; border-radius: var(--radius, 6px); background: transparent; color: var(--kanto-text-muted); font-size: var(--text-base, 13px); text-align: left; }
+button.activity-line { cursor: pointer; transition: background .12s, color .12s; }
+button.activity-line:is(:hover, :active, :focus-visible) { outline: 0; background: var(--kanto-hover); color: var(--kanto-text-secondary); }
+.activity-line > svg, .activity-icon { flex: none; color: var(--kanto-text-muted); }
+.activity-icon { display: inline-grid; place-items: center; animation: tool-spin 1s linear infinite; }
+.activity-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-time { flex: none; color: var(--kanto-text-muted); font: 400 var(--text-caption)/1 var(--mono-font); letter-spacing: -.01em; }
+
+.request-slot { position: relative; align-self: stretch; min-width: 0; margin: 0 22px -14px; }
+.request-slot + .request-composer { position: relative; }
+.request-bar { padding: 16px 24px 26px; border: 1px solid var(--kanto-border); border-radius: 16px; background: var(--kanto-content); color: var(--kanto-text-primary); outline: none; }
+.kanto-app[data-phone=false] .request-bar { border-color: var(--line-strong); }
+.request-head { display: flex; align-items: center; gap: 6px; min-height: 24px; color: var(--kanto-text-muted); font-size: 12px; }
+.request-count, .request-verb, .request-tools { flex: none; }
+.request-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--kanto-text-secondary); font-weight: 600; }
+.request-tools { display: flex; gap: 2px; margin-inline-start: auto; }
+.request-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; min-width: 24px; padding: 0 4px; border-radius: 6px; color: var(--kanto-text-muted); font-size: 12px; }
+.request-fold[aria-expanded=false] svg { transform: rotate(180deg); }
+.request-back svg { transform: rotate(90deg); }
+.request-question { margin: 8px 0 12px; font-size: 15px; font-weight: 400; line-height: 1.45; overflow-wrap: anywhere; }
+.request-options { display: flex; flex-direction: column; gap: 2px; }
+.request-option { display: flex; align-items: flex-start; gap: 12px; width: calc(100% + 16px); margin-inline: -8px; padding: 6px 8px; border-radius: 10px; background: transparent; font-size: 15px; line-height: 20px; text-align: start; overflow-wrap: anywhere; }
+.request-radio { flex: none; display: grid; place-items: center; width: 17px; height: 17px; margin-top: 1.5px; border: 1.5px solid var(--kanto-text-muted); border-radius: 50%; }
+.request-option[aria-checked=true] .request-radio { border-color: var(--kanto-accent); background: var(--kanto-accent); }
+.request-option[aria-checked=true] .request-radio::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+.request-option-copy { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.request-option small { color: var(--kanto-text-muted); font-size: 12px; line-height: 1.35; }
+.request-option kbd { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 5px; background: var(--kanto-raised); color: var(--kanto-text-muted); font: 11px/1 var(--ui-font); font-variant-numeric: tabular-nums; }
+.request-bar button:enabled, .request-answer:enabled { cursor: pointer; }
+@media (hover: hover) {
+  .request-bar button:enabled:hover { background: var(--kanto-hover); }
+}
+.request-bar button:focus-visible, .request-answer:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: -2px; }
+.request-editor { display: block; width: 100%; min-height: 34px; max-height: 144px; resize: none; border: 0; background: transparent; color: var(--kanto-text-primary); font-size: 15px; line-height: 20px; outline: none; field-sizing: content; }
+.request-editor::placeholder { color: var(--kanto-text-muted); }
+.request-answer { flex: none; height: 30px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--kanto-accent); color: var(--kanto-text-inverse); font-size: 13.5px; font-weight: 500; }
+.request-answer:disabled { background: var(--kanto-raised); color: var(--kanto-text-muted); }
+/* Let the transcript yield its space first, then let only the question slot
+   shrink. The heading, composer controls, and safe-area padding keep their height. */
+.mobile-composer-wrap:has(> .phone-request-slot) {
+  /* Use the visual viewport, which can shrink without a media query change. */
+  --request-air: clamp(0px, calc((var(--kanto-viewport-height, 100dvh) - 320px) / 10), 14px);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-block-size: 0;
+}
+.mobile-composer-wrap:has(> .phone-request-slot) > :not(.phone-request-slot) { flex: none; }
+.phone-request-slot { display: flex; flex-direction: column; min-block-size: 0; margin-inline: 6px; margin-block-end: -10px; }
+.phone-request {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  /* Reserve the composer overlap below the scrolling list. */
+  padding: calc(2px + var(--request-air)) calc(10px + var(--request-air)) calc(12px + var(--request-air));
+}
+.phone-request :is(.request-head, .request-question) { flex: none; }
+.phone-request .request-question {
+  margin-block: min(8px, calc(2px + var(--request-air))) min(12px, calc(4px + var(--request-air)));
+}
+.mobile-main-pane .phone-request-slot + .request-composer .mobile-input-pill {
+  padding-block: min(12px, calc(4px + var(--request-air))) min(6px, calc(4px + var(--request-air)));
+}
+.mobile-main-pane .phone-request-slot + .request-composer .mobile-toolbar-row {
+  margin-top: min(6px, calc(2px + var(--request-air)));
+}
+.phone-request .request-options { min-block-size: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; overscroll-behavior-y: contain; touch-action: pan-y; margin-inline: -8px; padding-inline: 8px; }
+.phone-request .request-option { flex: none; min-height: 44px; align-items: center; }
+.phone-request .request-radio { margin-top: 0; }
+.phone-request .request-tool { height: 36px; min-width: 36px; }
+.mobile-input-pill .request-editor {
+  min-height: 44px;
+  max-height: clamp(44px, calc(var(--kanto-viewport-height, 100dvh) - 276px), 144px);
+}
+.mobile-input-pill .request-answer { height: 40px; padding: 0 18px; color: var(--kanto-canvas); }
+.mobile-input-pill .request-answer:disabled { color: var(--kanto-text-muted); }
+.asked-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; margin: 2px 0; color: var(--kanto-text-muted); font-size: 13px; }
+.asked-row svg { flex: none; }
+.asked-row .asked-state { flex: none; white-space: nowrap; }
+.asked-question { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked-answer { flex: none; max-width: 50%; overflow: hidden; color: var(--kanto-text-primary); text-overflow: ellipsis; white-space: nowrap; }
+.asked-row[data-outcome='answered'] .asked-question { flex: 0 1 auto; }
+.chat-message-column > .activity-step { margin-inline-start: 7px; padding-inline-start: 13px; }
+.chat-message-column > .activity-step.tool-run-member { padding-inline-start: 25px; }
+.kanto-app[data-phone=false] .chat-message-column > .activity-step { margin-bottom: 2px; }
+.kanto-app[data-phone=true] .activity-line { min-height: 44px; font-size: 13px; }
+/* Plain tool rows share the spawned agent row's 44px rhythm inside an activity list. */
+.kanto-app[data-phone=true] .activity-step .tool-message:has(> .tool-header-row) { padding-block: 0; }
+.kanto-app[data-phone=true] .activity-step .tool-header-row > .tool-disclosure { align-items: center; }
+.kanto-app[data-phone=true] .chat-transcript :is(.tool-duration, .codemode-time) { display: none; }
+
+.kanto-app[data-phone=false] .tool-run > .tool-head .tool-summary { color: var(--secondary); }
+.kanto-app[data-phone=false] .tool-run-member { margin-left: 12px; }
+.codemode-call .codemode-count { flex: none; margin-left: 6px; color: var(--kanto-text-muted); font-variant-numeric: tabular-nums; }
+.codemode-call .codemode-ok { display: inline-flex; color: var(--kanto-success); }
+.codemode-card { margin: 4px 0 10px 22px; border: 1px solid var(--kanto-border); border-radius: 8px; background: var(--kanto-panel); overflow: hidden; }
+.codemode-code { position: relative; border-bottom: 1px solid var(--kanto-border); }
+.codemode-card .copy-button { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--kanto-text-muted); font-size: var(--text-caption, 12px); cursor: pointer; }
+.codemode-card .copy-button:hover { background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.codemode-card .copy-button svg { width: 14px; height: 14px; }
+.codemode-code > .copy-button { position: absolute; top: 6px; right: 6px; }
+.codemode-code pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 12px/20px var(--mono-font, monospace); letter-spacing: -.01em; color: var(--kanto-text-secondary); white-space: pre; }
+.codemode-code .syntax-keyword { color: var(--purple); }
+.codemode-code :is(.syntax-string, .syntax-number) { color: var(--orange); }
+.codemode-code .syntax-function { color: var(--kanto-text-primary); font-weight: 500; }
+.codemode-code .syntax-comment { color: var(--kanto-text-muted); }
+.codemode-calls { display: grid; margin: 0; padding: 4px 0; list-style: none; border-bottom: 1px solid var(--kanto-border); }
+.codemode-calls li { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 28px; padding: 0 12px; font: 12px/1.4 var(--mono-font, monospace); letter-spacing: -.01em; }
+.codemode-mark { display: inline-flex; color: var(--kanto-success); }
+.codemode-calls li.failed .codemode-mark { color: var(--kanto-danger); }
+.codemode-fn { color: var(--kanto-text-primary); }
+.codemode-args { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--kanto-text-muted); }
+.codemode-time { display: inline-flex; gap: 6px; color: var(--kanto-text-muted); font-variant-numeric: tabular-nums; }
+.codemode-calls li.failed .codemode-time { color: var(--kanto-danger); }
+.codemode-added { color: var(--kanto-success); }
+.codemode-removed { color: var(--kanto-danger); }
+.codemode-error { grid-column: 2 / -1; margin: -4px 0 6px; color: var(--kanto-danger); }
+.codemode-output { padding: 6px 12px 10px; }
+.codemode-output-head { display: flex; align-items: center; justify-content: space-between; min-height: 24px; color: var(--kanto-text-muted); font: 500 10px/1 var(--mono-font, monospace); letter-spacing: .08em; text-transform: uppercase; }
+.codemode-output pre { margin: 0; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--mono-font, monospace); letter-spacing: -.01em; color: var(--kanto-text-secondary); }
+.codemode-more { margin-top: 6px; padding: 0; border: 0; background: transparent; color: var(--kanto-text-muted); font-size: var(--text-small); cursor: pointer; }
+.codemode-more:hover { color: var(--kanto-text-primary); }
+.kanto-app[data-phone=false] .thought-marker { display: inline-flex; align-items: center; min-height: var(--row); margin-inline: -6px; padding: 0 6px; border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); font-size: var(--text-base); cursor: pointer; }
+.kanto-app[data-phone=false] .thought-marker:hover:not(:disabled), .kanto-app[data-phone=false] .thought-marker:focus-visible { outline: 0; background: var(--hover); color: var(--secondary); }
+.kanto-app[data-phone=false] .thought-marker:focus { outline: 0; }
+.kanto-app[data-phone=false] .thought-marker:disabled { cursor: default; opacity: 1; }
+.kanto-app[data-phone=false] .thought-text { color: color-mix(in srgb, var(--text) 58%, transparent); font-size: 13.5px; font-style: italic; line-height: 1.65; }
+.kanto-app[data-phone=false] .thought-text .transcript-markdown > :last-child { margin-bottom: 0; }
+.kanto-app[data-phone=false] .thought-text .transcript-markdown :where(p, li, blockquote, h1, h2, h3, h4, h5, h6, strong, em) { color: inherit; }
+/* Settings › Chat › Transcript: the live preview of the chosen views under the rows. */
+.kanto-app[data-phone=false] .settings-tool-preview { padding: 8px 14px 12px; border-top: 1px solid var(--line); }
+.kanto-app[data-phone=false] .settings-section-head .settings-section-note { color: var(--muted); font-size: var(--text-caption); line-height: 18px; }
+/* Rows stack by their own margins, as in the mock: 24px under a question, 20px under an
+   answer, 2px between tool rows, 4px under a thought marker and 14px under shown thought text. */
+.kanto-app[data-phone=false] .chat-message-column { gap: 0; }
+.kanto-app[data-phone=false] .chat-message-column > * { margin-block: 0 18px; }
+.kanto-app[data-phone=false] .chat-message-column > [data-message-role=user] { margin-bottom: 24px; }
+.kanto-app[data-phone=false] .chat-message-column > [data-message-role=assistant] { margin-bottom: 20px; font-size: 13.5px; line-height: 1.65; }
+.kanto-app[data-phone=false] .chat-message-column > .tool-row { margin-block: 0 2px; }
+.kanto-app[data-phone=false] .chat-message-column > .thought-row { margin-bottom: 4px; }
+.kanto-app[data-phone=false] .chat-message-column > .thought-row:has(> .thought.shown) { margin-bottom: 14px; }
+.kanto-app[data-phone=false] .chat-message-column > :last-child { margin-bottom: 0; }
+.kanto-app[data-phone=false] .chat-message-column .transcript-tool { margin: 0; }
+.kanto-app[data-phone=false] .user-bubble { max-width: 80%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); font-size: var(--text-base); line-height: 1.55; }
+.kanto-app[data-phone=false] .user-bubble.sent-bubble { max-width: 100%; }
+.sent-context { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; margin-bottom: 6px; color: var(--muted); font-size: var(--text-small); line-height: 18px; white-space: nowrap; }
+.sent-context:last-of-type { margin-bottom: 4px; }
+.sent-context > svg, .sent-context-source { flex: none; }
+.sent-context-source { color: var(--secondary); }
+.sent-context-quote { display: inline-flex; min-width: 0; }
+.sent-context-text, .sent-context-note { overflow: hidden; text-overflow: ellipsis; }
+.sent-context-note { flex: none; max-width: 40%; color: var(--text); }
+.sent-inline-token { display:inline-block; max-width:100%; white-space:nowrap; }
+.sent-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sent-mark { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 0 5px; border-radius: 6px; background: color-mix(in srgb, var(--text) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent); color: inherit; vertical-align: baseline; }
+.sent-inline-token[data-punctuation=true] > .sent-mark { padding-inline-end: 1px; }
+.sent-mark > svg { flex: none; color: var(--secondary); }
+.sent-mark > span:last-child { align-self: baseline; }
+.sent-agent { flex: none; width: 12px; color: var(--muted); font-weight: 500; line-height: 1; text-align: center; user-select: none; }
+.kanto-app[data-phone=false] .transcript-markdown > p { margin-bottom: 10px; }
+.kanto-app[data-phone=false] .transcript-markdown h1 { font-size: 18px; letter-spacing: -.015em; }
+.kanto-app[data-phone=false] .transcript-markdown h2 { font-size: 16px; letter-spacing: -.01em; }
+.kanto-app[data-phone=false] .transcript-markdown h3 { font-size: 14px; }
+.kanto-app[data-phone=false] .transcript-markdown :is(h4, h5, h6) { font-size: 13px; }
+.kanto-app[data-phone=false] .transcript-markdown li { margin: 2px 0; line-height: 1.6; }
+.kanto-app[data-phone=false] .transcript-markdown :is(p, li, blockquote, h1, h2, h3, h4) > code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--selected); font: 500 .86em var(--mono-font); }
+.kanto-app[data-phone=false] .transcript-markdown table { font-size: var(--text-small); }
+/* Copy and fork under an answer: 24px quiet icon buttons, no gap. */
+.kanto-app[data-phone=false] .answer-actions { gap: 0; margin-top: 6px; }
+.kanto-app[data-phone=false] .answer-actions button { width: 24px; height: 24px; min-height: 0; border-radius: 4px; color: var(--muted); }
+.kanto-app[data-phone=false] .answer-actions button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .answer-actions button svg { width: 14px; height: 14px; }
+/* Full view of a file read: the mock's code panel with the file name, line numbers and an exact copy. */
+.kanto-app[data-phone=false] .transcript-tool .transcript-read { margin: 6px 0 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); min-width: 0; }
+.kanto-app[data-phone=false] .transcript-read-head { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 6px 0 10px; border-bottom: 1px solid var(--line); font-size: var(--text-small); color: var(--text); }
+.kanto-app[data-phone=false] .transcript-read-head > svg { flex: none; width: 16px; height: 16px; }
+.kanto-app[data-phone=false] .transcript-read-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono-font); }
+.kanto-app[data-phone=false] .transcript-read-head .copy-button { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: var(--text-caption); cursor: pointer; }
+.kanto-app[data-phone=false] .transcript-read-head .copy-button:hover { background: var(--hover); color: var(--text); }
+.kanto-app[data-phone=false] .transcript-read-head .copy-button svg { width: 14px; height: 14px; }
+.kanto-app[data-phone=false] .transcript-read-body { max-height: 32rem; overflow: auto; padding: 8px 0; font: 12px/1.65 var(--mono-font); color: var(--secondary); }
+.kanto-app[data-phone=false] .transcript-read-line { display: flex; min-width: max-content; min-height: 1.65em; }
+.kanto-app[data-phone=false] .transcript-read-gutter { flex: none; min-width: 3.5em; padding-right: 1em; color: var(--muted); text-align: right; user-select: none; font-variant-numeric: tabular-nums; }
+.kanto-app[data-phone=false] .transcript-read-line code { font: inherit; white-space: pre; background: transparent; }
+.kanto-app[data-phone=false] .transcript-read-empty { padding: 8px 12px; color: var(--muted); font-size: var(--text-small); }
+.kanto-app[data-phone=false] .transcript-tool .tool-output-note { margin: 0 0 4px; color: var(--muted); font-size: var(--text-small); }
+/* A spawned agent: its row opens the agent in the Subagents panel. */
+.kanto-app[data-phone=false] .work-card .tool-head:is(div) { cursor: default; }
+.kanto-app[data-phone=false] .work-card .tool-head:is(div):hover { background: none; color: var(--secondary); }
+.kanto-app[data-phone=false] .work-card .tool-summary { display: block; }
+.kanto-app[data-phone=false] .work-card .tool-dim { color: var(--muted); }
+.kanto-app[data-phone=false] .work-card .tool-tag { display: inline-flex; align-items: center; height: 18px; margin-left: 8px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font: 500 10px/1 var(--mono-font); letter-spacing: .02em; vertical-align: 1px; white-space: nowrap; }
+.kanto-app[data-phone=false] .work-card .tool-open { display: inline-flex; color: var(--muted); }
+.kanto-app[data-phone=false] .work-card .spawned-agent-open:active { background: var(--hover); }
+.kanto-app[data-phone=false] .work-card .tool-head:hover .tool-open { color: var(--text); }
+.kanto-app[data-phone=false] .work-card .tool-duration { min-width: 3ch; text-align: right; }
+.kanto-app[data-phone=false] .work-note { margin: 0 0 6px 28px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+.run-notice-action[aria-busy=true] { cursor: wait; }
+
+.kanto-app[data-phone=false] .chat-message-column > .new-divider { margin-block: 16px 12px; }
+.run-notice-meta { color: var(--kanto-text-muted); font-size: 12px; }
+.run-notice-action[aria-pressed=true] { border-color: var(--kanto-accent); color: var(--kanto-text-primary); }
+.run-notice-action:disabled { cursor: default; opacity: .6; }
+.limit-reset-time { font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.limit-choices { flex: 0 0 100%; border: 1px solid var(--kanto-border); border-radius: 8px; background: var(--kanto-panel); }
+.limit-account-popover {
+  position: fixed; inset: auto; position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  margin: 6px; padding: 0; inline-size: max-content; max-inline-size: min(24rem, calc(100vw - 24px));
+  max-block-size: min(23rem, 50dvh); overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--kanto-border); border-radius: 8px;
+  background: var(--kanto-panel); color: var(--kanto-text-primary); font: inherit;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .2);
+}
+.limit-account-popover .limit-choices { min-inline-size: min(13rem, 100%); border: 0; border-radius: 0; }
+.limit-account-popover button { overflow-wrap: anywhere; }
+.kanto-app[data-phone=true] .limit-choices button { min-height: 44px; }
+.kanto-app[data-phone=true] :is(.codemode-call,.work-card) { width:100%; min-width:0; color:var(--kanto-text-secondary); font-size:13px; }
+.kanto-app[data-phone=true] :is(.codemode-call,.work-card) .tool-head { display:flex; align-items:center; gap:8px; text-align:left; width:100%; min-height:44px; padding:4px; }
+.kanto-app[data-phone=true] :is(.codemode-call,.work-card) .tool-head > :not(.tool-summary) { flex:none; }
+.kanto-app[data-phone=true] :is(.codemode-call,.work-card) .tool-summary { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kanto-app[data-phone=true] .work-card .tool-tag { display:none; }
+.kanto-app[data-phone=true] .work-card .tool-status { color: var(--kanto-text-muted); font-size: 12px; }
+.kanto-app[data-phone=true] .codemode-card { margin-inline-start:0; }
+.kanto-app[data-phone=true] .codemode-card .copy-button { min-width:32px; min-height:32px; justify-content:center; }
+.kanto-app[data-phone=true] .codemode-code { display:grid; grid-template-columns:minmax(0, 1fr) 42px; }
+.kanto-app[data-phone=true] .codemode-code pre { grid-column:1; grid-row:1; min-width:0; }
+.kanto-app[data-phone=true] .codemode-code > .copy-button { position:static; grid-column:2; grid-row:1; justify-self:center; align-self:start; margin-top:4px; }
+.kanto-app[data-phone=true] .codemode-call .tool-failed { color:var(--kanto-danger); }
+
+.kanto-app[data-phone=true] .user-bubble.sent-bubble { align-self:flex-end; max-width:90%; }
+.kanto-app[data-phone=true] .sent-context { flex-wrap:wrap; white-space:normal; gap:2px 6px; }
+.kanto-app[data-phone=true] .sent-context-quote { display:flex; overflow-wrap:anywhere; }
+.kanto-app[data-phone=true] .sent-context-note { max-width:100%; }
+
+.kanto-app[data-phone=false] .work-card .tool-summary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kanto-app[data-phone=true] .sent-context-text { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
+
+/* One state slot for the agent switcher and retained agent rows. */
+.agent-lead { flex:none; width:16px; height:16px; display:inline-grid; place-items:center; color:var(--kanto-text-muted); }
+.agent-lead-spin { width:12px; height:12px; border:1.5px solid var(--kanto-border); border-top-color:currentColor; border-radius:50%; animation:agent-lead-spin .8s linear infinite; }
+@keyframes agent-lead-spin { to { transform:rotate(360deg); } }
+.agent-lead-dot { width:6px; height:6px; border-radius:50%; background:var(--kanto-accent); }
+[data-agent-working=false] .agent-transcript-role { color:var(--kanto-text-muted); }
+.spawned-agent-open > .tool-open:empty { display:none; }
+
+/* A prompt reminder: a quiet line under your message that opens to the text it sent. */
+.chat-transcript .reminder-line { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; margin-top: 4px; }
+.chat-transcript .reminder-toggle { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--kanto-text-muted); font: inherit; font-size: 12.5px; }
+.chat-transcript button.reminder-toggle { cursor: pointer; }
+.chat-transcript button.reminder-toggle:hover { background: var(--kanto-hover); }
+.chat-transcript button.reminder-toggle:focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 2px; }
+.chat-transcript .reminder-label { overflow: hidden; color: var(--kanto-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.chat-transcript button.reminder-toggle:hover .reminder-label { color: var(--kanto-text-primary); }
+.chat-transcript .reminder-chevron { display: inline-grid; transition: transform 160ms ease; }
+.chat-transcript .reminder-chevron svg { width: 13px; height: 13px; }
+.chat-transcript .reminder-chevron.open { transform: rotate(180deg); }
+.chat-transcript .reminder-line > .kanto-collapse { align-self: stretch; display: flex; justify-content: flex-end; }
+.chat-transcript .reminder-text { max-width: min(560px, 100%); padding: 2px 8px 4px; color: var(--kanto-text-secondary); font-size: 12.5px; line-height: 1.5; text-align: left; }
+.chat-transcript .reminder-text p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kanto-app[data-phone=true] .chat-transcript .reminder-toggle { min-height: 44px; font-size: 13px; }
+/* Phone: the opened text is one full-width muted block, so it never jumps with the line's length. */
+.kanto-app[data-phone=true] .chat-transcript .reminder-text { max-width: none; padding: 2px 0 6px; font-size: 13px; }
+/* One quiet line where a send couldn't go: an icon, a few words, one button (mock transcript/RunNotice.svelte). */
+.run-notice { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 20px; color: var(--kanto-text-secondary); font-size: 13px; line-height: 20px; }
+.run-notice-icon { flex: none; display: inline-grid; place-items: center; width: 16px; height: 24px; color: var(--kanto-text-muted); }
+.run-notice-body { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; min-height: 24px; }
+.run-notice-text { min-width: 0; max-width: 100%; color: var(--kanto-text-primary); }
+.run-notice[data-type=failed] .run-notice-icon { color: var(--kanto-danger); }
+.run-notice-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.run-notice-action { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border: 1px solid var(--kanto-border); border-radius: 6px; background: transparent; color: var(--kanto-text-secondary); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.run-notice-action:hover, .run-notice-action:focus-visible { outline: 0; background: var(--kanto-hover); color: var(--kanto-text-primary); }
+.kanto-app[data-phone=true] .run-notice { font-size: 15px; }
+.kanto-app[data-phone=true] .run-notice-icon { height: 32px; }
+.kanto-app[data-phone=true] .run-notice-body { min-height: 32px; }
+.kanto-app[data-phone=true] .run-notice-action { height: 32px; padding: 0 12px; font-size: 14px; }

@@ -1,0 +1,30 @@
+//! Shared presentation semantics consumed by graphical and terminal renderers.
+
+pub mod access;
+pub mod agents;
+pub mod appearance;
+pub mod bot_face;
+pub mod connection_methods;
+pub mod connectors;
+pub mod diffs;
+pub mod extensions;
+pub mod mcp;
+pub mod owner_password;
+pub mod pools;
+pub mod provider_accounts;
+pub mod relative_time;
+pub mod resets;
+pub mod row_status;
+pub mod runtime_selection;
+pub mod saved_files;
+pub mod scope_label;
+pub mod secrets;
+pub mod skills;
+pub mod subagent_bar;
+pub mod syntax;
+pub mod tool_output;
+pub mod tool_policy;
+pub mod tool_summary;
+pub mod tool_views;
+pub mod tools;
+pub mod usage;

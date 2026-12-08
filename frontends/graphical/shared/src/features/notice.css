@@ -1,0 +1,18 @@
+/* The one notice, loaded by features::notice itself rather than through the
+   generated Tailwind sheet. The region holds no box of its own; the phone
+   banner inside it is the only thing that takes the pointer. */
+.kanto-notice-region { position:fixed; inset:0 auto auto 0; width:0; height:0; z-index:9000; }
+/* Wide window: the toast sits in one spot on every screen, centred just
+   under the title row so it never covers the composer, and above any sheet
+   or dialog. It drops in, and lifts away on its way out. Its look is the
+   mock's (desktop/controls.css .toast). */
+.kanto-toast { position:fixed; top:56px; left:50%; display:flex; align-items:center; gap:10px; width:max-content; max-width:min(520px,calc(100vw - 32px)); padding:8px 12px; border:1px solid var(--kanto-border); border-radius:6px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 6px 20px rgb(0 0 0 / .16); font-size:12px; line-height:1.4; z-index:9000; pointer-events:none; transform:translateX(-50%); animation:kanto-toast-in 160ms var(--kanto-ease-out) backwards; transition:opacity 120ms var(--kanto-ease-in),transform 120ms var(--kanto-ease-in); }
+.kanto-toast > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kanto-toast[data-phase="leaving"] { opacity:0; transform:translate(-50%,-8px); }
+@keyframes kanto-toast-in { from { opacity:0; transform:translate(-50%,-8px); } }
+/* Phone: a banner slides down from the top like a notification, and back up
+   on its way out. A drag sets its own transform inline. */
+.kanto-notice-banner { position:fixed; top:calc(env(safe-area-inset-top,0px) + 8px); left:16px; right:16px; z-index:9000; max-width:420px; margin-inline:auto; padding:12px 14px; border:1px solid var(--kanto-border); border-radius:14px; background:var(--kanto-raised); color:var(--kanto-text-primary); box-shadow:0 4px 16px var(--kanto-notice-shadow); pointer-events:auto; touch-action:none; user-select:none; -webkit-user-select:none; animation:kanto-notice-in 240ms var(--kanto-ease-out) backwards; transition:transform 180ms var(--kanto-ease-in),opacity 180ms var(--kanto-ease-in); }
+.kanto-notice-banner[data-phase="leaving"] { transform:translateY(-100%); opacity:0; }
+.kanto-notice-banner p { margin:0; font-size:13px; line-height:1.4; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; }
+@keyframes kanto-notice-in { from { transform:translateY(-100%); opacity:0; } }

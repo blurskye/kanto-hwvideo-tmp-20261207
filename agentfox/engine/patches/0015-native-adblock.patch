@@ -1,0 +1,2640 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f7469493a0..c79b946577 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -81,6 +81,28 @@ dependencies = [
+  "viaduct-dev",
+ ]
+ 
++[[package]]
++name = "agentfox-adblock"
++version = "0.1.0"
++dependencies = [
++ "adblock",
++ "base64 0.22.1",
++ "rustc-hash 1.999.999",
++ "serde_json",
++]
++
++[[package]]
++name = "agentfox_shields"
++version = "0.1.0"
++dependencies = [
++ "adblock",
++ "agentfox-adblock",
++ "nserror",
++ "nsstring",
++ "thin-vec",
++ "xpcom",
++]
++
+ [[package]]
+ name = "aho-corasick"
+ version = "1.1.0"
+@@ -2884,6 +2906,7 @@ dependencies = [
+  "aa-stroke",
+  "abridged_certs",
+  "adblock",
++ "agentfox_shields",
+  "app_collator_glue",
+  "audio_thread_priority",
+  "audioipc2-client",
+diff --git a/browser/base/content/agentfox-shields-private/shield.svg b/browser/base/content/agentfox-shields-private/shield.svg
+new file mode 100644
+index 0000000000..32eb366f6f
+--- /dev/null
++++ b/browser/base/content/agentfox-shields-private/shield.svg
+@@ -0,0 +1,4 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
++  <path d="M8 1.25 14 3.5v4.25c0 3.33-2.34 5.67-6 7-3.66-1.33-6-3.67-6-7V3.5z" fill="none" stroke="context-fill" stroke-width="1.5" stroke-linejoin="round"/>
++  <path d="m5 7 3-2 3 2-3 4z" fill="context-fill"/>
++</svg>
+diff --git a/browser/base/content/agentfox-shields-private/shields.css b/browser/base/content/agentfox-shields-private/shields.css
+new file mode 100644
+index 0000000000..b27f636c63
+--- /dev/null
++++ b/browser/base/content/agentfox-shields-private/shields.css
+@@ -0,0 +1,119 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#agentfox-shields-button {
++  list-style-image: url("chrome://agentfoxshields/content/shield.svg");
++}
++#agentfox-shields-button[protection-on] {
++  --toolbarbutton-icon-fill: var(--toolbarbutton-icon-fill-attention, AccentColor);
++}
++#agentfox-shields-body {
++  box-sizing: border-box;
++  inline-size: min(360px, 90vw);
++  padding: 14px;
++  color: var(--arrowpanel-color, CanvasText);
++  background: var(--arrowpanel-background, Canvas);
++  border-radius: var(--arrowpanel-border-radius, 12px);
++  font: menu;
++}
++#agentfox-shields-header {
++  display: grid;
++  grid-template-columns: 24px 1fr auto;
++  align-items: center;
++  gap: 12px;
++}
++#agentfox-shields-favicon {
++  inline-size: 24px;
++  block-size: 24px;
++}
++#agentfox-shields-title {
++  overflow-wrap: anywhere;
++}
++#agentfox-shields-domain {
++  font-size: 1.25em;
++}
++#agentfox-shields-count {
++  margin-block: 16px 10px;
++  border-radius: 14px;
++  padding: 14px 8px;
++  text-align: center;
++  font-weight: 600;
++  background: color-mix(in srgb, var(--arrowpanel-background, Canvas) 89%, var(--arrowpanel-color, CanvasText));
++}
++#agentfox-shields-summary {
++  list-style: none;
++  cursor: pointer;
++  display: flex;
++  gap: 8px;
++  align-items: center;
++  padding-block: 8px;
++}
++#agentfox-shields-chevron {
++  margin-inline-start: auto;
++  inline-size: 0.45em;
++  block-size: 0.45em;
++  border-inline-end: 1px solid;
++  border-block-end: 1px solid;
++  rotate: 45deg;
++}
++#agentfox-shields-advanced[open] #agentfox-shields-chevron {
++  rotate: 225deg;
++}
++.agentfox-shields-row {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++  padding-block: 5px;
++}
++#agentfox-shields-body input[role="switch"] {
++  appearance: none;
++  inline-size: 2.7em;
++  block-size: 1.5em;
++  border-radius: 2em;
++  border: 1px solid GrayText;
++  background: color-mix(in srgb, Canvas 75%, CanvasText);
++  cursor: pointer;
++  position: relative;
++  margin: 0;
++}
++#agentfox-shields-body #agentfox-shields-toggle {
++  font-size: 1.45em;
++}
++#agentfox-shields-body input[role="switch"]::before {
++  content: "";
++  position: absolute;
++  inset-block: 0.16em;
++  inset-inline-start: 0.16em;
++  aspect-ratio: 1;
++  border-radius: 50%;
++  background: CanvasText;
++}
++#agentfox-shields-body input[type="checkbox"]:checked {
++  background: AccentColor;
++}
++#agentfox-shields-body input[type="checkbox"]:checked::before {
++  inset-inline-start: auto;
++  inset-inline-end: 0.16em;
++  background: AccentColorText;
++}
++#agentfox-shields-body input:disabled {
++  opacity: 0.55;
++  cursor: default;
++}
++#agentfox-shields-breakdown, #agentfox-shields-log-title, #agentfox-shields-note, #agentfox-shields-footer {
++  color: color-mix(in srgb, var(--arrowpanel-background, Canvas) 32%, var(--arrowpanel-color, CanvasText));
++  font-size: 0.92em;
++}
++#agentfox-shields-log {
++  margin: 4px 0 8px;
++  padding-inline-start: 16px;
++  max-block-size: 128px;
++  overflow: auto;
++  overflow-wrap: anywhere;
++}
++#agentfox-shields-footer, #agentfox-shields-note {
++  text-align: center;
++  padding-block-start: 10px;
++}
+diff --git a/browser/base/content/browser-init.js b/browser/base/content/browser-init.js
+index 0aa4baea8e..6d771e31a4 100644
+--- a/browser/base/content/browser-init.js
++++ b/browser/base/content/browser-init.js
+@@ -798,6 +798,20 @@ var gBrowserInit = {
+       document.documentElement.setAttribute("sessionrestored", "true");
+     });
+ 
++    try {
++      ChromeUtils.importESModule(
++        "chrome://agentfoxshields/content/AgentFoxShields.sys.mjs"
++      ).AgentFoxShields.trackWindow(window);
++      const gfx = Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo);
++      if (!gfx.isHeadless) {
++        ChromeUtils.importESModule(
++          "chrome://agentfoxshields/content/AgentFoxShieldsUI.sys.mjs"
++        ).mountShields(window);
++      }
++    } catch (error) {
++      console.error("AgentFox Shields failed to initialize browser chrome", error);
++    }
++
+     this.delayedStartupFinished = true;
+     _resolveDelayedStartup();
+     Services.obs.notifyObservers(window, "browser-delayed-startup-finished");
+diff --git a/browser/base/jar.mn b/browser/base/jar.mn
+index dd0f873535..0457c75bad 100644
+--- a/browser/base/jar.mn
++++ b/browser/base/jar.mn
+@@ -3,6 +3,14 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ browser.jar:
+ %  content browser %content/browser/ contentaccessible=yes
++%  content agentfoxshields %content/agentfox-shields/
++        content/agentfox-shields/shield.svg (content/agentfox-shields-private/shield.svg)
++        content/agentfox-shields/shields.css (content/agentfox-shields-private/shields.css)
++        content/agentfox-shields/AgentFoxShields.sys.mjs (../components/adblock/AgentFoxShields.sys.mjs)
++        content/agentfox-shields/AgentFoxShieldsChild.sys.mjs (../components/adblock/AgentFoxShieldsChild.sys.mjs)
++        content/agentfox-shields/AgentFoxShieldsParent.sys.mjs (../components/adblock/AgentFoxShieldsParent.sys.mjs)
++        content/agentfox-shields/AgentFoxShieldsPolicy.sys.mjs (../components/adblock/AgentFoxShieldsPolicy.sys.mjs)
++        content/agentfox-shields/AgentFoxShieldsUI.sys.mjs (../components/adblock/AgentFoxShieldsUI.sys.mjs)
+ 
+         content/browser/aboutDialog-appUpdater.js     (content/aboutDialog-appUpdater.js)
+ *       content/browser/aboutDialog.xhtml                    (content/aboutDialog.xhtml)
+diff --git a/browser/components/adblock/AgentFoxShields.sys.mjs b/browser/components/adblock/AgentFoxShields.sys.mjs
+new file mode 100644
+index 0000000000..70d4ee498e
+--- /dev/null
++++ b/browser/components/adblock/AgentFoxShields.sys.mjs
+@@ -0,0 +1,690 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import {
++  effectiveLevel, SHIELDS_LEVELS, ShieldsJournal,
++} from "chrome://agentfoxshields/content/AgentFoxShieldsPolicy.sys.mjs";
++
++const CHANGE = "agentfox-shields-changed";
++const SITE_PREF = "agentfox.shields.sitePolicies";
++const MAX_ENGINE = 64 * 1024 * 1024;
++const MAX_SITES = 512;
++const MAX_RULES = 512;
++const ACTOR = "AgentFoxShields";
++const RETRY_MS = 30_000;
++const idle = () => new Promise(resolve => ChromeUtils.idleDispatch(resolve, { timeout: 250 }));
++const CP = Ci.nsIContentPolicy;
++const TYPES = new Map([
++  [CP.TYPE_DOCUMENT, "document"],
++  [CP.TYPE_SUBDOCUMENT, "subdocument"],
++  [CP.TYPE_SCRIPT, "script"],
++  [CP.TYPE_IMAGE, "image"],
++  [CP.TYPE_IMAGESET, "image"],
++  [CP.TYPE_STYLESHEET, "stylesheet"],
++  [CP.TYPE_OBJECT, "object"],
++  [CP.TYPE_FONT, "font"],
++  [CP.TYPE_MEDIA, "media"],
++  [CP.TYPE_FETCH, "xmlhttprequest"],
++  [CP.TYPE_XMLHTTPREQUEST, "xmlhttprequest"],
++  [CP.TYPE_WEBSOCKET, "websocket"],
++  [CP.TYPE_BEACON, "beacon"],
++  [CP.TYPE_PING, "ping"],
++  [CP.TYPE_CSP_REPORT, "csp_report"],
++  [CP.TYPE_SPECULATIVE, "speculative"],
++  [CP.TYPE_WEB_MANIFEST, "web_manifest"],
++  [CP.TYPE_DTD, "xml_dtd"],
++  [CP.TYPE_XSLT, "xslt"],
++]);
++
++export { CHANGE as SHIELDS_CHANGE };
++
++function http(uri) {
++  return uri && (uri.schemeIs("http") || uri.schemeIs("https"));
++}
++
++function host(uri) {
++  return http(uri) ? uri.asciiHost.toLowerCase().replace(/\.$/, "") : null;
++}
++
++export function shieldsSite(value) {
++  if (typeof value !== "string" || !value.length || value.length > 2048 ||
++      /[\s@]/u.test(value)) {
++    throw new TypeError("Expected an HTTP(S) URL or hostname");
++  }
++  const uri = Services.io.newURI(value.includes("://") ? value : "https://" + value);
++  const name = host(uri);
++  if (!name || name.length > 253) {
++    throw new TypeError("Expected an HTTP(S) URL or hostname");
++  }
++  return name;
++}
++
++function webPrincipal(principal) {
++  // Null principals can carry a content precursor for sandboxed/data/blob
++  // documents. Never inherit an authority from chrome or an extension.
++  const origin = principal?.isNullPrincipal ? principal.precursorPrincipal : principal;
++  const uri = origin?.isContentPrincipal ? origin.URI : null;
++  return http(uri) ? uri : null;
++}
++
++function webDocument(global) {
++  const uri = global?.documentURI;
++  if (http(uri)) {
++    return webPrincipal(global.documentPrincipal) ? uri : null;
++  }
++  if (uri && ["blob", "data", "file", "about"].some(scheme => uri.schemeIs(scheme)) &&
++      (!uri.schemeIs("about") || /^about:(blank|srcdoc)([?#]|$)/.test(uri.spec))) {
++    return webPrincipal(global.documentPrincipal);
++  }
++  return null;
++}
++
++function policyKey(browser) {
++  return browser?.permanentKey ?? null;
++}
++
++function privateWindow(browser) {
++  return browser?.browsingContext?.usePrivateBrowsing ?? false;
++}
++
++function initializeNative() {
++  return Cc["@agentfox/shields;1"].createInstance(Ci.nsIAgentFoxShields);
++}
++
++class Shields {
++  #tabs = new WeakMap();
++  #overrides = new WeakMap();
++  #nonOffTabs = 0;
++  #tabFinalizer = new FinalizationRegistry(() => {
++    this.#nonOffTabs--;
++    this.#changed();
++  });
++  #sites = new Map();
++  #privateSites = new Map();
++  #enabledSites = 0;
++  #privateEnabledSites = 0;
++  #session = null;
++  #account = "off";
++  #cosmetic = true;
++  #scriptlets = false;
++  #annoyances = null;
++  #rules = [];
++  #native = null;
++  #listState = new Map();
++  #loadedTiers = new Set();
++  #listRetry = new Map();
++  #browsers = new Map();
++  #windows = new WeakSet();
++  #browserFinalizer = new FinalizationRegistry(id => {
++    if (!this.#browsers.get(id)?.deref()) {
++      this.#browsers.delete(id);
++    }
++  });
++  #observing = false;
++  #actorsRegistered = false;
++  #actors = new Set();
++  #refreshTimer = null;
++  #eventTokens = 20;
++  #eventWindow = 0;
++  #eventSink = null;
++  #listsSink = null;
++
++  constructor() {
++    try {
++      const values = JSON.parse(Services.prefs.getStringPref(SITE_PREF, "[]"));
++      for (const [site, level] of values.slice(0, MAX_SITES)) {
++        if (SHIELDS_LEVELS.includes(level)) {
++          this.#sites.set(shieldsSite(site), level);
++        }
++      }
++      this.#enabledSites = [...this.#sites.values()].filter(level => level !== "off").length;
++    } catch {
++      this.#sites.clear();
++    }
++    Services.obs.addObserver(this, "last-pb-context-exited");
++    this.#changed();
++  }
++
++  observe(subject, topic) {
++    if (topic === "last-pb-context-exited") {
++      this.#privateSites.clear();
++      this.#privateEnabledSites = 0;
++      this.#changed();
++      return;
++    }
++    if (topic === "http-on-modify-request") {
++      try {
++        this.#request(subject.QueryInterface(Ci.nsIHttpChannel));
++      } catch (error) {
++        // Dead contexts, invalid URI/redirect and classification failures are fail-open.
++        // Do not log potentially sensitive request URLs or generate per-request console spam.
++      }
++    }
++  }
++
++  #changed() {
++    const active = this.#nonOffTabs > 0 || this.#enabledSites > 0 ||
++      this.#privateEnabledSites > 0 || (this.#session ?? this.#account) !== "off";
++    const observe = active && !!this.#native && (this.#loadedTiers.size > 0 || this.#rules.length > 0);
++    if (observe !== this.#observing) {
++      this.#observing = observe;
++      if (observe) {
++        Services.obs.addObserver(this, "http-on-modify-request");
++      } else {
++        Services.obs.removeObserver(this, "http-on-modify-request");
++      }
++    }
++    if (observe && (this.#cosmetic || this.#scriptlets) && !this.#actorsRegistered) {
++      ChromeUtils.registerWindowActor(ACTOR, {
++        parent: { esModuleURI: "chrome://agentfoxshields/content/AgentFoxShieldsParent.sys.mjs" },
++        child: {
++          esModuleURI: "chrome://agentfoxshields/content/AgentFoxShieldsChild.sys.mjs",
++          events: {
++            DOMDocElementInserted: { capture: true },
++            pageshow: { capture: true },
++            pagehide: { capture: true, createActor: false },
++          },
++        },
++        allFrames: true,
++        matches: ["http://*/*", "https://*/*"],
++      });
++      this.#actorsRegistered = true;
++    }
++    if (observe && this.#actorsRegistered) {
++      // Existing documents may predate registration (first enable from the UI).
++      const queue = [];
++      for (const win of Services.wm.getEnumerator("navigator:browser")) {
++        for (const browser of win.gBrowser?.browsers ?? []) {
++          if (queue.length < 256 && browser.browsingContext) {
++            queue.push(browser.browsingContext);
++          }
++        }
++      }
++      for (let i = 0; i < queue.length; i++) {
++        const context = queue[i];
++        const wgp = context.currentWindowGlobal;
++        if (http(wgp?.documentURI)) {
++          try {
++            this.#actors.add(wgp.getActor(ACTOR));
++          } catch {}
++        }
++        for (const child of context.children) {
++          if (queue.length < 256) {
++            queue.push(child);
++          }
++        }
++      }
++    }
++    for (const actor of this.#actors) {
++      try {
++        actor.sendAsyncMessage("Shields:Refresh");
++      } catch {
++        this.#actors.delete(actor);
++      }
++    }
++    this.#notify();
++  }
++
++  #notify() {
++    if (this.#refreshTimer !== null) {
++      return;
++    }
++    this.#refreshTimer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
++    this.#refreshTimer.initWithCallback(() => {
++      this.#refreshTimer = null;
++      Services.obs.notifyObservers(null, CHANGE);
++    }, 100, Ci.nsITimer.TYPE_ONE_SHOT);
++  }
++
++  #rememberBrowser(browser) {
++    const id = browser?.browsingContext?.browserId ?? browser?.browserId;
++    if (id && this.#browsers.get(id)?.deref() !== browser) {
++      this.#browsers.set(id, new WeakRef(browser));
++      this.#browserFinalizer.register(browser, id);
++    }
++    return browser;
++  }
++
++  trackWindow(window) {
++    if (this.#windows.has(window) || !window.gBrowser) {
++      return;
++    }
++    this.#windows.add(window);
++    const tabs = window.gBrowser;
++    for (const browser of tabs.browsers) {
++      if (browser.isConnected && browser.browsingContext) {
++        this.#rememberBrowser(browser);
++      }
++    }
++    const listener = {
++      onLocationChange: (browser, progress, _request, _uri, flags) => {
++        if (!progress.isTopLevel || (flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
++          return;
++        }
++        this.#rememberBrowser(browser);
++        const journal = this.#journal(browser, false);
++        if (journal) {
++          journal.resetPage();
++          this.#notify();
++        }
++        this.#requestTier(this.#tier(this.#level(browser, host(browser.currentURI))));
++      },
++    };
++    tabs.addTabsProgressListener(listener);
++    window.addEventListener("unload", () => tabs.removeTabsProgressListener(listener), { once: true });
++  }
++
++  #tier(level) {
++    if (level === "off") {
++      return 0;
++    }
++    // An explicit annoyances opt-in layers those lists onto either level.
++    if (this.#annoyances ?? level === "aggressive") {
++      return level === "aggressive" ? 4 : 3;
++    }
++    return level === "aggressive" ? 2 : 1;
++  }
++
++  #siteMap(browser) {
++    return privateWindow(browser) ? this.#privateSites : this.#sites;
++  }
++
++  #level(browser, site, isPrivate = false) {
++    const key = policyKey(browser);
++    const sites = isPrivate ? this.#privateSites : this.#siteMap(browser);
++    return effectiveLevel(
++      key ? this.#overrides.get(key) : null,
++      sites.get(site),
++      this.#session,
++      this.#account
++    );
++  }
++
++  policy(browser = null, site = host(browser?.currentURI)) {
++    const key = policyKey(this.#rememberBrowser(browser));
++    const level = this.#level(browser, site);
++    return {
++      level, site,
++      contextLevel: key ? this.#overrides.get(key) ?? null : null,
++      siteLevel: this.#siteMap(browser).get(site) ?? null,
++      sessionLevel: this.#session,
++      accountLevel: this.#account,
++      cosmetic: this.#cosmetic,
++      scriptlets: this.#scriptlets,
++      annoyances: this.#annoyances ?? level === "aggressive",
++      lists: this.#listState.get(this.#tier(level) || 1) ?? "missing",
++      customRules: this.#rules.length,
++    };
++  }
++
++  setPolicy({ scope, browser, site = host(browser?.currentURI), level, accountLevel, annoyances }) {
++    if (level !== undefined && level !== null && !SHIELDS_LEVELS.includes(level)) {
++      throw new TypeError("Unknown Shields level");
++    }
++    if (annoyances !== undefined && annoyances !== null && typeof annoyances !== "boolean") {
++      throw new TypeError("annoyances must be boolean or null");
++    }
++    if (accountLevel !== undefined &&
++        (scope !== "session" || !SHIELDS_LEVELS.includes(accountLevel))) {
++      throw new TypeError("Invalid account default");
++    }
++    if (scope === "site") {
++      const sites = this.#siteMap(browser);
++      if (!site) {
++        throw new TypeError("A site is required");
++      }
++      const wasOn = sites.has(site) && sites.get(site) !== "off";
++      if (level === null) {
++        sites.delete(site);
++      } else if (level !== undefined) {
++        if (!sites.has(site) && sites.size >= MAX_SITES) {
++          throw new RangeError("Site policy limit reached");
++        }
++        sites.set(site, level);
++      }
++      const delta = Number(sites.has(site) && sites.get(site) !== "off") - Number(wasOn);
++      if (sites === this.#sites) {
++        this.#enabledSites += delta;
++        Services.prefs.setStringPref(SITE_PREF, JSON.stringify([...sites]));
++      } else {
++        this.#privateEnabledSites += delta;
++      }
++    } else if (scope === "context") {
++      const key = policyKey(browser);
++      if (!key) {
++        throw new TypeError("A tab context is required");
++      }
++      if (level !== undefined) {
++        const wasOn = this.#overrides.has(key) && this.#overrides.get(key) !== "off";
++        if (wasOn) {
++          this.#tabFinalizer.unregister(key);
++          this.#nonOffTabs--;
++        }
++        if (level === null) {
++          this.#overrides.delete(key);
++        } else {
++          this.#overrides.set(key, level);
++          if (level !== "off") {
++            this.#nonOffTabs++;
++            this.#tabFinalizer.register(key, null, key);
++          }
++        }
++      }
++    } else if (scope === "session") {
++      if (level !== undefined) {
++        this.#session = level;
++      }
++      if (accountLevel !== undefined) {
++        this.#account = accountLevel;
++      }
++    } else {
++      throw new TypeError("Unknown Shields scope");
++    }
++    if (annoyances !== undefined) {
++      this.#annoyances = annoyances;
++    }
++    this.#changed();
++    this.#requestTier(this.#tier(this.#level(browser, site)), true);
++    if (scope === "session") {
++      this.#maybeRequestLists();
++    }
++    return this.policy(browser, site);
++  }
++
++  #requestTier(tier, explicit = false) {
++    if (!this.#listsSink || !tier) {
++      return;
++    }
++    const state = this.#listState.get(tier);
++    const now = ChromeUtils.now();
++    if (state === "ready" || state === "pending" ||
++        (!explicit && now < (this.#listRetry.get(tier) ?? 0))) {
++      return;
++    }
++    this.#listRetry.set(tier, now + RETRY_MS);
++    this.#listState.set(tier, "pending");
++    this.#listsSink(tier);
++    this.#notify();
++  }
++
++  #maybeRequestLists() {
++    this.#requestTier(this.#tier(this.#session ?? this.#account));
++    for (const sites of [this.#sites, this.#privateSites]) {
++      for (const level of new Set(sites.values())) {
++        this.#requestTier(this.#tier(level));
++      }
++    }
++  }
++
++  setListsSink(sink) {
++    this.#listsSink = sink;
++    if (!sink) {
++      for (const [tier, state] of this.#listState) {
++        if (state === "pending") {
++          this.#listState.delete(tier);
++        }
++      }
++    }
++    this.#maybeRequestLists();
++  }
++
++  listsUnavailable(tier) {
++    this.#listState.set(tier, "error");
++    this.#listRetry.set(tier, ChromeUtils.now() + RETRY_MS);
++    this.#notify();
++  }
++
++  setCosmetic(enabled) {
++    this.#cosmetic = enabled;
++    this.#changed();
++    return { enabled };
++  }
++
++  setScriptlets(enabled) {
++    this.#scriptlets = enabled;
++    this.#changed();
++    return { enabled };
++  }
++
++  setEvents(sink) {
++    this.#eventSink = sink;
++  }
++
++  engineFormat() {
++    const native = this.#native ??= initializeNative();
++    return native.format;
++  }
++
++  async loadEngine(path, digest, tier, partial) {
++    if (!PathUtils.isAbsolute(path) || path.length > 4096 ||
++        typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) {
++      throw new TypeError("Expected an absolute engine path and SHA-256 digest");
++    }
++    const bytes = await IOUtils.read(path, { maxBytes: MAX_ENGINE + 1 });
++    if (!bytes.length || bytes.length > MAX_ENGINE) {
++      throw new RangeError("Invalid serialized engine size");
++    }
++    const hasher = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
++    hasher.initWithString("sha256");
++    // IOUtils already reads off-thread. Keep bounded hashing work per turn
++    // and yield before the single (indexed) deserialize on the handle's thread.
++    const chunk = 1024 * 1024;
++    for (let offset = 0; offset < bytes.length; offset += chunk) {
++      const part = bytes.subarray(offset, offset + chunk);
++      hasher.update(part, part.length);
++      if ((offset / chunk) % 4 === 3) {
++        await idle();
++      }
++    }
++    const actual = Array.from(hasher.finish(false), b =>
++      b.charCodeAt(0).toString(16).padStart(2, "0")).join("");
++    if (actual !== digest) {
++      throw new Error("Serialized engine integrity check failed");
++    }
++    await idle();
++    const native = this.#native ??= initializeNative();
++    if (!native.load(bytes, tier)) {
++      throw new Error("Incompatible serialized engine");
++    }
++    this.#loadedTiers.add(tier);
++    this.#listState.set(tier, partial ? "partial" : "ready");
++    this.#listRetry.set(tier, ChromeUtils.now() + RETRY_MS);
++    this.#changed();
++    return { bytes: bytes.length, sha256: digest };
++  }
++
++  customRules(rules, replace) {
++    if (!Array.isArray(rules) || rules.length > MAX_RULES ||
++        rules.some(rule => typeof rule !== "string" ||
++          !rule.length || rule.length > 2048 || /[\r\n\0]/u.test(rule))) {
++      throw new TypeError("Expected up to 512 single-line blocking rules");
++    }
++    const next = replace ? [...new Set(rules)] : [...new Set([...this.#rules, ...rules])];
++    const data = next.join("\n");
++    if (next.length > MAX_RULES || new TextEncoder().encode(data).length > 65536) {
++      throw new RangeError("Custom rule limit reached");
++    }
++    if (data || this.#native) {
++      const native = this.#native ??= initializeNative();
++      if (!native.setCustomRules(data)) {
++        throw new TypeError("Invalid or unsupported custom rule");
++      }
++    }
++    this.#rules = next;
++    this.#changed();
++    return { count: next.length };
++  }
++
++  getRules() {
++    return { rules: [...this.#rules] };
++  }
++
++  #journal(browser, create = true) {
++    const key = policyKey(browser);
++    if (!key) {
++      return null;
++    }
++    if (!create) {
++      return this.#tabs.get(key);
++    }
++    return this.#tabs.getOrInsertComputed(key, () => new ShieldsJournal());
++  }
++
++  status(browser) {
++    const log = this.#journal(browser, false);
++    return {
++      ...this.policy(browser),
++      ...(log?.counters() ?? { ads: 0, trackers: 0, cosmeticHides: 0, total: 0 }),
++    };
++  }
++
++  blocked(browser, cursor, limit) {
++    return (this.#journal(browser, false) ?? new ShieldsJournal()).page(cursor, limit);
++  }
++
++  recent(browser, limit) {
++    return this.#journal(browser, false)?.recent(limit) ?? [];
++  }
++
++  #request(channel) {
++    const uri = channel.URI;
++    if (!http(uri)) {
++      return;
++    }
++    const info = channel.loadInfo;
++    const external = info.externalContentPolicyType;
++    const loading = info.loadingPrincipal;
++    const triggering = info.triggeringPrincipal;
++    // An allow-list, not a list of internal schemes to exclude. In particular,
++    // HTTP requests from chrome/about pages or extension principals are not web
++    // traffic, even when a normal browser tab happens to own the channel.
++    if (!webPrincipal(triggering) || (loading && !webPrincipal(loading))) {
++      return;
++    }
++    const initiatingWindow = info.innerWindowID
++      ? WindowGlobalParent.getByInnerWindowId(info.innerWindowID)
++      : null;
++    const context = info.targetBrowsingContext ?? info.browsingContext ??
++      info.associatedBrowsingContext ?? initiatingWindow?.browsingContext;
++    if (context && !context.isContent) {
++      return;
++    }
++    const top = context?.top;
++    let browser = this.#rememberBrowser(top?.embedderElement) ??
++      this.#browsers.get(top?.browserId)?.deref();
++    if (!browser && top?.browserId) {
++      // Rare first-load/process-replacement fallback: an embedder may not
++      // be attached yet. Never scan all tabs on the normal request path.
++      for (const window of Services.wm.getEnumerator("navigator:browser")) {
++        browser = Array.from(window.gBrowser?.browsers ?? []).find(candidate =>
++          (candidate.browsingContext?.browserId ?? candidate.browserId) === top.browserId
++        );
++        if (browser) {
++          this.#rememberBrowser(browser);
++          break;
++        }
++      }
++    }
++    const document = external === CP.TYPE_DOCUMENT;
++    const source = webPrincipal(loading) ?? webPrincipal(triggering);
++    // EarlyHintPreloader sets this header and associates the future load's BC
++    // before opening the channel. Its loading principal is the new document.
++    let earlyHint = false;
++    if (!info.innerWindowID && top && !document) {
++      try {
++        earlyHint = channel.getRequestHeader("X-Moz") === "early hint";
++      } catch {}
++    }
++    const attributes = info.originAttributes;
++    const partition = /^\((https?),([^,()]+)/.exec(attributes.partitionKey ?? "");
++    const topDocument = document ? uri : earlyHint ? source :
++      webDocument(initiatingWindow?.browsingContext === top ? initiatingWindow : top?.currentWindowGlobal);
++    if (top && !topDocument) {
++      return;
++    }
++    // Gecko's partition key can identify first party in a worker with no
++    // window, or while a subframe preload races a remote top document swap.
++    const site = (document || earlyHint ? host(topDocument) : partition?.[2]) ??
++      host(topDocument) ?? host(source);
++    const tier = this.#tier(this.#level(browser, site, !!attributes.privateBrowsingId));
++    if (!tier) {
++      return;
++    }
++    const type = TYPES.get(external) ?? "other";
++    const url = type === "websocket" ? uri.spec.replace(/^http/, "ws") : uri.spec;
++    const redirect = {};
++    const flags = this.#native.check(url, source.spec, type, tier, redirect);
++    const replacement = redirect.value || null;
++    if (!(flags & 1)) {
++      return;
++    }
++    let redirected = false;
++    if (replacement?.startsWith("data:") && !document && type !== "websocket") {
++      try {
++        channel.redirectTo(Services.io.newURI(replacement));
++        // Same narrow Gecko opt-in as WebRequest for synthesized data: resources.
++        info.allowInsecureRedirectToDataURI = true;
++        redirected = true;
++      } catch {
++        // Unlike a replacement resource, cancellation works for any channel.
++      }
++    }
++    if (!redirected) {
++      channel.cancel(Cr.NS_ERROR_BLOCKED_BY_POLICY);
++    }
++    const entry = this.#journal(browser)?.record(host(uri), type, !!(flags & 8), redirected);
++    if (entry) {
++      if (this.#eventSink) {
++        const now = ChromeUtils.now();
++        if (now - this.#eventWindow >= 1000) {
++          this.#eventWindow = now;
++          this.#eventTokens = 20;
++        }
++        if (this.#eventTokens > 0) {
++          this.#eventTokens--;
++          this.#eventSink(top, entry);
++        }
++      }
++      this.#notify();
++    }
++  }
++
++  cosmetics(actor, tokens) {
++    this.#actors.add(actor);
++    const context = actor.browsingContext;
++    const browser = context.top.embedderElement;
++    const uri = actor.manager.documentURI;
++    const site = host(context.top.currentWindowGlobal?.documentURI) ?? host(uri);
++    const tier = this.#tier(this.#level(browser, site));
++    if (!tier || !http(uri) || !this.#native ||
++        (!this.#cosmetic && !this.#scriptlets)) {
++      return { selectors: [], script: "", enabled: false };
++    }
++    const value = this.#native.cosmetic(uri.spec, tier, JSON.stringify(tokens), this.#scriptlets);
++    if (!value) {
++      return { selectors: [], script: "", enabled: false };
++    }
++    const result = JSON.parse(value);
++    if (!this.#cosmetic) {
++      result.selectors = [];
++    }
++    result.enabled = this.#cosmetic;
++    return result;
++  }
++
++  cosmeticCount(actor, count) {
++    const log = this.#journal(actor.browsingContext.top.embedderElement);
++    if (log && actor.manager.isCurrentGlobal &&
++        Number.isInteger(count) && count > 0 && count <= 1024) {
++      log.cosmetic = Math.min(Number.MAX_SAFE_INTEGER, log.cosmetic + count);
++      this.#notify();
++    }
++  }
++
++  forgetActor(actor) {
++    this.#actors.delete(actor);
++  }
++}
++
++export const AgentFoxShields = new Shields();
+diff --git a/browser/components/adblock/AgentFoxShieldsChild.sys.mjs b/browser/components/adblock/AgentFoxShieldsChild.sys.mjs
+new file mode 100644
+index 0000000000..79889f69d1
+--- /dev/null
++++ b/browser/components/adblock/AgentFoxShieldsChild.sys.mjs
+@@ -0,0 +1,195 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++const USER = Ci.nsIDOMWindowUtils.USER_SHEET;
++const MAX_NODES = 4096;
++const MUTATION_INTERVAL = 300;
++
++export class AgentFoxShieldsChild extends JSWindowActorChild {
++  #sheet = null;
++  #observer = null;
++  #timer = null;
++  #revision = 0;
++  #lastRefresh = -Infinity;
++  #queryRunning = false;
++  #deferred = false;
++  #cached = null;
++  #active = false;
++  #scriptInjected = false;
++  #counted = new WeakSet();
++
++  handleEvent(event) {
++    if (event.type === "pagehide") {
++      this.#stop();
++    } else if (event.target === this.document) {
++      if (event.type === "pageshow" && event.persisted) {
++        this.#counted = new WeakSet();
++        this.#cached = null;
++      }
++      this.#active = true;
++      this.#schedule(0);
++    }
++  }
++
++  receiveMessage({ name }) {
++    if (name === "Shields:Refresh" && this.document?.isActive()) {
++      this.#active = true;
++      this.#revision++;
++      this.#cached = null;
++      this.#schedule(0);
++    }
++  }
++
++  #schedule(delay) {
++    if (this.#queryRunning) {
++      this.#deferred = true;
++      return;
++    }
++    if (this.#timer === null && this.#active) {
++      const wait = Math.max(delay, this.#lastRefresh + MUTATION_INTERVAL - ChromeUtils.now(), 0);
++      this.#timer = this.contentWindow.setTimeout(async () => {
++        this.#timer = null;
++        this.#queryRunning = true;
++        this.#lastRefresh = ChromeUtils.now();
++        try {
++          await this.#refresh();
++        } catch {
++          // Navigation can destroy the actor while awaiting IPC.
++        } finally {
++          this.#queryRunning = false;
++          if (this.#deferred) {
++            this.#deferred = false;
++            this.#schedule(0);
++          }
++        }
++      }, wait);
++    }
++  }
++
++  #stop() {
++    this.#active = false;
++    this.#revision++;
++    this.#observer?.disconnect();
++    this.#observer = null;
++    if (this.#timer !== null) {
++      this.contentWindow?.clearTimeout(this.#timer);
++      this.#timer = null;
++    }
++  }
++
++  didDestroy() {
++    this.#stop();
++  }
++
++  async #refresh() {
++    const doc = this.document;
++    if (!doc?.documentElement || !this.#active) {
++      return;
++    }
++    const revision = ++this.#revision;
++    const classes = new Map();
++    const ids = new Map();
++    const add = (map, token) => {
++      if (token && token.length <= 64 && (map.size < 16384 || map.has(token))) {
++        map.set(token, (map.get(token) ?? 0) + 1);
++      }
++    };
++    const walker = doc.createTreeWalker(doc.documentElement, 1);
++    const nodes = [];
++    for (let node = walker.currentNode; node && nodes.length < MAX_NODES; node = walker.nextNode()) {
++      nodes.push(node);
++      add(ids, node.id);
++      const list = node.classList;
++      for (let index = 0; index < Math.min(list.length, 32); index++) {
++        add(classes, list.item(index));
++      }
++    }
++    const frequent = map => [...map].sort((a, b) => b[1] - a[1] ||
++      (a[0] < b[0] ? -1 : Number(a[0] !== b[0]))).slice(0, 256);
++    const tokens = [frequent(classes), frequent(ids)];
++    const key = JSON.stringify(tokens);
++    let result = this.#cached?.key === key ? this.#cached.result : null;
++    if (!result) {
++      result = await this.sendQuery("Shields:Cosmetics", tokens);
++      if (result && revision === this.#revision) {
++        this.#cached = { key, result };
++      }
++    }
++    if (!result || revision !== this.#revision || !this.#active) {
++      return;
++    }
++    const { windowUtils } = this.contentWindow;
++    const { selectors, script, enabled } = result;
++    const valid = [];
++    let cssLength = 0;
++    for (const selector of selectors) {
++      // Prohibit declaration/at-rule injection into a privileged user sheet.
++      if (!selector || /[{}]/u.test(selector)) {
++        continue;
++      }
++      try {
++        if (this.contentWindow.CSS.supports("selector(" + selector + ")")) {
++          cssLength += selector.length + 25;
++          if (cssLength > 64 * 1024) {
++            break;
++          }
++          valid.push(selector);
++        }
++      } catch {}
++    }
++    const css = valid.map(selector => selector + "{display:none!important}").join("\n");
++    const sheet = css ? "data:text/css;charset=utf-8," + encodeURIComponent(css) : null;
++    if (sheet !== this.#sheet) {
++      if (this.#sheet) {
++        windowUtils.removeSheetUsingURIString(this.#sheet, USER);
++      }
++      this.#sheet = null;
++      if (sheet) {
++        windowUtils.loadSheetUsingURIString(sheet, USER);
++        this.#sheet = sheet;
++      }
++    }
++    if (script && !this.#scriptInjected && doc.nodePrincipal.isContentPrincipal) {
++      this.#scriptInjected = true;
++      const page = this.contentWindow;
++      const sandbox = Cu.Sandbox(doc.nodePrincipal, {
++        sandboxPrototype: page,
++        wantXrays: false,
++        sameZoneAs: page,
++      });
++      Cu.evalInSandbox(script, sandbox);
++    }
++    if (valid.length) {
++      // Bound per-flush work even for pages purposely generating enormous DOMs.
++      const matching = valid.join(",");
++      let count = 0;
++      for (const node of nodes) {
++        if (!this.#counted.has(node) && node.matches(matching)) {
++          this.#counted.add(node);
++          if (++count === 1024) {
++            this.sendAsyncMessage("Shields:Count", count);
++            count = 0;
++          }
++        }
++      }
++      if (count) {
++        this.sendAsyncMessage("Shields:Count", count);
++      }
++    }
++    if (enabled && !this.#observer) {
++      this.#observer = new this.contentWindow.MutationObserver(() => this.#schedule(MUTATION_INTERVAL));
++      this.#observer.observe(doc, {
++        subtree: true,
++        childList: true,
++        attributes: true,
++        attributeFilter: ["class", "id"],
++      });
++      // Catch additions made while the first query was in flight.
++      this.#schedule(MUTATION_INTERVAL);
++    } else if (!enabled && this.#observer) {
++      this.#observer.disconnect();
++      this.#observer = null;
++    }
++  }
++}
+diff --git a/browser/components/adblock/AgentFoxShieldsParent.sys.mjs b/browser/components/adblock/AgentFoxShieldsParent.sys.mjs
+new file mode 100644
+index 0000000000..426d3d27bb
+--- /dev/null
++++ b/browser/components/adblock/AgentFoxShieldsParent.sys.mjs
+@@ -0,0 +1,31 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { AgentFoxShields } from "chrome://agentfoxshields/content/AgentFoxShields.sys.mjs";
++
++export class AgentFoxShieldsParent extends JSWindowActorParent {
++  receiveMessage({ name, data }) {
++    if (!this.browsingContext?.isContent) {
++      return null;
++    }
++    if (name === "Shields:Cosmetics") {
++      if (!Array.isArray(data) || data.length !== 2 ||
++          data.some(tokens => !Array.isArray(tokens) || tokens.length > 256 ||
++            tokens.some(pair => !Array.isArray(pair) || pair.length !== 2 ||
++              typeof pair[0] !== "string" || pair[0].length > 64 ||
++              !Number.isInteger(pair[1]) || pair[1] < 1 || pair[1] > 4096))) {
++        return null;
++      }
++      return AgentFoxShields.cosmetics(this, data);
++    }
++    if (name === "Shields:Count") {
++      AgentFoxShields.cosmeticCount(this, data);
++    }
++    return null;
++  }
++
++  didDestroy() {
++    AgentFoxShields.forgetActor(this);
++  }
++}
+diff --git a/browser/components/adblock/AgentFoxShieldsPolicy.sys.mjs b/browser/components/adblock/AgentFoxShieldsPolicy.sys.mjs
+new file mode 100644
+index 0000000000..e44be1a234
+--- /dev/null
++++ b/browser/components/adblock/AgentFoxShieldsPolicy.sys.mjs
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++export const SHIELDS_LEVELS = ["off", "standard", "aggressive"];
++export const HISTORY_LIMIT = 256;
++
++export function effectiveLevel(tab, site, session, account = "off") {
++  return tab ?? site ?? session ?? account;
++}
++
++export class ShieldsJournal {
++  ads = 0;
++  trackers = 0;
++  cosmetic = 0;
++  #sequence = 0;
++  #pageStart = 0;
++  #records = new Array(HISTORY_LIMIT);
++
++  record(host, type, tracker, redirected) {
++    const key = tracker ? "trackers" : "ads";
++    this[key] = Math.min(Number.MAX_SAFE_INTEGER, this[key] + 1);
++    // Practically unreachable, but never issue a non-exact JSON cursor.
++    if (this.#sequence === Number.MAX_SAFE_INTEGER) {
++      return null;
++    }
++    const cursor = ++this.#sequence;
++    const entry = { cursor, host: host.slice(0, 253), type, tracker, redirected };
++    this.#records[(cursor - 1) % HISTORY_LIMIT] = entry;
++    return entry;
++  }
++
++  page(after, limit) {
++    const oldest = Math.max(1, this.#sequence - HISTORY_LIMIT + 1);
++    const start = Math.max(after + 1, oldest);
++    const end = Math.min(this.#sequence, start + limit - 1);
++    const requests = [];
++    for (let cursor = start; cursor <= end; cursor++) {
++      requests.push(this.#records[(cursor - 1) % HISTORY_LIMIT]);
++    }
++    return {
++      requests,
++      nextCursor: end >= start ? end : after,
++      hasMore: end < this.#sequence,
++      evicted: oldest - 1,
++      gap: after + 1 < oldest,
++    };
++  }
++
++  resetPage() {
++    this.ads = 0;
++    this.trackers = 0;
++    this.cosmetic = 0;
++    this.#pageStart = this.#sequence;
++  }
++
++  recent(limit) {
++    return this.page(Math.max(this.#pageStart, this.#sequence - limit), limit).requests.reverse();
++  }
++
++  counters() {
++    return {
++      ads: this.ads,
++      trackers: this.trackers,
++      cosmeticHides: this.cosmetic,
++      total: Math.min(Number.MAX_SAFE_INTEGER, this.ads + this.trackers),
++    };
++  }
++}
+diff --git a/browser/components/adblock/AgentFoxShieldsUI.sys.mjs b/browser/components/adblock/AgentFoxShieldsUI.sys.mjs
+new file mode 100644
+index 0000000000..9de7e47677
+--- /dev/null
++++ b/browser/components/adblock/AgentFoxShieldsUI.sys.mjs
+@@ -0,0 +1,231 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { AgentFoxShields, SHIELDS_CHANGE } from "chrome://agentfoxshields/content/AgentFoxShields.sys.mjs";
++
++import { CustomizableUI } from "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs";
++
++const ROOT = "chrome://agentfoxshields/content/";
++const WIDGET_ID = "agentfox-shields-button";
++let registered = false;
++
++function ensureWidget() {
++  if (registered) {
++    return;
++  }
++  CustomizableUI.createWidget({
++    id: WIDGET_ID,
++    type: "custom",
++    defaultArea: CustomizableUI.AREA_NAVBAR,
++    onBuild(doc) {
++      const button = doc.createXULElement("toolbarbutton");
++      button.id = WIDGET_ID;
++      button.className = "toolbarbutton-1 chromeclass-toolbar-additional badged-button";
++      button.setAttribute("badged", "true");
++      button.setAttribute("aria-haspopup", "true");
++      button.setAttribute("aria-describedby", "agentfox-shields-state");
++      button.addEventListener("command", () =>
++        doc.getElementById("agentfox-shields-panel")?.openPopup(button, "bottomright topright"));
++      return button;
++    },
++  });
++  registered = true;
++}
++const HTML = "http://www.w3.org/1999/xhtml";
++
++export function mountShields(window) {
++  const { document: doc, gBrowser } = window;
++  if (!gBrowser || !doc.getElementById("nav-bar") ||
++      !doc.getElementById("mainPopupSet") || !window.toolbar.visible) {
++    return;
++  }
++  ensureWidget();
++  const xul = (name, attrs = {}) => {
++    const node = doc.createXULElement(name);
++    for (const [key, value] of Object.entries(attrs)) {
++      node.setAttribute(key, value);
++    }
++    return node;
++  };
++  const html = (name, id, message = null) => {
++    const node = doc.createElementNS(HTML, name);
++    if (id) {
++      node.id = "agentfox-shields-" + id;
++    }
++    if (message) {
++      doc.l10n.setAttributes(node, "agentfox-shields-" + message);
++    }
++    return node;
++  };
++
++  doc.l10n.addResourceIds(["browser/agentfox-shields.ftl"]);
++  const link = html("link");
++  link.rel = "stylesheet";
++  link.href = ROOT + "shields.css";
++  doc.documentElement.appendChild(link);
++  const panel = xul("panel", { id: "agentfox-shields-panel", type: "arrow" });
++  doc.getElementById("mainPopupSet").appendChild(panel);
++  const body = html("div", "body");
++  const header = html("header", "header");
++  const icon = html("img", "favicon");
++  icon.alt = "";
++  const title = html("div", "title");
++  const domain = html("strong", "domain");
++  const state = html("div", "state");
++  title.append(domain, state);
++  const toggle = html("input", "toggle");
++  toggle.type = "checkbox";
++  toggle.setAttribute("role", "switch");
++  toggle.setAttribute("aria-describedby", "agentfox-shields-state");
++  doc.l10n.setAttributes(toggle, "agentfox-shields-toggle");
++  header.append(icon, title, toggle);
++  const count = html("div", "count");
++  const advanced = html("details", "advanced");
++  const summary = html("summary", "summary");
++  const gear = html("span", "gear");
++  gear.textContent = "⚙";
++  gear.setAttribute("aria-hidden", "true");
++  const chevron = html("span", "chevron");
++  chevron.setAttribute("aria-hidden", "true");
++  summary.append(gear, html("span", null, "advanced"), chevron);
++  advanced.append(summary);
++
++  function row(message, control) {
++    const label = html("label");
++    label.className = "agentfox-shields-row";
++    label.append(html("span", null, message), control);
++    advanced.append(label);
++  }
++  function checkbox(id) {
++    const input = html("input", id);
++    input.type = "checkbox";
++    input.setAttribute("role", "switch");
++    return input;
++  }
++  const level = html("select", "level");
++  for (const value of ["standard", "aggressive"]) {
++    const option = html("option", null, value);
++    option.value = value;
++    level.append(option);
++  }
++  const breakdown = html("div", "breakdown");
++  const annoyances = checkbox("annoyances");
++  const scriptlets = checkbox("scriptlets");
++  const tabOnly = checkbox("tab-only");
++  row("level", level);
++  advanced.append(breakdown);
++  row("annoyances", annoyances);
++  row("scriptlets", scriptlets);
++  row("tab-only", tabOnly);
++  const log = html("ul", "log");
++  const logTitle = html("div", "log-title", "recent");
++  advanced.append(logTitle, log);
++  const footer = html("footer", "footer", "footer");
++  const note = html("div", "note");
++  body.append(header, count, advanced, note, footer);
++  panel.append(body);
++
++  let lastLog = "";
++  let current;
++  function refresh() {
++    if (window.closed) {
++      return;
++    }
++    const browser = gBrowser.selectedBrowser;
++    const policy = AgentFoxShields.status(browser);
++    const enabled = policy.level !== "off";
++    const button = doc.getElementById(WIDGET_ID);
++    if (button) {
++      if (policy.total) {
++        button.setAttribute("badge", policy.total > 999 ? "999+" : String(policy.total));
++      } else {
++        button.removeAttribute("badge");
++      }
++      button.toggleAttribute("protection-on", enabled);
++      doc.l10n.setAttributes(button, "agentfox-shields-button", { count: policy.total });
++    }
++    doc.l10n.setAttributes(state, enabled ? "agentfox-shields-on" : "agentfox-shields-off");
++    if (panel.state !== "open" && panel.state !== "showing") {
++      return;
++    }
++    current = policy;
++    if (policy.site) {
++      domain.removeAttribute("data-l10n-id");
++      domain.textContent = policy.site;
++    } else {
++      doc.l10n.setAttributes(domain, "agentfox-shields-no-site");
++    }
++    const favicon = gBrowser.selectedTab.image || ROOT + "shield.svg";
++    if (icon.getAttribute("src") !== favicon) {
++      icon.src = favicon;
++    }
++    doc.l10n.setAttributes(count, "agentfox-shields-count", { count: policy.total });
++    doc.l10n.setAttributes(breakdown, "agentfox-shields-breakdown", {
++      ads: policy.ads, trackers: policy.trackers, cosmetic: policy.cosmeticHides,
++    });
++    toggle.checked = enabled;
++    tabOnly.checked = policy.contextLevel !== null;
++    toggle.disabled = !policy.site;
++    level.value = (enabled ? policy.level : policy.sessionLevel ?? policy.accountLevel) === "aggressive"
++      ? "aggressive" : "standard";
++    level.disabled = !policy.site || !enabled;
++    tabOnly.disabled = !policy.site;
++    annoyances.checked = policy.annoyances;
++    scriptlets.checked = policy.scriptlets;
++    note.hidden = !enabled || policy.lists === "ready";
++    const noteKey = ["pending", "error", "partial"].includes(policy.lists) ? policy.lists : "missing";
++    doc.l10n.setAttributes(note, "agentfox-shields-lists-" + noteKey);
++    const items = AgentFoxShields.recent(browser, 24);
++    const key = JSON.stringify(items);
++    if (key !== lastLog) {
++      lastLog = key;
++      log.replaceChildren(...items.map(item => {
++        const entry = html("li");
++        doc.l10n.setAttributes(entry, "agentfox-shields-log-entry", { host: item.host, type: item.type });
++        return entry;
++      }));
++    }
++    log.hidden = logTitle.hidden = !items.length;
++  }
++
++  function change(scope, value) {
++    const browser = gBrowser.selectedBrowser;
++    if (current?.site) {
++      try {
++        AgentFoxShields.setPolicy({ scope, browser, level: value });
++      } catch {
++        doc.l10n.setAttributes(note, "agentfox-shields-policy-error");
++        note.hidden = false;
++        return;
++      }
++    }
++    refresh();
++  }
++
++  panel.addEventListener("popupshowing", refresh);
++  panel.addEventListener("popupshown", refresh);
++  toggle.addEventListener("change", () =>
++    change(tabOnly.checked ? "context" : "site", toggle.checked ? level.value : "off"));
++  level.addEventListener("change", () => {
++    if (current?.level !== "off") {
++      change(tabOnly.checked ? "context" : "site", level.value);
++    }
++  });
++  tabOnly.addEventListener("change", () =>
++    change("context", tabOnly.checked ? current.level : null));
++  annoyances.addEventListener("change", () =>
++    AgentFoxShields.setPolicy({ scope: "session", annoyances: annoyances.checked }));
++  scriptlets.addEventListener("change", () => AgentFoxShields.setScriptlets(scriptlets.checked));
++
++  const progress = { onLocationChange: refresh };
++  gBrowser.addTabsProgressListener(progress);
++  gBrowser.tabContainer.addEventListener("TabSelect", refresh);
++  const observer = { observe: refresh };
++  Services.obs.addObserver(observer, SHIELDS_CHANGE);
++  window.addEventListener("unload", () => {
++    Services.obs.removeObserver(observer, SHIELDS_CHANGE);
++    gBrowser.removeTabsProgressListener(progress);
++  }, { once: true });
++  refresh();
++}
+diff --git a/browser/components/adblock/Cargo.toml b/browser/components/adblock/Cargo.toml
+new file mode 100644
+index 0000000000..d9caac4d72
+--- /dev/null
++++ b/browser/components/adblock/Cargo.toml
+@@ -0,0 +1,15 @@
++[package]
++name = "agentfox_shields"
++version = "0.1.0"
++edition = "2021"
++license = "MPL-2.0"
++
++[dependencies]
++# Firefox's own adblock pin and features, shared with the content classifier.
++adblock = { version = "0.12.1", features = ["full-regex-handling", "single-thread"], default-features = false }
++# A copy of Kanto's agentfox/engine/adblock: edit it there (scripts/sync-adblock.sh).
++agentfox-adblock = { path = "agentfox-adblock" }
++nserror = { path = "../../../xpcom/rust/nserror" }
++nsstring = { path = "../../../xpcom/rust/nsstring" }
++thin-vec = { version = "0.2.1", features = ["gecko-ffi"] }
++xpcom = { path = "../../../xpcom/rust/xpcom" }
+diff --git a/browser/components/adblock/agentfox-adblock/Cargo.toml b/browser/components/adblock/agentfox-adblock/Cargo.toml
+new file mode 100644
+index 0000000000..01ab3f998b
+--- /dev/null
++++ b/browser/components/adblock/agentfox-adblock/Cargo.toml
+@@ -0,0 +1,18 @@
++[package]
++name = "agentfox-adblock"
++version = "0.1.0"
++edition = "2024"
++rust-version = "1.88"
++publish = false
++
++# The one copy to edit is Kanto's agentfox/engine/adblock. Patch 0015 carries it into
++# the engine's libxul (browser/components/adblock/agentfox-adblock), Cargo.toml
++# without its standalone section: agentfox/engine/scripts/sync-adblock.sh.
++[dependencies]
++# Firefox's own adblock pin and features (toolkit/library/rust/shared): the engine
++# shares that copy, and Gecko's eTLD service answers the public suffix lookups.
++adblock = { version = "=0.12.1", default-features = false, features = ["full-regex-handling", "single-thread"] }
++base64 = "0.22"
++# The FxHasher of adblock's serialized hash index; the frame format names it.
++rustc-hash = "1"
++serde_json = "1"
+diff --git a/browser/components/adblock/agentfox-adblock/build.rs b/browser/components/adblock/agentfox-adblock/build.rs
+new file mode 100644
+index 0000000000..26d6652131
+--- /dev/null
++++ b/browser/components/adblock/agentfox-adblock/build.rs
+@@ -0,0 +1,21 @@
++use std::fs;
++
++pub fn emit() {
++    println!("cargo:rerun-if-changed=Cargo.toml");
++    let manifest = fs::read_to_string("Cargo.toml").expect("read manifest");
++    // adblock = "=X.Y.Z" or adblock = { version = "=X.Y.Z", ... }
++    let pin = manifest
++        .lines()
++        .find_map(|line| {
++            let pin = line.strip_prefix("adblock = ")?;
++            pin[pin.find("\"=")? + 2..].split('"').next()
++        })
++        .expect("adblock must have an exact version pin");
++    assert!(pin.split('.').count() == 3 && pin.bytes().all(|c| c.is_ascii_digit() || c == b'.'));
++    println!("cargo:rustc-env=AFAB_ADBLOCK_VERSION={pin}");
++}
++
++#[allow(dead_code)] // Also included as a helper by the root build script.
++fn main() {
++    emit();
++}
+diff --git a/browser/components/adblock/agentfox-adblock/src/frame.rs b/browser/components/adblock/agentfox-adblock/src/frame.rs
+new file mode 100644
+index 0000000000..a73d15ffda
+--- /dev/null
++++ b/browser/components/adblock/agentfox-adblock/src/frame.rs
+@@ -0,0 +1,84 @@
++//! A bounded, independently replaceable pair of matcher and attribution engines:
++//! the daemon writes it, the engine reads it.
++
++use std::hash::{Hash, Hasher};
++use std::sync::LazyLock;
++
++pub const MAX_ENGINE: usize = 64 * 1024 * 1024;
++const MAGIC: &[u8] = b"AFAB\x02";
++
++/// The persisted format: adblock's exact version, this layout, and a fingerprint
++/// of the FxHasher behind the hash index inside adblock's serialized engines.
++/// rustc-hash 1 and 2 hash differently (the engine has 2 through Gecko's shim),
++/// so a frame built with another hasher would load and then never match.
++pub fn version() -> &'static str {
++    static VERSION: LazyLock<String> = LazyLock::new(|| {
++        let mut hasher = rustc_hash::FxHasher::default();
++        ("agentfox", 0x0123_4567_89ab_cdef_u64).hash(&mut hasher);
++        format!(
++            "adblock-{}/afab-3/fx-{:016x}",
++            env!("AFAB_ADBLOCK_VERSION"),
++            hasher.finish()
++        )
++    });
++    &VERSION
++}
++
++pub struct Frame<'a> {
++    pub tier: u8,
++    pub matcher: &'a [u8],
++    pub trackers: &'a [u8],
++}
++
++impl<'a> Frame<'a> {
++    pub fn read(mut bytes: &'a [u8]) -> Option<Self> {
++        if bytes.len() > MAX_ENGINE {
++            return None;
++        }
++        bytes = bytes
++            .strip_prefix(MAGIC)?
++            .strip_prefix(version().as_bytes())?;
++        let (&tier, mut bytes) = bytes.split_first()?;
++        if !(1..=4).contains(&tier) {
++            return None;
++        }
++        fn take<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
++            let (size, rest) = bytes.split_at_checked(4)?;
++            let size = u32::from_le_bytes(size.try_into().ok()?) as usize;
++            let (engine, rest) = rest.split_at_checked(size)?;
++            *bytes = rest;
++            (!engine.is_empty()).then_some(engine)
++        }
++        let matcher = take(&mut bytes)?;
++        let trackers = take(&mut bytes)?;
++        bytes.is_empty().then_some(Self {
++            tier,
++            matcher,
++            trackers,
++        })
++    }
++
++    pub fn write(&self) -> Option<Vec<u8>> {
++        let size = self
++            .matcher
++            .len()
++            .checked_add(self.trackers.len())?
++            .checked_add(MAGIC.len() + version().len() + 9)?;
++        if size > MAX_ENGINE
++            || !(1..=4).contains(&self.tier)
++            || self.matcher.is_empty()
++            || self.trackers.is_empty()
++        {
++            return None;
++        }
++        let mut bytes = Vec::with_capacity(size);
++        bytes.extend_from_slice(MAGIC);
++        bytes.extend_from_slice(version().as_bytes());
++        bytes.push(self.tier);
++        for engine in [self.matcher, self.trackers] {
++            bytes.extend_from_slice(&(engine.len() as u32).to_le_bytes());
++            bytes.extend_from_slice(engine);
++        }
++        Some(bytes)
++    }
++}
+diff --git a/browser/components/adblock/agentfox-adblock/src/lib.rs b/browser/components/adblock/agentfox-adblock/src/lib.rs
+new file mode 100644
+index 0000000000..673f1fa2ea
+--- /dev/null
++++ b/browser/components/adblock/agentfox-adblock/src/lib.rs
+@@ -0,0 +1,438 @@
++//! The Shields filtering core: serialized engine frames, the owner's custom rules,
++//! and request and cosmetic decisions. The engine links it into libxul behind
++//! nsIAgentFoxShields (patch 0015, browser/components/adblock), which the
++//! parent-process Shields module calls on the main thread.
++
++use std::collections::{HashMap, HashSet};
++
++pub mod frame;
++use frame::Frame;
++
++use adblock::Engine;
++use adblock::lists::{FilterSet, ParseOptions};
++use adblock::request::Request;
++use adblock::resources::{MimeType, Resource, ResourceType};
++use base64::{Engine as _, engine::general_purpose::STANDARD};
++use serde_json::json;
++
++const MAX_CUSTOM: usize = 64 * 1024;
++const MAX_URL: usize = 32 * 1024;
++const MAX_TOKENS: usize = 64 * 1024;
++const MAX_REDIRECT: usize = 64 * 1024;
++pub const MATCHED: u32 = 1;
++pub const IMPORTANT: u32 = 2;
++pub const EXCEPTION: u32 = 4;
++pub const TRACKER: u32 = 8;
++type CosmeticTokens = Vec<(String, u16)>;
++
++/// Each tier's matcher and tracker engines, and the custom rules. adblock runs
++/// in its single-thread mode: a value stays on the thread that made it.
++#[derive(Default)]
++pub struct Shields {
++    tiers: [Option<(Engine, Engine)>; 4],
++    custom: Option<Engine>,
++}
++
++// Bundles do not serialize resources. These small local replacements and aliases
++// are intentionally fixed, not arbitrary JavaScript downloaded with filter lists.
++fn resources(engine: &mut Engine) {
++    engine.use_resources([
++        ("noop.js", &["empty"][..], ResourceType::Mime(MimeType::ApplicationJavascript), "Lyogbm9vcCAqLw=="),
++        ("noop.css", &[][..], ResourceType::Mime(MimeType::TextCss), "Lyogbm9vcCAqLw=="),
++        ("noop.html", &["blank.html"][..], ResourceType::Mime(MimeType::TextHtml), "PCFkb2N0eXBlIGh0bWw+"),
++        ("1x1.gif", &["transparent.gif"][..], ResourceType::Mime(MimeType::ImageGif), "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
++        ("noop.txt", &["empty.txt"][..], ResourceType::Mime(MimeType::TextPlain), ""),
++        ("google-analytics_analytics.js", &["analytics.js"][..], ResourceType::Mime(MimeType::ApplicationJavascript), ""),
++        ("googletagmanager_gtm.js", &["gtm.js"][..], ResourceType::Mime(MimeType::ApplicationJavascript), ""),
++        ("noeval.js", &["noeval-silent.js"][..], ResourceType::Template, ""),
++    ].map(|(name, aliases, kind, content)| Resource {
++        name: name.into(),
++        aliases: aliases.iter().map(|name| (*name).into()).collect(),
++        kind,
++        content: match name {
++            "noeval.js" => STANDARD.encode("window.eval = function () { return undefined; };"),
++            "google-analytics_analytics.js" => STANDARD.encode(
++                "(()=>{const ga=()=>{};ga.create=()=>({get:ga,send:ga,set:ga});ga.getAll=()=>[];ga.loaded=true;window[window.GoogleAnalyticsObject||'ga']??=ga;})();"
++            ),
++            "googletagmanager_gtm.js" => STANDARD.encode(
++                "(()=>{window.dataLayer??=[];window.gtag??=(...args)=>window.dataLayer.push(args);window.google_tag_manager??={};})();"
++            ),
++            _ => content.into(),
++        },
++        dependencies: Vec::new(),
++        permission: Default::default(),
++    }));
++}
++
++fn decode(bytes: &[u8], tier: u32) -> Option<(Engine, Engine)> {
++    let frame = Frame::read(bytes)?;
++    if u32::from(frame.tier) != tier {
++        return None;
++    }
++    let mut matcher = Engine::default();
++    let mut trackers = Engine::default();
++    matcher.deserialize(frame.matcher).ok()?;
++    trackers.deserialize(frame.trackers).ok()?;
++    resources(&mut matcher);
++    Some((matcher, trackers))
++}
++
++impl Shields {
++    /// Replaces one tier's engines with a frame the daemon compiled. On false
++    /// (another format, another tier, a damaged frame) the tier keeps what it had.
++    pub fn load(&mut self, bytes: &[u8], tier: u32) -> bool {
++        if !(1..=frame::MAX_ENGINE).contains(&bytes.len()) {
++            return false;
++        }
++        let Some(engines) = decode(bytes, tier) else {
++            return false;
++        };
++        self.tiers[tier as usize - 1] = Some(engines);
++        true
++    }
++
++    /// Replaces the custom rules, one per line; empty clears them. On false (a
++    /// rule that does not parse, or too much text) the old rules stay.
++    pub fn set_custom(&mut self, rules: &str) -> bool {
++        if rules.len() > MAX_CUSTOM {
++            return false;
++        }
++        if rules.is_empty() {
++            self.custom = None;
++            return true;
++        }
++        let mut set = FilterSet::new(false);
++        for line in rules.lines() {
++            if !line.trim().is_empty()
++                && !line.starts_with(['!', '['])
++                && set.add_filter(line, ParseOptions::default()).is_err()
++            {
++                return false;
++            }
++        }
++        let mut engine = Engine::from_filter_set(set, true);
++        resources(&mut engine);
++        self.custom = Some(engine);
++        true
++    }
++
++    /// The flags for one request, and the replacement (a data: URL) when the
++    /// rule that blocks it redirects.
++    pub fn check(&self, url: &str, source: &str, kind: &str, tier: u32) -> (u32, Option<String>) {
++        if url.len() > MAX_URL || source.len() > MAX_URL || kind.len() > 32 {
++            return (0, None);
++        }
++        let Ok(request) = Request::new(url, source, kind) else {
++            return (0, None);
++        };
++        let (flags, redirect) = self.decide(&request, tier);
++        (flags, redirect.filter(|value| value.len() <= MAX_REDIRECT))
++    }
++
++    /// Cosmetic filtering for a document as JSON {selectors, script}. Tokens are
++    /// JSON [classes, ids], each a list of [name, count] seen in the document.
++    /// None for input out of bounds.
++    pub fn cosmetic(&self, url: &str, tier: u32, tokens: &str, scriptlets: bool) -> Option<String> {
++        if url.len() > MAX_URL || tokens.len() > MAX_TOKENS {
++            return None;
++        }
++        let (classes, ids): (CosmeticTokens, CosmeticTokens) = serde_json::from_str(tokens).ok()?;
++        if !(1..=4).contains(&tier) || classes.len() + ids.len() > 512 {
++            return None;
++        }
++        let mut ranked = HashMap::new();
++        let classes: Vec<_> = classes
++            .into_iter()
++            .map(|(name, count)| {
++                ranked.insert(format!(".{name}"), count);
++                name
++            })
++            .collect();
++        let ids: Vec<_> = ids
++            .into_iter()
++            .map(|(name, count)| {
++                ranked.insert(format!("#{name}"), count);
++                name
++            })
++            .collect();
++        let engines: Vec<_> = self
++            .selected(tier)
++            .into_iter()
++            .chain(self.custom.iter())
++            .collect();
++        let values: Vec<_> = engines
++            .iter()
++            .map(|e| e.url_cosmetic_resources(url))
++            .collect();
++        let exceptions = values
++            .iter()
++            .flat_map(|r| r.exceptions.iter().cloned())
++            .collect();
++        let generichide = values.iter().any(|r| r.generichide);
++        let specific: HashSet<_> = values
++            .iter()
++            .flat_map(|r| r.hide_selectors.iter().cloned())
++            .collect();
++        let mut selectors = specific.clone();
++        if !generichide {
++            for engine in engines {
++                selectors.extend(engine.hidden_class_id_selectors(&classes, &ids, &exceptions));
++            }
++        }
++        let mut selectors: Vec<_> = selectors
++            .into_iter()
++            .filter(|selector| selector.len() <= 1024 && !exceptions.contains(selector))
++            .collect();
++        // Domain-scoped rules first, then generic rules weighted by the DOM's
++        // observed class/id frequency (including complex selectors with that prefix).
++        let priority = |selector: &String| {
++            let end = selector
++                .char_indices()
++                .skip(1)
++                .find(|(_, c)| *c != '-' && *c != '_' && !c.is_alphanumeric())
++                .map_or(selector.len(), |(index, _)| index);
++            let key = &selector[..end];
++            (
++                specific.contains(selector),
++                ranked.get(key).copied().unwrap_or(0),
++            )
++        };
++        selectors.sort_unstable_by(|a, b| priority(b).cmp(&priority(a)).then_with(|| a.cmp(b)));
++        let mut budget: usize = 64 * 1024;
++        selectors.retain(|selector| {
++            if let Some(remaining) = budget.checked_sub(selector.len() + 25) {
++                budget = remaining;
++                true
++            } else {
++                false
++            }
++        });
++        let script = if scriptlets {
++            values
++                .iter()
++                .map(|r| r.injected_script.as_str())
++                .collect::<Vec<_>>()
++                .join("\n")
++        } else {
++            String::new()
++        };
++        let value = json!({
++            "selectors": selectors,
++            "script": if script.len() <= 64 * 1024 { script } else { String::new() },
++        });
++        Some(value.to_string())
++    }
++
++    fn engines(&self, tier: u32) -> Option<&(Engine, Engine)> {
++        self.tiers
++            .get(tier.checked_sub(1)? as usize)?
++            .as_ref()
++            .or_else(|| self.tiers[0].as_ref())
++    }
++
++    fn selected(&self, tier: u32) -> Option<&Engine> {
++        self.engines(tier).map(|pair| &pair.0)
++    }
++
++    fn decide(&self, request: &Request, tier: u32) -> (u32, Option<String>) {
++        if !(1..=4).contains(&tier) {
++            return (0, None);
++        }
++        let base = self
++            .selected(tier)
++            .map(|e| e.check_network_request(request));
++        let custom = self
++            .custom
++            .as_ref()
++            .map(|e| e.check_network_request_subset(request, false, true));
++        let important = custom.as_ref().is_some_and(|m| m.important)
++            || base.as_ref().is_some_and(|m| m.important);
++        let exception = !important
++            && (custom.as_ref().is_some_and(|m| m.exception.is_some())
++                || base.as_ref().is_some_and(|m| m.exception.is_some())
++                || (custom.as_ref().is_some_and(|m| m.matched)
++                    && self.selected(tier).is_some_and(|e| {
++                        e.check_network_request_subset(request, false, true)
++                            .exception
++                            .is_some()
++                    })));
++        if exception {
++            return (EXCEPTION, None);
++        }
++        if !base.as_ref().is_some_and(|m| m.matched) && !custom.as_ref().is_some_and(|m| m.matched)
++        {
++            return (0, None);
++        }
++        let tracker = self
++            .engines(tier)
++            .is_some_and(|pair| pair.1.check_network_request(request).matched);
++        let mut flags = MATCHED;
++        if important {
++            flags |= IMPORTANT;
++        }
++        if tracker {
++            flags |= TRACKER;
++        }
++        let redirect = custom
++            .and_then(|m| m.redirect)
++            .or_else(|| base.and_then(|m| m.redirect));
++        (flags, redirect)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Once;
++
++    // The engine resolves registrable domains with Gecko's eTLD service; the
++    // last two labels are enough for these hosts.
++    struct LastTwoLabels;
++
++    impl adblock::url_parser::ResolvesDomain for LastTwoLabels {
++        fn get_host_domain(&self, host: &str) -> (usize, usize) {
++            let start = host
++                .rmatch_indices('.')
++                .nth(1)
++                .map_or(0, |(index, _)| index + 1);
++            (start, host.len())
++        }
++    }
++
++    fn shields() -> Shields {
++        static RESOLVER: Once = Once::new();
++        RESOLVER.call_once(|| {
++            let _ = adblock::url_parser::set_domain_resolver(Box::new(LastTwoLabels));
++        });
++        Shields::default()
++    }
++
++    fn fixture(tier: u8, rule: &str, tracker: &str) -> Vec<u8> {
++        let matcher = Engine::from_rules([rule], ParseOptions::default()).serialize();
++        let trackers = Engine::from_rules([tracker], ParseOptions::default()).serialize();
++        Frame {
++            tier,
++            matcher: &matcher,
++            trackers: &trackers,
++        }
++        .write()
++        .unwrap()
++    }
++
++    #[test]
++    fn serialized_pairs_are_tier_checked_and_transactional() {
++        let mut shields = shields();
++        let standard = fixture(1, "||tracker.example^", "||tracker.example^");
++        let aggressive = fixture(2, "||ads.example^", "||tracker.example^");
++        // Give the daemon test a frame from this build when both crates run in
++        // the combined builder gate, without checking blobs in.
++        if let Some(path) = std::env::var_os("AFAB_TEST_FRAME") {
++            std::fs::write(path, &standard).unwrap();
++        }
++        assert!(frame::version().starts_with(concat!(
++            "adblock-",
++            env!("AFAB_ADBLOCK_VERSION"),
++            "/afab-3/fx-"
++        )));
++        assert!(shields.load(&standard, 1));
++        assert!(shields.load(&aggressive, 2));
++        assert!(!shields.load(&aggressive, 3));
++        assert!(!shields.load(&aggressive[..aggressive.len() - 1], 2));
++        let mut incompatible = standard.clone();
++        incompatible[4] ^= 1; // frame version
++        assert!(!shields.load(&incompatible, 1));
++        let mut incompatible = standard.clone();
++        incompatible[b"AFAB\x02adblock-".len()] ^= 1; // crate version
++        assert!(!shields.load(&incompatible, 1));
++        let mut incompatible = standard.clone();
++        incompatible[b"AFAB\x02".len() + frame::version().len() - 1] ^= 1; // hasher
++        assert!(!shields.load(&incompatible, 1));
++        let mut corrupt = standard.clone();
++        let start = b"AFAB\x02".len() + frame::version().len() + 1 + 4;
++        corrupt[start] ^= 0xff;
++        assert!(!shields.load(&corrupt, 1));
++        let check = |tier| {
++            shields
++                .check(
++                    "https://tracker.example/path",
++                    "https://page.example",
++                    "script",
++                    tier,
++                )
++                .0
++        };
++        assert_eq!(check(1), MATCHED | TRACKER);
++        assert_eq!(check(2), 0);
++        assert_eq!(check(3), MATCHED | TRACKER); // default tier fallback
++        assert_eq!(check(5), 0);
++    }
++
++    #[test]
++    fn input_out_of_bounds_is_refused() {
++        let mut shields = shields();
++        assert!(!shields.load(&[], 1));
++        assert!(!shields.set_custom(&"x".repeat(MAX_CUSTOM + 1)));
++        assert!(shields.set_custom("||example.com^"));
++        let request = |url: &str| shields.check(url, "https://test.example", "script", 1);
++        assert_eq!(request("https://example.com/").0, MATCHED);
++        let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
++        assert_eq!(request(&long), (0, None));
++        assert!(
++            shields
++                .cosmetic("https://example.com", 1, "not json", false)
++                .is_none()
++        );
++        assert!(
++            shields
++                .cosmetic("https://example.com", 0, "[[],[]]", false)
++                .is_none()
++        );
++        assert!(
++            shields
++                .cosmetic("https://example.com", 1, "[[],[]]", false)
++                .is_some()
++        );
++        assert!(shields.set_custom(""));
++        assert_eq!(
++            shields.check("https://example.com/", "https://test.example", "script", 1),
++            (0, None)
++        );
++    }
++
++    #[test]
++    fn decisions_and_cosmetic() {
++        let mut shields = shields();
++        assert!(shields.set_custom(
++            "||ad.test^$script,third-party,redirect=noop.js
++@@||ad.test/except$script
++||ad.test/except/important$script,important
++example.com##.sponsor
++##.generic-ad
++example.com#@#.allowed
++##.allowed"
++        ));
++        let check = |url: &str, source: &str| shields.check(url, source, "script", 1);
++        let (flags, resource) = check("https://ad.test/test", "https://example.com");
++        assert_eq!(flags, MATCHED);
++        assert!(resource.unwrap().starts_with("data:"));
++        assert_eq!(check("https://ad.test/test", "https://sub.ad.test").0, 0);
++        assert_eq!(
++            check("https://ad.test/except/test", "https://example.com").0,
++            EXCEPTION
++        );
++        assert_eq!(
++            check("https://ad.test/except/important", "https://example.com").0,
++            MATCHED | IMPORTANT
++        );
++        let result = shields
++            .cosmetic(
++                "https://example.com",
++                1,
++                r#"[[["generic-ad",1],["allowed",1]],[]]"#,
++                false,
++            )
++            .unwrap();
++        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
++        assert_eq!(value["selectors"], json!([".sponsor", ".generic-ad"]));
++    }
++}
+diff --git a/browser/components/adblock/agentfox_shields.h b/browser/components/adblock/agentfox_shields.h
+new file mode 100644
+index 0000000000..5cfc133f65
+--- /dev/null
++++ b/browser/components/adblock/agentfox_shields.h
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef agentfox_shields_h
++#define agentfox_shields_h
++
++#include "nsISupports.h"
++
++// browser/components/adblock/src/lib.rs, linked into libxul through gkrust.
++extern "C" {
++nsresult agentfox_shields_constructor(REFNSIID aIID, void** aResult);
++}
++
++#endif  // agentfox_shields_h
+diff --git a/browser/components/adblock/components.conf b/browser/components/adblock/components.conf
+new file mode 100644
+index 0000000000..e3340e3349
+--- /dev/null
++++ b/browser/components/adblock/components.conf
+@@ -0,0 +1,13 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++Classes = [
++    {
++        'cid': '{d03c02e1-0916-4d0d-96c7-230867803664}',
++        'contract_ids': ['@agentfox/shields;1'],
++        'headers': ['/browser/components/adblock/agentfox_shields.h'],
++        'legacy_constructor': 'agentfox_shields_constructor',
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++]
+diff --git a/browser/components/adblock/moz.build b/browser/components/adblock/moz.build
+new file mode 100644
+index 0000000000..82af26e3a9
+--- /dev/null
++++ b/browser/components/adblock/moz.build
+@@ -0,0 +1,14 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++# The Shields filtering core is Rust in libxul (gkrust): src/lib.rs.
++XPIDL_SOURCES += [
++    "nsIAgentFoxShields.idl",
++]
++
++XPIDL_MODULE = "agentfox_shields"
++
++XPCOM_MANIFESTS += [
++    "components.conf",
++]
+diff --git a/browser/components/adblock/nsIAgentFoxShields.idl b/browser/components/adblock/nsIAgentFoxShields.idl
+new file mode 100644
+index 0000000000..df95784e96
+--- /dev/null
++++ b/browser/components/adblock/nsIAgentFoxShields.idl
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsISupports.idl"
++
++/**
++ * AgentFox Shields' filtering core, built into the engine. The parent-process
++ * Shields module keeps one and uses it on the main thread only.
++ */
++[scriptable, builtinclass, uuid(7ed2cd16-26d3-4412-84c6-415c44e4714a)]
++interface nsIAgentFoxShields : nsISupports
++{
++  /**
++   * The serialized engine format this build reads: adblock's version, the
++   * frame layout and the hasher its engines were built with.
++   */
++  readonly attribute AUTF8String format;
++
++  /**
++   * Replaces one tier's matcher and tracker engines with a frame the daemon
++   * compiled. False, and the tier unchanged, for a frame of another format or
++   * tier or a damaged one.
++   */
++  boolean load(in Array<uint8_t> aFrame, in unsigned long aTier);
++
++  /**
++   * Replaces the custom rules, one per line; empty clears them. False, and the
++   * old rules kept, when a rule does not parse.
++   */
++  boolean setCustomRules(in AUTF8String aRules);
++
++  /**
++   * The decision for one request: flags 1 matched, 2 important, 4 exception,
++   * 8 tracker. aRedirect is the replacement data: URL when the blocking rule
++   * redirects, else empty.
++   */
++  unsigned long check(in AUTF8String aUrl, in AUTF8String aSource,
++                      in AUTF8String aType, in unsigned long aTier,
++                      out AUTF8String aRedirect);
++
++  /**
++   * Cosmetic filtering for a document as JSON {selectors, script}, or empty
++   * when the input is out of bounds. aTokens is JSON [classes, ids], each a
++   * list of [name, count] seen in the document.
++   */
++  AUTF8String cosmetic(in AUTF8String aUrl, in unsigned long aTier,
++                       in AUTF8String aTokens, in boolean aScriptlets);
++};
+diff --git a/browser/components/adblock/src/lib.rs b/browser/components/adblock/src/lib.rs
+new file mode 100644
+index 0000000000..695032c8df
+--- /dev/null
++++ b/browser/components/adblock/src/lib.rs
+@@ -0,0 +1,135 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++//! nsIAgentFoxShields: the Shields filtering core (agentfox-adblock) in libxul,
++//! for the parent-process AgentFoxShields module on the main thread.
++
++use std::cell::RefCell;
++use std::sync::Once;
++
++use agentfox_adblock::{frame, Shields};
++use nserror::{nsresult, NS_OK};
++use nsstring::{nsACString, nsCString};
++use thin_vec::ThinVec;
++use xpcom::interfaces::nsIEffectiveTLDService;
++use xpcom::reexports::libc::c_void;
++use xpcom::{nsIID, xpcom};
++
++// Non-atomic: adblock runs in its single-thread mode, so the engines stay on
++// the main thread that created this object.
++#[xpcom(implement(nsIAgentFoxShields), nonatomic)]
++struct AgentFoxShields {
++    shields: RefCell<Shields>,
++}
++
++fn utf8(value: &nsACString) -> Option<&str> {
++    std::str::from_utf8(value.as_ref()).ok()
++}
++
++#[allow(non_snake_case)]
++impl AgentFoxShields {
++    // readonly attribute AUTF8String format;
++    unsafe fn GetFormat(&self, retval: *mut nsACString) -> nsresult {
++        (*retval).assign(frame::version());
++        NS_OK
++    }
++
++    // boolean load(in Array<uint8_t> aFrame, in unsigned long aTier);
++    unsafe fn Load(&self, frame: *const ThinVec<u8>, tier: u32, retval: *mut bool) -> nsresult {
++        *retval = self.shields.borrow_mut().load(&*frame, tier);
++        NS_OK
++    }
++
++    // boolean setCustomRules(in AUTF8String aRules);
++    unsafe fn SetCustomRules(&self, rules: *const nsACString, retval: *mut bool) -> nsresult {
++        *retval = utf8(&*rules).is_some_and(|rules| self.shields.borrow_mut().set_custom(rules));
++        NS_OK
++    }
++
++    // unsigned long check(in AUTF8String aUrl, in AUTF8String aSource,
++    //                     in AUTF8String aType, in unsigned long aTier,
++    //                     out AUTF8String aRedirect);
++    unsafe fn Check(
++        &self,
++        url: *const nsACString,
++        source: *const nsACString,
++        kind: *const nsACString,
++        tier: u32,
++        redirect: *mut nsACString,
++        retval: *mut u32,
++    ) -> nsresult {
++        (*redirect).truncate();
++        *retval = 0;
++        if let (Some(url), Some(source), Some(kind)) = (utf8(&*url), utf8(&*source), utf8(&*kind)) {
++            let (flags, replacement) = self.shields.borrow().check(url, source, kind, tier);
++            if let Some(replacement) = replacement {
++                (*redirect).assign(&replacement);
++            }
++            *retval = flags;
++        }
++        NS_OK
++    }
++
++    // AUTF8String cosmetic(in AUTF8String aUrl, in unsigned long aTier,
++    //                      in AUTF8String aTokens, in boolean aScriptlets);
++    unsafe fn Cosmetic(
++        &self,
++        url: *const nsACString,
++        tier: u32,
++        tokens: *const nsACString,
++        scriptlets: bool,
++        retval: *mut nsACString,
++    ) -> nsresult {
++        (*retval).truncate();
++        if let (Some(url), Some(tokens)) = (utf8(&*url), utf8(&*tokens)) {
++            if let Some(value) = self
++                .shields
++                .borrow()
++                .cosmetic(url, tier, tokens, scriptlets)
++            {
++                (*retval).assign(&value);
++            }
++        }
++        NS_OK
++    }
++}
++
++// adblock asks for the registrable domain (eTLD+1) of a host. Gecko's eTLD
++// service answers, as it does for Firefox's own content classifier.
++struct BaseDomain;
++
++impl adblock::url_parser::ResolvesDomain for BaseDomain {
++    fn get_host_domain(&self, host: &str) -> (usize, usize) {
++        let whole = (0, host.len());
++        let Some(etld) = xpcom::get_service::<nsIEffectiveTLDService>(
++            c"@mozilla.org/network/effective-tld-service;1",
++        ) else {
++            return whole;
++        };
++        let mut base = nsCString::new();
++        let found = unsafe { etld.GetBaseDomainFromHost(&*nsCString::from(host), 0, &mut *base) }
++            .succeeded();
++        if found && (1..=host.len()).contains(&base.len()) {
++            (host.len() - base.len(), host.len())
++        } else {
++            whole
++        }
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn agentfox_shields_constructor(
++    iid: *const nsIID,
++    result: *mut *mut c_void,
++) -> nsresult {
++    static RESOLVER: Once = Once::new();
++    RESOLVER.call_once(|| {
++        // Only one resolver per process; the content classifier's is the same lookup.
++        let _ = adblock::url_parser::set_domain_resolver(Box::new(BaseDomain));
++    });
++    let shields = AgentFoxShields::allocate(InitAgentFoxShields {
++        shields: RefCell::new(Shields::default()),
++    });
++    shields.QueryInterface(iid, result)
++}
+diff --git a/browser/components/moz.build b/browser/components/moz.build
+index 799e5246e6..7fceb279ec 100644
+--- a/browser/components/moz.build
++++ b/browser/components/moz.build
+@@ -28,6 +28,7 @@ DIRS += [
+     "about",
+     "aboutlogins",
+     "aboutwelcome",
++    "adblock",
+     "aiwindow",
+     "asrouter",
+     "attribution",
+diff --git a/browser/locales/en-US/browser/agentfox-shields.ftl b/browser/locales/en-US/browser/agentfox-shields.ftl
+new file mode 100644
+index 0000000000..d6e2fdbf85
+--- /dev/null
++++ b/browser/locales/en-US/browser/agentfox-shields.ftl
+@@ -0,0 +1,34 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++agentfox-shields-button =
++    .label = AgentFox Shields
++    .aria-label = AgentFox Shields — { agentfox-shields-count }
++    .tooltiptext = AgentFox Shields — { agentfox-shields-count }
++agentfox-shields-toggle =
++    .aria-label = AgentFox protection
++agentfox-shields-no-site = No website
++agentfox-shields-on = Protection on
++agentfox-shields-off = Protection off
++agentfox-shields-count =
++    { $count ->
++        [one] { $count } request blocked
++       *[other] { $count } requests blocked
++    }
++agentfox-shields-advanced = Advanced options
++agentfox-shields-breakdown = { $ads } ads · { $trackers } trackers · { $cosmetic } cosmetic hides
++agentfox-shields-level = Blocking level
++agentfox-shields-standard = Standard
++agentfox-shields-aggressive = Aggressive
++agentfox-shields-annoyances = Annoyances & cookie notices
++agentfox-shields-scriptlets = Run scriptlets (page-visible)
++agentfox-shields-tab-only = This tab only
++agentfox-shields-recent = Recent blocked requests
++agentfox-shields-log-entry = { $host } · { $type }
++agentfox-shields-footer = If this site seems broken, try turning protection off.
++agentfox-shields-lists-pending = Preparing filter lists…
++agentfox-shields-lists-error = Could not prepare filter lists. Try agentfox adblock update.
++agentfox-shields-lists-missing = Use agentfox adblock update to install filter lists.
++agentfox-shields-policy-error = Could not change AgentFox protection.
++agentfox-shields-lists-partial = Some filter lists could not be refreshed.
+diff --git a/netwerk/protocol/http/EarlyHintPreloader.cpp b/netwerk/protocol/http/EarlyHintPreloader.cpp
+index 76362c7948..a839d37cda 100644
+--- a/netwerk/protocol/http/EarlyHintPreloader.cpp
++++ b/netwerk/protocol/http/EarlyHintPreloader.cpp
+@@ -439,6 +439,11 @@ nsresult EarlyHintPreloader::OpenChannel(
+ 
+   PriorizeAsPreload();
+ 
++  // Associate this speculative request before notifying channel observers.
++  nsCOMPtr<nsILoadInfo> loadInfo = mChannel->LoadInfo();
++  static_cast<LoadInfo*>(loadInfo.get())
++      ->UpdateBrowsingContextID(aBrowsingContextID);
++
+   rv = mChannel->AsyncOpen(mParentListener);
+   if (NS_FAILED(rv)) {
+     mParentListener = nullptr;
+@@ -447,16 +452,6 @@ nsresult EarlyHintPreloader::OpenChannel(
+ 
+   SetState(ePreloaderOpened);
+ 
+-  // Setting the BrowsingContextID here to let Early Hint requests show up in
+-  // devtools. Normally that would automatically happen if we would pass the
+-  // nsILoadGroup in ns_NewChannel above, but the nsILoadGroup is inaccessible
+-  // here in the ParentProcess. The nsILoadGroup only exists in ContentProcess
+-  // as part of the document and nsDocShell. It is also not yet determined which
+-  // ContentProcess this load belongs to.
+-  nsCOMPtr<nsILoadInfo> loadInfo = mChannel->LoadInfo();
+-  static_cast<LoadInfo*>(loadInfo.get())
+-      ->UpdateBrowsingContextID(aBrowsingContextID);
+-
+   return NS_OK;
+ }
+ 
+diff --git a/remote/webdriver-bidi/jar.mn b/remote/webdriver-bidi/jar.mn
+index ecadd7e9c6..289a7df6a7 100644
+--- a/remote/webdriver-bidi/jar.mn
++++ b/remote/webdriver-bidi/jar.mn
+@@ -22,6 +22,7 @@ remote.jar:
+   content/webdriver-bidi/modules/RootBiDiModule.sys.mjs (modules/RootBiDiModule.sys.mjs)
+ 
+   # AgentFox vendor root modules
++  content/webdriver-bidi/modules/root/agentfox/adblock.sys.mjs (modules/root/agentfox/adblock.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs (modules/root/agentfox/browser.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/debug.sys.mjs (modules/root/agentfox/debug.sys.mjs)
+   content/webdriver-bidi/modules/root/agentfox/dom.sys.mjs (modules/root/agentfox/dom.sys.mjs)
+diff --git a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+index ae9ac6fee0..c611cee8b3 100644
+--- a/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
++++ b/remote/webdriver-bidi/modules/ModuleRegistry.sys.mjs
+@@ -18,6 +18,8 @@ export const modules = {
+ 
+ // eslint-disable-next-line mozilla/lazy-getter-object-name
+ ChromeUtils.defineESModuleGetters(modules.root.agentfox, {
++  adblock:
++    "chrome://remote/content/webdriver-bidi/modules/root/agentfox/adblock.sys.mjs",
+   browser:
+     "chrome://remote/content/webdriver-bidi/modules/root/agentfox/browser.sys.mjs",
+   debug:
+diff --git a/remote/webdriver-bidi/modules/root/agentfox/adblock.sys.mjs b/remote/webdriver-bidi/modules/root/agentfox/adblock.sys.mjs
+new file mode 100644
+index 0000000000..ef559b005f
+--- /dev/null
++++ b/remote/webdriver-bidi/modules/root/agentfox/adblock.sys.mjs
+@@ -0,0 +1,172 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { RootBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/RootBiDiModule.sys.mjs";
++import { AgentFoxShields, shieldsSite } from "chrome://agentfoxshields/content/AgentFoxShields.sys.mjs";
++
++const lazy = {};
++ChromeUtils.defineESModuleGetters(lazy, {
++  error: "chrome://remote/content/shared/webdriver/Errors.sys.mjs",
++  NavigableManager: "chrome://remote/content/shared/NavigableManager.sys.mjs",
++});
++
++function invalid(message) {
++  return new lazy.error.InvalidArgumentError(message);
++}
++
++function boundedInteger(value, min, max) {
++  if (!Number.isSafeInteger(value) || value < min || value > max) {
++    throw invalid("Invalid cursor or page size");
++  }
++  return value;
++}
++
++class AdblockModule extends RootBiDiModule {
++  #events = false;
++
++  #tab(context, required = false) {
++    if (context === undefined && !required) {
++      return undefined;
++    }
++    if (typeof context !== "string" || !context.length || context.length > 128) {
++      throw invalid("Expected a browsing context ID");
++    }
++    const navigable = this._getNavigable(context);
++    return navigable.top.embedderElement;
++  }
++
++  #site(site) {
++    try {
++      return site === undefined ? undefined : shieldsSite(site);
++    } catch (error) {
++      throw invalid(error.message);
++    }
++  }
++
++  getPolicy({ context, site } = {}) {
++    return AgentFoxShields.policy(this.#tab(context), this.#site(site));
++  }
++
++  setPolicy({ scope, context, site, level, accountLevel, annoyances } = {}) {
++    const browser = this.#tab(context, scope === "context");
++    site = this.#site(site);
++    if (level === undefined && accountLevel === undefined && annoyances === undefined) {
++      throw invalid("No policy change specified");
++    }
++    try {
++      return AgentFoxShields.setPolicy({ scope, browser, site, level, accountLevel, annoyances });
++    } catch (error) {
++      throw invalid(error.message);
++    }
++  }
++
++  status({ context } = {}) {
++    return AgentFoxShields.status(this.#tab(context, true));
++  }
++
++  blockedRequests({ context, cursor = 0, limit = 64 } = {}) {
++    return AgentFoxShields.blocked(
++      this.#tab(context, true),
++      boundedInteger(cursor, 0, Number.MAX_SAFE_INTEGER),
++      boundedInteger(limit, 1, 128)
++    );
++  }
++
++  engineFormat() {
++    try {
++      return { format: AgentFoxShields.engineFormat() };
++    } catch (error) {
++      throw invalid(error.message);
++    }
++  }
++
++  async loadEngine({ path, sha256, tier = 1, partial = false } = {}) {
++    if (typeof path !== "string" || typeof partial !== "boolean") {
++      throw invalid("An engine path is required and partial must be boolean");
++    }
++    tier = boundedInteger(tier, 1, 4);
++    try {
++      return await AgentFoxShields.loadEngine(path, sha256, tier, partial);
++    } catch (error) {
++      throw invalid(error.message);
++    }
++  }
++
++  async updateLists(options) {
++    return this.loadEngine(options);
++  }
++
++  watchListRequests({ enabled = true } = {}) {
++    if (typeof enabled !== "boolean") {
++      throw invalid("enabled must be boolean");
++    }
++    AgentFoxShields.setListsSink(enabled ? tier => this.emitEvent("agentfox:adblock.listsNeeded", { tier }) : null);
++    return { enabled };
++  }
++
++  listsUnavailable({ tier = 1 } = {}) {
++    AgentFoxShields.listsUnavailable(boundedInteger(tier, 1, 4));
++    return {};
++  }
++
++  getCustomRules() {
++    return AgentFoxShields.getRules();
++  }
++
++  addCustomRules({ rules, replace = false } = {}) {
++    if (typeof replace !== "boolean") {
++      throw invalid("replace must be boolean");
++    }
++    try {
++      return AgentFoxShields.customRules(rules, replace);
++    } catch (error) {
++      throw invalid(error.message);
++    }
++  }
++
++  clearCustomRules() {
++    return AgentFoxShields.customRules([], true);
++  }
++
++  setCosmetic({ enabled } = {}) {
++    if (typeof enabled !== "boolean") {
++      throw invalid("enabled must be boolean");
++    }
++    return AgentFoxShields.setCosmetic(enabled);
++  }
++
++  setScriptlets({ enabled } = {}) {
++    if (typeof enabled !== "boolean") {
++      throw invalid("enabled must be boolean");
++    }
++    return AgentFoxShields.setScriptlets(enabled);
++  }
++
++  setEvents({ enabled } = {}) {
++    if (typeof enabled !== "boolean") {
++      throw invalid("enabled must be boolean");
++    }
++    this.#events = enabled;
++    AgentFoxShields.setEvents(enabled ? (context, entry) => {
++      const id = lazy.NavigableManager.getIdForBrowsingContext(context);
++      if (id) {
++        this._emitEventForBrowsingContext(id, "agentfox:adblock.requestBlocked", { context: id, ...entry });
++      }
++    } : null);
++    return { enabled };
++  }
++
++  destroy() {
++    if (this.#events) {
++      AgentFoxShields.setEvents(null);
++    }
++    AgentFoxShields.setListsSink(null);
++  }
++
++  static get supportedEvents() {
++    return ["agentfox:adblock.requestBlocked", "agentfox:adblock.listsNeeded"];
++  }
++}
++
++export const adblock = AdblockModule;
+diff --git a/toolkit/library/rust/shared/Cargo.toml b/toolkit/library/rust/shared/Cargo.toml
+index f4d0b40385..5e0436c0d4 100644
+--- a/toolkit/library/rust/shared/Cargo.toml
++++ b/toolkit/library/rust/shared/Cargo.toml
+@@ -123,6 +123,7 @@ uritemplate_glue = { path = "../../../../netwerk/base/uritemplate_glue" }
+ 
+ adblock = { version = "0.12.1", features = ["full-regex-handling", "single-thread"], default-features = false }
+ content_classifier_engine = { path = "../../../components/content-classifier/content_classifier_engine" }
++agentfox_shields = { path = "../../../../browser/components/adblock" }
+ 
+ libz-rs-sys = { version = "0.6", features = ["custom-prefix"], optional = true }
+ zlib-rs = { version = "0.6", features = ["avx512"], optional = true }
+diff --git a/toolkit/library/rust/shared/lib.rs b/toolkit/library/rust/shared/lib.rs
+index 3483e33e61..da0256c870 100644
+--- a/toolkit/library/rust/shared/lib.rs
++++ b/toolkit/library/rust/shared/lib.rs
+@@ -157,6 +157,7 @@ extern crate urlpattern_glue;
+ 
+ extern crate adblock;
+ extern crate content_classifier_engine;
++extern crate agentfox_shields;
+ 
+ #[cfg(feature = "libz-rs-sys")]
+ extern crate libz_rs_sys;

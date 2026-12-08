@@ -1,0 +1,963 @@
+From 348fa88c94c59d37be5ed31db8907255329d928b Mon Sep 17 00:00:00 2001
+From: blurskye <blurskye@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:51:36 +0600
+Subject: [PATCH] Live picture as an IOSurface on macOS
+
+For a host watching the window on macOS, the render thread now blits the
+cropped, scaled frame straight into a BGRA IOSurface from a CoreVideo pool,
+flushes, and waits for a GL fence on a later frame or shortly after the last
+one. VideoToolbox takes that CVPixelBuffer as it is: the hardware encoder
+converts it on the GPU, the software one reads it once. The pool hands out
+only surfaces nobody holds, the encoder included.
+
+When the surface path fails, the cause is logged and sent as an E message,
+and the next picture goes by WebRender's screenshot under a new greeting.
+The greeting's path is iosurface: in hardware 2 GPU passes and no CPU
+copies, where WebRender's screenshot took 2 passes and 3 copies.
+
+What each system's encoder does to a picture first is now one function,
+WithEncoder, with a test.
+---
+ dom/media/gtest/TestAgentFoxFrame.cpp         |  42 +++
+ dom/media/platforms/AgentFoxFrame.h           |  57 +++
+ dom/media/platforms/PlatformEncoderModule.h   |   3 +
+ dom/media/platforms/apple/AppleVTEncoder.cpp  |  11 +
+ dom/media/platforms/apple/AppleVTEncoder.h    |   1 +
+ gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 327 +++++++++++++++++-
+ gfx/webrender_bindings/AgentFoxVideoGL.h      |  50 ++-
+ .../AgentFoxVideoStream.cpp                   | 111 ++++--
+ gfx/webrender_bindings/AgentFoxVideoStream.h  |  22 +-
+ 9 files changed, 573 insertions(+), 51 deletions(-)
+
+diff --git a/dom/media/gtest/TestAgentFoxFrame.cpp b/dom/media/gtest/TestAgentFoxFrame.cpp
+index befd6eca89..b2006cb09e 100644
+--- a/dom/media/gtest/TestAgentFoxFrame.cpp
++++ b/dom/media/gtest/TestAgentFoxFrame.cpp
+@@ -153,6 +153,48 @@ TEST(AgentFoxFrame, Hello)
+             (agentfox::FrameCopies{"readback", 2, 1, true}));
+ }
+ 
++TEST(AgentFoxFrame, EncoderCopies)
++{
++  using agentfox::EncoderFamily;
++  using agentfox::EncoderInput;
++  using agentfox::FrameCopies;
++  using agentfox::WithEncoder;
++
++  // Pictures the encoder takes as they are.
++  const FrameCopies dmabuf{"dmabuf", 2, 0, false};
++  EXPECT_EQ(
++      WithEncoder(dmabuf, EncoderFamily::FFmpeg, EncoderInput::AsIs, true),
++      dmabuf);
++
++  // WebRender's screenshot in memory.
++  const FrameCopies shot{"readback", 1, 2, false};
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::FFmpeg, EncoderInput::Bgra, true),
++            (FrameCopies{"readback", 2, 3, false}));
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::FFmpeg, EncoderInput::Bgra, false),
++            (FrameCopies{"readback", 1, 3, true}));
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::MediaFoundation,
++                        EncoderInput::Bgra, true),
++            (FrameCopies{"readback", 1, 4, true}));
++  EXPECT_EQ(WithEncoder(shot, EncoderFamily::MediaFoundation,
++                        EncoderInput::Bgra, false),
++            (FrameCopies{"readback", 1, 3, true}));
++  EXPECT_EQ(
++      WithEncoder(shot, EncoderFamily::VideoToolbox, EncoderInput::Bgra, true),
++      (FrameCopies{"readback", 2, 3, false}));
++  EXPECT_EQ(
++      WithEncoder(shot, EncoderFamily::VideoToolbox, EncoderInput::Bgra, false),
++      (FrameCopies{"readback", 1, 3, true}));
++
++  // An IOSurface drawn with one blit.
++  const FrameCopies surface{"iosurface", 1, 0, false};
++  EXPECT_EQ(WithEncoder(surface, EncoderFamily::VideoToolbox,
++                        EncoderInput::Native, true),
++            (FrameCopies{"iosurface", 2, 0, false}));
++  EXPECT_EQ(WithEncoder(surface, EncoderFamily::VideoToolbox,
++                        EncoderInput::Native, false),
++            (FrameCopies{"iosurface", 1, 1, true}));
++}
++
+ #ifdef XP_UNIX
+ TEST(AgentFoxFrame, FdFence)
+ {
+diff --git a/dom/media/platforms/AgentFoxFrame.h b/dom/media/platforms/AgentFoxFrame.h
+index d7147d6d31..630859b3ec 100644
+--- a/dom/media/platforms/AgentFoxFrame.h
++++ b/dom/media/platforms/AgentFoxFrame.h
+@@ -79,6 +79,63 @@ inline void AppendHello(nsTArray<uint8_t>& aOut, uint8_t aVersion,
+   aOut.AppendElement(aCopies->mCpuConvert ? kCopyConvert : 0);
+ }
+ 
++// The system's encoders, for what each does to a picture before it encodes
++// it.
++enum class EncoderFamily : uint8_t { FFmpeg, MediaFoundation, VideoToolbox };
++#if defined(XP_WIN)
++constexpr EncoderFamily kEncoderFamily = EncoderFamily::MediaFoundation;
++#elif defined(XP_MACOSX)
++constexpr EncoderFamily kEncoderFamily = EncoderFamily::VideoToolbox;
++#else
++constexpr EncoderFamily kEncoderFamily = EncoderFamily::FFmpeg;
++#endif
++
++// What the browser hands the encoder: a picture it takes as it is (its own
++// target, or YUV in the layout it reads), BGRA in memory, or a platform
++// picture (FrameImage::Kind::Native).
++enum class EncoderInput : uint8_t { AsIs, Bgra, Native };
++
++// The whole way to the encoder's input: aCopies, the browser's part, and what
++// a hardware or software encoder of aFamily does to aInput first.
++inline FrameCopies WithEncoder(FrameCopies aCopies, EncoderFamily aFamily,
++                               EncoderInput aInput, bool aHardware) {
++  switch (aInput) {
++    case EncoderInput::AsIs:
++      break;
++    case EncoderInput::Bgra:
++      if (aFamily == EncoderFamily::MediaFoundation) {
++        // Converted to NV12 in memory
++        // (WMFMediaDataEncoder::ConvertToNV12InputSample); hardware uploads
++        // that.
++        aCopies.mCpuCopies += aHardware ? 2 : 1;
++        aCopies.mCpuConvert = true;
++        break;
++      }
++      // VA-API uploads it as BGRX and its video processor converts it;
++      // VideoToolbox wraps it (AppleVTEncoder::CreateCVPixelBuffer), and in
++      // hardware copies it into a surface of its own and converts it there.
++      // Software encoders convert it in memory.
++      aCopies.mCpuCopies += 1;
++      if (aHardware) {
++        aCopies.mGpuPasses += 1;
++      } else {
++        aCopies.mCpuConvert = true;
++      }
++      break;
++    case EncoderInput::Native:
++      // VideoToolbox takes the IOSurface: hardware converts it on the GPU,
++      // software reads and converts it on the CPU.
++      if (aHardware) {
++        aCopies.mGpuPasses += 1;
++      } else {
++        aCopies.mCpuCopies += 1;
++        aCopies.mCpuConvert = true;
++      }
++      break;
++  }
++  return aCopies;
++}
++
+ // The YUV layout an encoder takes pictures in memory in: NV12 for VA-API,
+ // I420 for OpenH264, or none (BGRA only).
+ enum class Packing : uint8_t { None, Nv12, I420 };
+diff --git a/dom/media/platforms/PlatformEncoderModule.h b/dom/media/platforms/PlatformEncoderModule.h
+index 76b9e3b2e1..ec65a6259b 100644
+--- a/dom/media/platforms/PlatformEncoderModule.h
++++ b/dom/media/platforms/PlatformEncoderModule.h
+@@ -153,6 +153,9 @@ class MediaDataEncoder {
+   // The YUV layout it takes AgentFox's pictures in memory in, as well as BGRA
+   // ones; None for BGRA only.
+   virtual ::mozilla::agentfox::Packing AgentFoxPacking() const { return {}; }
++  // Whether it takes AgentFox's platform pictures (FrameImage::Kind::Native)
++  // as they are: IOSurface CVPixelBuffers on macOS.
++  virtual bool AgentFoxNative() const { return false; }
+ 
+   friend class PlatformEncoderModule;
+ 
+diff --git a/dom/media/platforms/apple/AppleVTEncoder.cpp b/dom/media/platforms/apple/AppleVTEncoder.cpp
+index 172cfa153f..13e3a54837 100644
+--- a/dom/media/platforms/apple/AppleVTEncoder.cpp
++++ b/dom/media/platforms/apple/AppleVTEncoder.cpp
+@@ -7,8 +7,10 @@
+ #include <CoreFoundation/CFArray.h>
+ #include <CoreFoundation/CFByteOrder.h>
+ #include <CoreFoundation/CFDictionary.h>
++#include <CoreVideo/CVPixelBuffer.h>
+ #include <MacTypes.h>
+ 
++#include "AgentFoxFrame.h"
+ #include "AnnexB.h"
+ #include "H264.h"
+ #include "ImageContainer.h"
+@@ -1044,6 +1046,15 @@ static void ReleaseImage(void* aImageGrip, const void* aDataPtr,
+ CVPixelBufferRef AppleVTEncoder::CreateCVPixelBuffer(Image* aSource) {
+   AssertOnTaskQueue();
+ 
++  if (auto* frame = aSource->AsAgentFoxFrame()) {
++    // AgentFox's live picture: an IOSurface the GPU drew, taken as it is.
++    if (frame->GetKind() != ::mozilla::agentfox::FrameImage::Kind::Native) {
++      LOGE("AgentFox picture this encoder cannot take");
++      return nullptr;
++    }
++    return CVPixelBufferRetain(static_cast<CVPixelBufferRef>(frame->Native()));
++  }
++
+   auto sfr = EncoderConfig::SampleFormat::FromImage(aSource);
+   if (sfr.isErr()) {
+     MediaResult err = sfr.unwrapErr();
+diff --git a/dom/media/platforms/apple/AppleVTEncoder.h b/dom/media/platforms/apple/AppleVTEncoder.h
+index 939313d0a8..90130b01bc 100644
+--- a/dom/media/platforms/apple/AppleVTEncoder.h
++++ b/dom/media/platforms/apple/AppleVTEncoder.h
+@@ -51,6 +51,7 @@ class AppleVTEncoder final : public MediaDataEncoder {
+     return mIsHardwareAccelerated ? "apple hardware VT encoder"_ns
+                                   : "apple software VT encoder"_ns;
+   }
++  bool AgentFoxNative() const override { return true; }
+ 
+   void OutputFrame(OSStatus aStatus, VTEncodeInfoFlags aFlags,
+                    CMSampleBufferRef aBuffer);
+diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.cpp b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
+index 27d153b3df..d6b9976e34 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoGL.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
+@@ -4,6 +4,9 @@
+ 
+ #include "AgentFoxVideoGL.h"
+ 
++#include <iterator>
++#include <utility>
++
+ #include "GLContext.h"
+ #include "GLTypes.h"
+ #include "ScopedGLHelpers.h"
+@@ -17,6 +20,15 @@
+ #  include "GLContextEGL.h"
+ #  include "GLLibraryEGL.h"
+ #endif
++#ifdef XP_MACOSX
++#  include <CoreFoundation/CoreFoundation.h>
++#  include <CoreVideo/CVPixelBufferIOSurface.h>
++#  include <CoreVideo/CVPixelBufferPool.h>
++#  include <OpenGL/CGLIOSurface.h>
++
++#  include "CFTypeRefPtr.h"
++#  include "GLContextCGL.h"
++#endif
+ 
+ namespace mozilla {
+ namespace wr {
+@@ -146,6 +158,33 @@ void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
+                    nullptr);
+ }
+ 
++#ifdef XP_MACOSX
++// IOSurfaces in flight: one being drawn, one waiting for its fence, one being
++// encoded and one to spare.
++constexpr uint32_t kNativeSlots = 4;
++// VideoToolbox may hold a surface a little after its picture is gone.
++constexpr int32_t kPoolSurfaces = kNativeSlots + 2;
++// How long the render thread waits for the GPU to draw a picture, as the
++// encoder waits for a dmabuf.
++constexpr uint64_t kNativeWaitNs = 1000000000;
++
++void ReleasePixelBuffer(void* aPicture) {
++  CVPixelBufferRelease(static_cast<CVPixelBufferRef>(aPicture));
++}
++
++CFTypeRefPtr<CFNumberRef> Number(int32_t aValue) {
++  return CFTypeRefPtr<CFNumberRef>::WrapUnderCreateRule(
++      CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &aValue));
++}
++
++CFTypeRefPtr<CFDictionaryRef> Dictionary(const void** aKeys,
++                                         const void** aValues, CFIndex aCount) {
++  return CFTypeRefPtr<CFDictionaryRef>::WrapUnderCreateRule(CFDictionaryCreate(
++      kCFAllocatorDefault, aKeys, aValues, aCount,
++      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
++}
++#endif
++
+ #ifdef MOZ_WIDGET_GTK
+ constexpr uint32_t kDrmXrgb8888 = 0x34325258;  // DRM_FORMAT_XRGB8888
+ constexpr uint64_t kModifierInvalid = 0x00ffffffffffffffull;
+@@ -173,9 +212,11 @@ UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
+                                    nsACString& aReason) {
+   UniquePtr<VideoGL> video(new VideoGL(aGL, aOnFreed));
+   video->mCanImport = video->InitImport(video->mImportFailure);
++  video->mCanDrawNative = video->InitNative(video->mNativeFailure);
+   video->mCanReadBack = video->InitReadback(video->mReadbackFailure);
+-  if (!video->mCanImport && !video->mCanReadBack) {
+-    aReason = nsPrintfCString("%s; %s", video->mImportFailure.get(),
++  if (!video->mCanImport && !video->mCanDrawNative && !video->mCanReadBack) {
++    aReason = nsPrintfCString("%s; %s; %s", video->mImportFailure.get(),
++                              video->mNativeFailure.get(),
+                               video->mReadbackFailure.get());
+     video->Destroy();
+     return nullptr;
+@@ -186,7 +227,9 @@ UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
+ VideoGL::VideoGL(gl::GLContext* aGL, void (*aOnFreed)())
+     : mGL(aGL), mOnFreed(aOnFreed) {}
+ 
+-VideoGL::~VideoGL() { MOZ_ASSERT(!mProgram && mImports.IsEmpty()); }
++VideoGL::~VideoGL() {
++  MOZ_ASSERT(!mProgram && mImports.IsEmpty() && mBound.IsEmpty());
++}
+ 
+ bool VideoGL::InitImport(nsACString& aReason) {
+ #ifdef MOZ_WIDGET_GTK
+@@ -234,6 +277,25 @@ bool VideoGL::InitImport(nsACString& aReason) {
+ #endif
+ }
+ 
++bool VideoGL::InitNative(nsACString& aReason) {
++#ifdef XP_MACOSX
++  if (mGL->GetContextType() != gl::GLContextType::CGL) {
++    aReason.AssignLiteral("WebRender does not draw with CGL");
++    return false;
++  }
++  if (!mGL->IsSupported(gl::GLFeature::framebuffer_blit) ||
++      !mGL->IsSupported(gl::GLFeature::sync)) {
++    aReason.AssignLiteral("GL has no blits or fences");
++    return false;
++  }
++  mNativeSlots = new agentfox::FrameSlots(kNativeSlots, mOnFreed);
++  return true;
++#else
++  aReason.AssignLiteral("no platform pictures on this system");
++  return false;
++#endif
++}
++
+ bool VideoGL::InitReadback(nsACString& aReason) {
+   if (!mGL->IsSupported(gl::GLFeature::framebuffer_blit) ||
+       !mGL->IsSupported(gl::GLFeature::map_buffer_range) ||
+@@ -596,6 +658,250 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
+ 
+ void VideoGL::DropReadback(int32_t aSlot) { mReadSlots->Give(uint32_t(aSlot)); }
+ 
++// A pool of BGRA IOSurfaces of aSize that VideoToolbox takes as they are. The
++// pool hands out only surfaces nobody holds, the encoder included.
++bool VideoGL::NativePool(const gfx::IntSize& aSize, nsACString& aFailure) {
++#ifdef XP_MACOSX
++  if (mPool && aSize == mPoolSize) {
++    return true;
++  }
++  ReleaseNative(true);
++  // Surfaces never age out, so the framebuffers onto them stay few.
++  double age = 0;
++  auto maxAge = CFTypeRefPtr<CFNumberRef>::WrapUnderCreateRule(
++      CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &age));
++  const void* poolKeys[] = {kCVPixelBufferPoolMaximumBufferAgeKey};
++  const void* poolValues[] = {maxAge.get()};
++  CFTypeRefPtr<CFDictionaryRef> pool =
++      Dictionary(poolKeys, poolValues, std::size(poolKeys));
++  CFTypeRefPtr<CFNumberRef> format = Number(int32_t(kCVPixelFormatType_32BGRA));
++  CFTypeRefPtr<CFNumberRef> width = Number(aSize.width);
++  CFTypeRefPtr<CFNumberRef> height = Number(aSize.height);
++  CFTypeRefPtr<CFDictionaryRef> surface = Dictionary(nullptr, nullptr, 0);
++  const void* keys[] = {kCVPixelBufferPixelFormatTypeKey,
++                        kCVPixelBufferWidthKey, kCVPixelBufferHeightKey,
++                        kCVPixelBufferIOSurfacePropertiesKey};
++  const void* values[] = {format.get(), width.get(), height.get(),
++                          surface.get()};
++  CFTypeRefPtr<CFDictionaryRef> pictures =
++      Dictionary(keys, values, std::size(keys));
++  CVPixelBufferPoolRef created = nullptr;
++  CVReturn rv = CVPixelBufferPoolCreate(kCFAllocatorDefault, pool.get(),
++                                        pictures.get(), &created);
++  if (rv != kCVReturnSuccess || !created) {
++    aFailure =
++        nsPrintfCString("CoreVideo cannot make IOSurfaces (error %d)", int(rv));
++    return false;
++  }
++  mPool = created;
++  mPoolSize = aSize;
++  return true;
++#else
++  aFailure.AssignLiteral("no platform pictures on this system");
++  return false;
++#endif
++}
++
++// A framebuffer onto aPicture's IOSurface, made once for each surface.
++uint32_t VideoGL::NativeFramebuffer(void* aPicture, nsACString& aFailure) {
++#ifdef XP_MACOSX
++  IOSurfaceRef surface =
++      CVPixelBufferGetIOSurface(static_cast<CVPixelBufferRef>(aPicture));
++  if (!surface) {
++    aFailure.AssignLiteral("CoreVideo gave a picture with no IOSurface");
++    return 0;
++  }
++  for (const Bound& bound : mBound) {
++    if (bound.mSurface == surface) {
++      return bound.mFramebuffer;
++    }
++  }
++  if (mBound.Length() >= size_t(kPoolSurfaces)) {
++    DropBound(mBound[0], true);
++    mBound.RemoveElementAt(0);
++  }
++  Bound bound;
++  bound.mSurface = CFRetain(surface);
++  mGL->fGenTextures(1, &bound.mTexture);
++  CGLError error;
++  {
++    gl::ScopedBindTexture bind(mGL, bound.mTexture,
++                               LOCAL_GL_TEXTURE_RECTANGLE_ARB);
++    error =
++        CGLTexImageIOSurface2D(gl::GLContextCGL::Cast(mGL)->GetCGLContext(),
++                               LOCAL_GL_TEXTURE_RECTANGLE_ARB, LOCAL_GL_RGBA,
++                               mPoolSize.width, mPoolSize.height, LOCAL_GL_BGRA,
++                               LOCAL_GL_UNSIGNED_INT_8_8_8_8_REV, surface, 0);
++  }
++  GLenum status = 0;
++  if (error == kCGLNoError) {
++    mGL->fGenFramebuffers(1, &bound.mFramebuffer);
++    gl::ScopedBindFramebuffer attach(mGL, bound.mFramebuffer);
++    mGL->fFramebufferTexture2D(LOCAL_GL_FRAMEBUFFER, LOCAL_GL_COLOR_ATTACHMENT0,
++                               LOCAL_GL_TEXTURE_RECTANGLE_ARB, bound.mTexture,
++                               0);
++    status = mGL->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
++  }
++  if (status != LOCAL_GL_FRAMEBUFFER_COMPLETE) {
++    aFailure = nsPrintfCString(
++        "GL cannot draw into an IOSurface (CGL error %d, status %x)",
++        int(error), unsigned(status));
++    DropBound(bound, true);
++    return 0;
++  }
++  mBound.AppendElement(bound);
++  return bound.mFramebuffer;
++#else
++  aFailure.AssignLiteral("no platform pictures on this system");
++  return 0;
++#endif
++}
++
++void VideoGL::DropBound(Bound& aBound, bool aGL) {
++  if (aGL && aBound.mFramebuffer) {
++    mGL->fDeleteFramebuffers(1, &aBound.mFramebuffer);
++  }
++  if (aGL && aBound.mTexture) {
++    mGL->fDeleteTextures(1, &aBound.mTexture);
++  }
++#ifdef XP_MACOSX
++  if (aBound.mSurface) {
++    CFRelease(aBound.mSurface);
++  }
++#endif
++  aBound = Bound();
++}
++
++// Lets go of the pool and the framebuffers onto it. Pictures out with the
++// encoder keep their surfaces.
++void VideoGL::ReleaseNative(bool aGL) {
++  for (Bound& bound : mBound) {
++    DropBound(bound, aGL);
++  }
++  mBound.Clear();
++#ifdef XP_MACOSX
++  if (mPool) {
++    CVPixelBufferPoolRelease(static_cast<CVPixelBufferPoolRef>(mPool));
++  }
++#endif
++  mPool = nullptr;
++  mPoolSize = gfx::IntSize();
++}
++
++int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
++                             const gfx::IntSize& aWindow, bool aTopLeft,
++                             const gfx::IntSize& aSize, nsACString& aFailure) {
++  if (!mCanDrawNative) {
++    aFailure = mNativeFailure;
++    return -1;
++  }
++#ifdef XP_MACOSX
++  if (!NativePool(aSize, aFailure)) {
++    return -1;
++  }
++  int32_t slot = mNativeSlots->Take();
++  if (slot < 0) {
++    return -1;
++  }
++  CFTypeRefPtr<CFNumberRef> threshold = Number(kPoolSurfaces);
++  const void* keys[] = {kCVPixelBufferPoolAllocationThresholdKey};
++  const void* values[] = {threshold.get()};
++  CFTypeRefPtr<CFDictionaryRef> limit =
++      Dictionary(keys, values, std::size(keys));
++  CVPixelBufferRef picture = nullptr;
++  CVReturn rv = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
++      kCFAllocatorDefault, static_cast<CVPixelBufferPoolRef>(mPool),
++      limit.get(), &picture);
++  if (rv == kCVReturnWouldExceedAllocationThreshold) {
++    mNativeSlots->Give(uint32_t(slot));
++    // VideoToolbox still holds every surface. It lets one go within a picture
++    // or two, so look again on the next frame.
++    if (mOnFreed) {
++      mOnFreed();
++    }
++    return -1;
++  }
++  if (rv != kCVReturnSuccess || !picture) {
++    mNativeSlots->Give(uint32_t(slot));
++    aFailure = nsPrintfCString(
++        "CoreVideo has no IOSurface to draw into (error %d)", int(rv));
++    return -1;
++  }
++  GLuint framebuffer = NativeFramebuffer(picture, aFailure);
++  if (!framebuffer) {
++    ReleasePixelBuffer(picture);
++    mNativeSlots->Give(uint32_t(slot));
++    return -1;
++  }
++  (void)mGL->fGetError();
++  {
++    gl::ScopedBindFramebuffer bind(mGL);
++    ScopedPlainState plain(mGL);
++    Blit(aSource, aWindow, aTopLeft, framebuffer, aSize);
++  }
++  GLenum error = mGL->fGetError();
++  GLsync sync = nullptr;
++  if (!error) {
++    sync = mGL->fFenceSync(LOCAL_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++  }
++  // Other users of the surface see what GL drew once it is flushed.
++  mGL->fFlush();
++  if (!sync) {
++    ReleasePixelBuffer(picture);
++    mNativeSlots->Give(uint32_t(slot));
++    if (error) {
++      aFailure = nsPrintfCString(
++          "GL could not draw into the IOSurface (error %x)", unsigned(error));
++    } else {
++      aFailure.AssignLiteral("GL could not make a fence");
++    }
++    return -1;
++  }
++  mNatives[slot] = Native{picture, sync, aSize};
++  return slot;
++#else
++  aFailure.AssignLiteral("no platform pictures on this system");
++  return -1;
++#endif
++}
++
++already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
++    int32_t aSlot, nsACString& aFailure) {
++#ifdef XP_MACOSX
++  Native native = std::exchange(mNatives[size_t(aSlot)], Native());
++  GLsync sync = static_cast<GLsync>(native.mSync);
++  GLenum waited = mGL->fClientWaitSync(sync, LOCAL_GL_SYNC_FLUSH_COMMANDS_BIT,
++                                       kNativeWaitNs);
++  mGL->fDeleteSync(sync);
++  if (waited != LOCAL_GL_ALREADY_SIGNALED &&
++      waited != LOCAL_GL_CONDITION_SATISFIED) {
++    ReleasePixelBuffer(native.mPicture);
++    mNativeSlots->Give(uint32_t(aSlot));
++    aFailure.AssignLiteral("the GPU did not finish a picture in time");
++    return nullptr;
++  }
++  return MakeAndAddRef<agentfox::FrameImage>(native.mSize, native.mPicture,
++                                             ReleasePixelBuffer,
++                                             mNativeSlots.get(), aSlot);
++#else
++  aFailure.AssignLiteral("no platform pictures on this system");
++  return nullptr;
++#endif
++}
++
++void VideoGL::DropNative(int32_t aSlot) {
++#ifdef XP_MACOSX
++  Native native = std::exchange(mNatives[size_t(aSlot)], Native());
++  if (native.mSync) {
++    mGL->fDeleteSync(static_cast<GLsync>(native.mSync));
++  }
++  ReleasePixelBuffer(native.mPicture);
++#endif
++  if (mNativeSlots) {
++    mNativeSlots->Give(uint32_t(aSlot));
++  }
++}
++
+ void VideoGL::Unmap(Readback& aReadback) {
+   if (!aReadback.mMapped) {
+     return;
+@@ -608,6 +914,7 @@ void VideoGL::Unmap(Readback& aReadback) {
+ 
+ void VideoGL::Destroy() {
+   DropImports();
++  ReleaseNative(true);
+   if (mReadSlots) {
+     // The encoder may still read a mapped picture: give it a moment.
+     for (uint32_t waited = 0; waited < kDestroyWaitMs; waited++) {
+@@ -648,6 +955,20 @@ void VideoGL::Destroy() {
+   }
+   mCanImport = false;
+   mCanReadBack = false;
++  mCanDrawNative = false;
++}
++
++void VideoGL::Abandon() {
++  ReleaseNative(false);
++#ifdef XP_MACOSX
++  for (Native& native : mNatives) {
++    ReleasePixelBuffer(native.mPicture);
++    native = Native();
++  }
++#endif
++  mCanImport = false;
++  mCanReadBack = false;
++  mCanDrawNative = false;
+ }
+ 
+ }  // namespace wr
+diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.h b/gfx/webrender_bindings/AgentFoxVideoGL.h
+index a32ca55df0..eb86fc1622 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoGL.h
++++ b/gfx/webrender_bindings/AgentFoxVideoGL.h
+@@ -23,8 +23,9 @@ namespace wr {
+  * The GPU side of AgentFox's live picture for a WebRender that draws with GL
+  * into one framebuffer. It crops, scales and flips the composited frame in
+  * one blit, either straight into a picture the encoder owns (a dmabuf of a
+- * VA-API surface on Linux) or into a scratch texture that a shader packs as
+- * NV12 or I420 for one read back into a mapped buffer. Render thread only,
++ * VA-API surface on Linux), into a platform picture the encoder takes as it
++ * is (an IOSurface on macOS), or into a scratch texture that a shader packs
++ * as NV12 or I420 for one read back into a mapped buffer. Render thread only,
+  * with the window's GL context current.
+  */
+ class VideoGL final {
+@@ -65,8 +66,27 @@ class VideoGL final {
+   // Lets go of the targets drawn into last, for an encoder that is gone.
+   void ForgetTargets() { DropImports(); }
+ 
++  // Whether it can draw into platform pictures the encoder takes as they are
++  // (IOSurfaces on macOS), and why not.
++  bool CanDrawNative() const { return mCanDrawNative; }
++  const nsCString& NativeFailure() const { return mNativeFailure; }
++  // Starts drawing aSource into a platform picture of aSize. The slot to
++  // finish on a later frame, or -1: with no reason when every picture is in
++  // use, with the reason when this failed.
++  int32_t StartNative(const gfx::IntRect& aSource, const gfx::IntSize& aWindow,
++                      bool aTopLeft, const gfx::IntSize& aSize,
++                      nsACString& aFailure);
++  // Waits for the GPU to finish a started picture. Null, with the reason,
++  // when it did not.
++  already_AddRefed<agentfox::FrameImage> FinishNative(int32_t aSlot,
++                                                      nsACString& aFailure);
++  // Lets go of a started picture that is not wanted.
++  void DropNative(int32_t aSlot);
++
+   // Deletes the GL objects; the context must be current.
+   void Destroy();
++  // Lets go of what is not GL's, for a context that is lost.
++  void Abandon();
+ 
+  private:
+   struct Import {
+@@ -80,16 +100,32 @@ class VideoGL final {
+     agentfox::YuvLayout mLayout;
+     const uint8_t* mMapped = nullptr;
+   };
++  struct Native {
++    void* mPicture = nullptr;  // CVPixelBufferRef
++    void* mSync = nullptr;     // GLsync
++    gfx::IntSize mSize;
++  };
++  // A framebuffer onto one surface of the pool.
++  struct Bound {
++    const void* mSurface = nullptr;  // IOSurfaceRef, retained
++    uint32_t mTexture = 0;
++    uint32_t mFramebuffer = 0;
++  };
+ 
+   VideoGL(gl::GLContext* aGL, void (*aOnFreed)());
+   bool InitImport(nsACString& aReason);
+   bool InitReadback(nsACString& aReason);
++  bool InitNative(nsACString& aReason);
+   bool ImportTargets(agentfox::FrameTargets* aTargets, nsACString& aFailure);
+   void DropImports();
+   void Blit(const gfx::IntRect& aSource, const gfx::IntSize& aWindow,
+             bool aTopLeft, uint32_t aFramebuffer, const gfx::IntSize& aSize);
+   UniquePtr<agentfox::FrameFence> Fence();
+   void Unmap(Readback& aReadback);
++  bool NativePool(const gfx::IntSize& aSize, nsACString& aFailure);
++  uint32_t NativeFramebuffer(void* aPicture, nsACString& aFailure);
++  void DropBound(Bound& aBound, bool aGL);
++  void ReleaseNative(bool aGL);
+ 
+   RefPtr<gl::GLContext> mGL;
+   void (*const mOnFreed)();
+@@ -118,6 +154,16 @@ class VideoGL final {
+   gfx::IntSize mPackedSize;
+   RefPtr<agentfox::FrameSlots> mReadSlots;
+   Readback mReadbacks[agentfox::FrameSlots::kMaxSlots];
++
++  // Platform pictures: a pool of surfaces of one size, a framebuffer onto
++  // each, and the pictures drawn but not finished.
++  bool mCanDrawNative = false;
++  nsCString mNativeFailure;
++  void* mPool = nullptr;  // CVPixelBufferPoolRef
++  gfx::IntSize mPoolSize;
++  nsTArray<Bound> mBound;
++  RefPtr<agentfox::FrameSlots> mNativeSlots;
++  Native mNatives[agentfox::FrameSlots::kMaxSlots];
+ };
+ 
+ }  // namespace wr
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+index c806ce8938..390a7ca8a2 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
+@@ -128,6 +128,8 @@ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+ // waits for one to be drawn.
+ constexpr uint32_t kTargets = 4;
+ constexpr uint32_t kFenceTimeoutMs = 1000;
++// The platform pictures VideoGL draws for an encoder that takes them.
++constexpr char kNativePath[] = "iosurface";
+ 
+ // The encoders to try, best first. One that will not start gives way to the
+ // next step; a hardware one that fails while encoding gives way to software.
+@@ -217,13 +219,15 @@ struct Picture {
+ };
+ 
+ // What the current encoder takes besides BGRA in memory, for the render
+-// thread: pictures drawn into its own targets, or YUV in memory.
++// thread: pictures drawn into its own targets, platform pictures, or YUV in
++// memory.
+ struct Offer {
+   uint32_t mSerial = 0;  // 0: no encoder
+   uint64_t mGeneration = 0;
+   gfx::IntSize mSize;
+   RefPtr<agentfox::FrameTargets> mTargets;
+   agentfox::Packing mPacking = agentfox::Packing::None;
++  bool mNative = false;
+ };
+ 
+ // A picture slot came back to a grabber that found none free.
+@@ -1238,7 +1242,8 @@ void Stream::EncodeNext() {
+ }
+ 
+ // Says what the new encoder takes, so the render thread draws for it: into
+-// its own pictures when the window can draw into them, or as YUV in memory.
++// its own pictures when the window can draw into them, into platform
++// pictures, or as YUV in memory.
+ void Stream::Publish(const Picture& aStarter) {
+   bool failed;
+   {
+@@ -1257,12 +1262,14 @@ void Stream::Publish(const Picture& aStarter) {
+     }
+   }
+   agentfox::Packing packing = mEncoder->AgentFoxPacking();
++  bool native = mEncoder->AgentFoxNative();
+   MutexAutoLock lock(mMutex);
+   mOffer.mSerial = ++mOfferSerial;
+   mOffer.mGeneration = mEncoderGeneration;
+   mOffer.mSize = mEncoderSize;
+   mOffer.mTargets = std::move(targets);
+   mOffer.mPacking = packing;
++  mOffer.mNative = native;
+ }
+ 
+ // The picture cannot go to the current encoder: draw another.
+@@ -1318,34 +1325,17 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
+ }
+ 
+ // The whole way a picture took to the encoder's input: the grabber's part,
+-// and for BGRA in memory what the encoder does with it first.
++// and what the encoder does with it first.
+ agentfox::FrameCopies Stream::Copies(const Picture& aPicture) const {
+-  agentfox::FrameCopies copies = aPicture.mCopies;
+-  if (aPicture.mImage->AsAgentFoxFrame()) {
+-    return copies;
++  agentfox::FrameImage* frame = aPicture.mImage->AsAgentFoxFrame();
++  agentfox::EncoderInput input = agentfox::EncoderInput::Bgra;
++  if (frame) {
++    input = frame->GetKind() == agentfox::FrameImage::Kind::Native
++                ? agentfox::EncoderInput::Native
++                : agentfox::EncoderInput::AsIs;
+   }
+-#if defined(XP_WIN)
+-  // Media Foundation converts it to NV12 in memory
+-  // (WMFMediaDataEncoder::ConvertToNV12InputSample); hardware uploads that.
+-  copies.mCpuCopies += mHardware ? 2 : 1;
+-  copies.mCpuConvert = true;
+-#elif defined(XP_MACOSX)
+-  // VideoToolbox wraps it (AppleVTEncoder::CreateCVPixelBuffer) and copies it
+-  // into surfaces of its own; in software it converts it too.
+-  copies.mCpuCopies += 1;
+-  copies.mCpuConvert = copies.mCpuConvert || !mHardware;
+-#else
+-  if (mHardware) {
+-    // Uploaded as BGRX, then converted by the video processor.
+-    copies.mCpuCopies += 1;
+-    copies.mGpuPasses += 1;
+-  } else {
+-    // FFmpeg converts it to I420 in memory.
+-    copies.mCpuCopies += 1;
+-    copies.mCpuConvert = true;
+-  }
+-#endif
+-  return copies;
++  return agentfox::WithEncoder(aPicture.mCopies, agentfox::kEncoderFamily,
++                               input, mHardware);
+ }
+ 
+ // The greeting: the encoder, and how pictures reach it. Sent before the
+@@ -1686,10 +1676,10 @@ bool VideoStreamGrabber::UseGL(RenderCompositor* aCompositor) {
+               ("AgentFoxVideo: WebRender's screenshots, as GL cannot draw the "
+                "picture: %s",
+                reason.get()));
+-    } else if (!mGL->CanDrawTargets()) {
++    } else if (!mGL->CanDrawTargets() && !mGL->CanDrawNative()) {
+       MOZ_LOG(sVideoLog, LogLevel::Info,
+-              ("AgentFoxVideo: no drawing into the encoder's pictures: %s",
+-               mGL->TargetsFailure().get()));
++              ("AgentFoxVideo: no drawing into the encoder's pictures: %s; %s",
++               mGL->TargetsFailure().get(), mGL->NativeFailure().get()));
+     }
+   }
+   return !!mGL;
+@@ -1747,7 +1737,8 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+   }
+ 
+   if (UseGL(compositor) &&
+-      (mGL->CanDrawTargets() || (mGL->CanReadBack() && !mReadbackFailed))) {
++      (mGL->CanDrawTargets() || (mGL->CanDrawNative() && !mNativeFailed) ||
++       (mGL->CanReadBack() && !mReadbackFailed))) {
+     if (!current) {
+       picture.mDrawTargets = mGL->CanDrawTargets();
+       picture.mModifiers = mGL->Modifiers();
+@@ -1774,6 +1765,24 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+     } else if (!offer.mTargets) {
+       mGL->ForgetTargets();
+     }
++    if (offer.mNative && !mNativeFailed && mGL->CanDrawNative()) {
++      nsAutoCString failure;
++      int32_t slot =
++          mGL->StartNative(from, aWindowSize, topLeft, picture.mSize, failure);
++      if (slot >= 0) {
++        mPending.AppendElement(
++            Pending{AsyncScreenshotHandle{}, slot, agentfox::Packing::None,
++                    picture.mSize, picture.mCaptureMicros, generation, mFrame,
++                    picture.mStamp, source, offer.mSerial, true});
++        stream->Grabbed(window);
++        return;
++      }
++      if (failure.IsEmpty()) {
++        return;  // Every picture is in use; the next one back repaints.
++      }
++      mNativeFailed = true;
++      stream->PathFailed(kNativePath, failure);
++    }
+     if (!mReadbackFailed && offer.mPacking != agentfox::Packing::None &&
+         mGL->CanReadBack()) {
+       nsAutoCString failure;
+@@ -1846,10 +1855,35 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+     picture.mGeneration = pending.mGeneration;
+     picture.mStamp = pending.mStamp;
+     picture.mSource = pending.mSource;
+-    if (pending.mReadback >= 0) {
++    if (pending.mSlot >= 0 && pending.mNative) {
++      nsAutoCString failure;
++      RefPtr<agentfox::FrameImage> image;
++      if (mGL) {
++        image = mGL->FinishNative(pending.mSlot, failure);
++      }
++      if (!image) {
++        if (mGL && !mNativeFailed) {
++          mNativeFailed = true;
++          if (stream) {
++            stream->PathFailed(kNativePath, failure);
++          }
++        }
++        continue;
++      }
++      picture.mImage = std::move(image);
++      picture.mSize = pending.mSize;
++      picture.mOffer = pending.mOffer;
++      // One blit into a surface the encoder takes as it is.
++      picture.mCopies = agentfox::FrameCopies{kNativePath, 1, 0, false};
++      if (stream) {
++        stream->Submit(std::move(picture));
++      }
++      continue;
++    }
++    if (pending.mSlot >= 0) {
+       RefPtr<agentfox::FrameImage> image;
+       if (mGL) {
+-        image = mGL->FinishReadback(pending.mReadback);
++        image = mGL->FinishReadback(pending.mSlot);
+       }
+       if (!image) {
+         if (mGL && !mReadbackFailed) {
+@@ -1919,14 +1953,17 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
+   if (mGL) {
+     if (aRenderer->GetCompositor()->MakeCurrent()) {
+       for (const Pending& pending : mPending) {
+-        if (pending.mReadback >= 0) {
+-          mGL->DropReadback(pending.mReadback);
++        if (pending.mSlot >= 0 && pending.mNative) {
++          mGL->DropNative(pending.mSlot);
++        } else if (pending.mSlot >= 0) {
++          mGL->DropReadback(pending.mSlot);
+         }
+       }
+       mGL->Destroy();
+       mGL = nullptr;
+     } else {
+-      // Its GL objects go with the lost context.
++      // Its GL objects go with the lost context; the surfaces do not.
++      mGL->Abandon();
+       (void)mGL.release();
+     }
+   }
+diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
+index 47532ea0f6..af8fe657f5 100644
+--- a/gfx/webrender_bindings/AgentFoxVideoStream.h
++++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
+@@ -35,14 +35,15 @@ class VideoGL;
+  * The grabber takes the composited frame after WebRender composites and
+  * before the frame is presented, cropped and scaled, the cheapest way the
+  * window and the encoder allow: with GL, one blit straight into a picture the
+- * encoder owns (VideoGL), or a blit and a shader that packs YUV for one read
++ * encoder owns (VideoGL) or into a platform picture it takes as it is (an
++ * IOSurface on macOS), or a blit and a shader that packs YUV for one read
+  * back; with software WebRender, one pass from its frame in memory; otherwise
+  * WebRender's asynchronous screenshot (the one the profiler uses). Read backs
+- * are mapped on a later frame, or shortly after the last one when the window
+- * stops changing. The process-wide stream encodes pictures with the system's
+- * H.264 encoder (FFmpeg on Linux, Media Foundation on Windows, VideoToolbox
+- * on macOS) and writes H.264 to the host. Nothing runs in a content process
+- * and no page-visible state changes. Render thread only.
++ * and platform pictures are finished on a later frame, or shortly after the
++ * last one when the window stops changing. The process-wide stream encodes
++ * pictures with the system's H.264 encoder (FFmpeg on Linux, Media Foundation
++ * on Windows, VideoToolbox on macOS) and writes H.264 to the host. Nothing runs
++ * in a content process and no page-visible state changes. Render thread only.
+  */
+ class VideoStreamGrabber final {
+  public:
+@@ -62,9 +63,10 @@ class VideoStreamGrabber final {
+ 
+  private:
+   struct Pending {
+-    // A WebRender screenshot, or VideoGL's read back slot when not -1.
++    // A WebRender screenshot, or when not -1 VideoGL's slot: a read back, or
++    // a platform picture when mNative.
+     AsyncScreenshotHandle mHandle;
+-    int32_t mReadback;
++    int32_t mSlot;
+     ::mozilla::agentfox::Packing mPacking;
+     gfx::IntSize mSize;
+     uint64_t mCaptureMicros;
+@@ -72,8 +74,9 @@ class VideoStreamGrabber final {
+     uint64_t mFrame;
+     layers::agentfox::ScrollStamp mStamp;
+     gfx::IntRect mSource;
+-    // The encoder offer the read back was drawn for.
++    // The encoder offer the picture was drawn for.
+     uint32_t mOffer;
++    bool mNative = false;
+   };
+   void Process(RendererOGL* aRenderer, bool aAll);
+   bool UseGL(RenderCompositor* aCompositor);
+@@ -84,6 +87,7 @@ class VideoStreamGrabber final {
+   UniquePtr<VideoGL> mGL;
+   bool mGLTried = false;
+   bool mReadbackFailed = false;
++  bool mNativeFailed = false;
+   // Software WebRender's frame scaled, before it is converted.
+   nsTArray<uint8_t> mScaled;
+ };

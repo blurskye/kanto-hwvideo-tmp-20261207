@@ -1,0 +1,1251 @@
+diff --git a/dom/base/ChromeUtils.cpp b/dom/base/ChromeUtils.cpp
+index ed5dadca8a..8548f24e0b 100644
+--- a/dom/base/ChromeUtils.cpp
++++ b/dom/base/ChromeUtils.cpp
+@@ -15,10 +15,10 @@
+ #include "js/CompilationAndEvaluation.h"
+ #include "js/Date.h"  // JS::IsISOStyleDate
+ #include "js/JSON.h"
+-#include "js/Object.h"              // JS::GetClass
++#include "js/Object.h"  // JS::GetClass
++#include "js/Promise.h"
+ #include "js/PropertyAndElement.h"  // JS_DefineProperty, JS_DefinePropertyById, JS_Enumerate, JS_GetProperty, JS_GetPropertyById, JS_SetProperty, JS_SetPropertyById, JS::IdVector
+ #include "js/PropertyDescriptor.h"  // JS::PropertyDescriptor, JS_GetOwnPropertyDescriptorById
+-#include "js/Promise.h"
+ #include "js/SavedFrameAPI.h"
+ #include "js/SourceText.h"
+ #include "js/Value.h"  // JS::Value, JS::StringValue
+@@ -44,6 +44,7 @@
+ #include "mozilla/SpinEventLoopUntil.h"
+ #include "mozilla/TimeStamp.h"
+ #include "mozilla/WheelHandlingHelper.h"
++#include "mozilla/dom/AgentFoxWorkerRuntime.h"
+ #include "mozilla/dom/AutoEntryScript.h"
+ #include "mozilla/dom/ContentParent.h"
+ #include "mozilla/dom/IdleDeadline.h"
+@@ -2695,13 +2696,15 @@ void ChromeUtils::GetAllPossibleUtilityActorNames(GlobalObject& aGlobal,
+ }
+ 
+ /* static */
+-void ChromeUtils::AgentFoxEvalInGlobal(
+-    GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
+-    const nsAString& aSource, const nsAString& aFilename,
+-    JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv) {
++void ChromeUtils::AgentFoxEvalInGlobal(GlobalObject& aGlobal,
++                                       JS::Handle<JSObject*> aTargetGlobal,
++                                       const nsAString& aSource,
++                                       const nsAString& aFilename,
++                                       JS::MutableHandle<JS::Value> aRetval,
++                                       ErrorResult& aRv) {
+   JSContext* callerCx = aGlobal.Context();
+-  JS::RootedObject target(
+-      callerCx, js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
++  JS::RootedObject target(callerCx,
++                          js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
+   if (!target || !xpc::NativeGlobal(target)) {
+     aRv.Throw(NS_ERROR_INVALID_ARG);
+     return;
+@@ -2747,16 +2750,18 @@ void ChromeUtils::AgentFoxEvalInGlobal(
+ }
+ 
+ /* static */
+-void ChromeUtils::AgentFoxCallFunction(
+-    GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
+-    JS::Handle<JSObject*> aCallable, JS::Handle<JS::Value> aThisValue,
+-    const Sequence<JS::Value>& aArguments,
+-    JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv) {
++void ChromeUtils::AgentFoxCallFunction(GlobalObject& aGlobal,
++                                       JS::Handle<JSObject*> aTargetGlobal,
++                                       JS::Handle<JSObject*> aCallable,
++                                       JS::Handle<JS::Value> aThisValue,
++                                       const Sequence<JS::Value>& aArguments,
++                                       JS::MutableHandle<JS::Value> aRetval,
++                                       ErrorResult& aRv) {
+   JSContext* callerCx = aGlobal.Context();
+-  JS::RootedObject target(
+-      callerCx, js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
+-  JS::RootedObject callable(
+-      callerCx, js::CheckedUnwrapDynamic(aCallable, callerCx));
++  JS::RootedObject target(callerCx,
++                          js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
++  JS::RootedObject callable(callerCx,
++                            js::CheckedUnwrapDynamic(aCallable, callerCx));
+   if (!target || !callable || !xpc::NativeGlobal(target)) {
+     aRv.Throw(NS_ERROR_INVALID_ARG);
+     return;
+@@ -2825,8 +2830,7 @@ static bool AgentFoxPromiseReaction(JSContext* aCx, unsigned aArgc,
+     return false;
+   }
+ 
+-  JS::RootedObject promise(
+-      aCx, js::UncheckedUnwrap(&holder.toObject(), false));
++  JS::RootedObject promise(aCx, js::UncheckedUnwrap(&holder.toObject(), false));
+   if (!promise || !JS::IsPromiseObject(promise)) {
+     return false;
+   }
+@@ -2838,8 +2842,7 @@ static bool AgentFoxPromiseReaction(JSContext* aCx, unsigned aArgc,
+     if (!JS_WrapValue(aCx, &value)) {
+       return false;
+     }
+-    const auto task =
+-        static_cast<AgentFoxPromiseTask>(taskValue.toInt32());
++    const auto task = static_cast<AgentFoxPromiseTask>(taskValue.toInt32());
+     ok = task == AgentFoxPromiseTask::Resolve
+              ? JS::ResolvePromise(aCx, promise, value)
+              : JS::RejectPromise(aCx, promise, value);
+@@ -2849,13 +2852,14 @@ static bool AgentFoxPromiseReaction(JSContext* aCx, unsigned aArgc,
+ }
+ 
+ /* static */
+-void ChromeUtils::AgentFoxAwaitPromise(
+-    GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
+-    JS::Handle<JSObject*> aPromise, JS::MutableHandle<JSObject*> aRetval,
+-    ErrorResult& aRv) {
++void ChromeUtils::AgentFoxAwaitPromise(GlobalObject& aGlobal,
++                                       JS::Handle<JSObject*> aTargetGlobal,
++                                       JS::Handle<JSObject*> aPromise,
++                                       JS::MutableHandle<JSObject*> aRetval,
++                                       ErrorResult& aRv) {
+   JSContext* callerCx = aGlobal.Context();
+-  JS::RootedObject target(
+-      callerCx, js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
++  JS::RootedObject target(callerCx,
++                          js::CheckedUnwrapDynamic(aTargetGlobal, callerCx));
+   JS::RootedObject targetPromise(callerCx,
+                                  js::UncheckedUnwrap(aPromise, false));
+   if (!target || !targetPromise || !xpc::NativeGlobal(target) ||
+@@ -2919,11 +2923,22 @@ bool ChromeUtils::AgentFoxIsPromise(GlobalObject& aGlobal,
+     return false;
+   }
+   JSContext* cx = aGlobal.Context();
+-  JS::RootedObject object(
+-      cx, js::CheckedUnwrapDynamic(&aValue.toObject(), cx));
++  JS::RootedObject object(cx, js::CheckedUnwrapDynamic(&aValue.toObject(), cx));
+   return object && JS::IsPromiseObject(object);
+ }
+ 
++/* static */
++already_AddRefed<Promise> ChromeUtils::AgentFoxWorkerCommand(
++    GlobalObject& aGlobal, const nsAString& aWorkerId,
++    const nsAString& aRequest, ErrorResult& aRv) {
++  nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(aGlobal.GetAsSupports());
++  if (!global) {
++    aRv.Throw(NS_ERROR_FAILURE);
++    return nullptr;
++  }
++  return AgentFoxWorkerRuntime::Command(global, aWorkerId, aRequest, aRv);
++}
++
+ /* static */
+ bool ChromeUtils::ShouldResistFingerprinting(
+     GlobalObject& aGlobal, JSRFPTarget aTarget,
+diff --git a/dom/base/ChromeUtils.h b/dom/base/ChromeUtils.h
+index 5267dce514..be32edbc2f 100644
+--- a/dom/base/ChromeUtils.h
++++ b/dom/base/ChromeUtils.h
+@@ -343,24 +343,33 @@ class ChromeUtils {
+   static void GetAllPossibleUtilityActorNames(GlobalObject& aGlobal,
+                                               nsTArray<nsCString>& aNames);
+ 
+-  static void AgentFoxEvalInGlobal(
+-      GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
+-      const nsAString& aSource, const nsAString& aFilename,
+-      JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv);
++  static void AgentFoxEvalInGlobal(GlobalObject& aGlobal,
++                                   JS::Handle<JSObject*> aTargetGlobal,
++                                   const nsAString& aSource,
++                                   const nsAString& aFilename,
++                                   JS::MutableHandle<JS::Value> aRetval,
++                                   ErrorResult& aRv);
+ 
+-  static void AgentFoxCallFunction(
+-      GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
+-      JS::Handle<JSObject*> aCallable, JS::Handle<JS::Value> aThisValue,
+-      const Sequence<JS::Value>& aArguments,
+-      JS::MutableHandle<JS::Value> aRetval, ErrorResult& aRv);
++  static void AgentFoxCallFunction(GlobalObject& aGlobal,
++                                   JS::Handle<JSObject*> aTargetGlobal,
++                                   JS::Handle<JSObject*> aCallable,
++                                   JS::Handle<JS::Value> aThisValue,
++                                   const Sequence<JS::Value>& aArguments,
++                                   JS::MutableHandle<JS::Value> aRetval,
++                                   ErrorResult& aRv);
+ 
+   static bool AgentFoxIsPromise(GlobalObject& aGlobal,
+                                 JS::Handle<JS::Value> aValue);
+ 
+-  static void AgentFoxAwaitPromise(
+-      GlobalObject& aGlobal, JS::Handle<JSObject*> aTargetGlobal,
+-      JS::Handle<JSObject*> aPromise, JS::MutableHandle<JSObject*> aRetval,
+-      ErrorResult& aRv);
++  static void AgentFoxAwaitPromise(GlobalObject& aGlobal,
++                                   JS::Handle<JSObject*> aTargetGlobal,
++                                   JS::Handle<JSObject*> aPromise,
++                                   JS::MutableHandle<JSObject*> aRetval,
++                                   ErrorResult& aRv);
++
++  static already_AddRefed<Promise> AgentFoxWorkerCommand(
++      GlobalObject& aGlobal, const nsAString& aWorkerId,
++      const nsAString& aRequest, ErrorResult& aRv);
+ 
+   static bool ShouldResistFingerprinting(
+       GlobalObject& aGlobal, JSRFPTarget aTarget,
+diff --git a/dom/chrome-webidl/ChromeUtils.webidl b/dom/chrome-webidl/ChromeUtils.webidl
+index 8cd2cfe3a3..3a8af840a3 100644
+--- a/dom/chrome-webidl/ChromeUtils.webidl
++++ b/dom/chrome-webidl/ChromeUtils.webidl
+@@ -930,6 +930,11 @@ partial namespace ChromeUtils {
+   [Throws]
+   object agentFoxAwaitPromise(object targetGlobal, object promise);
+ 
++  /** Execute a bounded command in a worker's existing global. */
++  [Throws, NewObject]
++  Promise<DOMString> agentFoxWorkerCommand(DOMString workerId,
++                                            DOMString request);
++
+   boolean shouldResistFingerprinting(JSRFPTarget target,
+                                      nsIRFPTargetSetIDL? overriddenFingerprintingSettings,
+                                      optional boolean isPBM);
+diff --git a/dom/workers/AgentFoxWorkerRuntime.cpp b/dom/workers/AgentFoxWorkerRuntime.cpp
+new file mode 100644
+index 0000000000..a276ed14bc
+--- /dev/null
++++ b/dom/workers/AgentFoxWorkerRuntime.cpp
+@@ -0,0 +1,628 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "mozilla/dom/AgentFoxWorkerRuntime.h"
++
++#include "js/Array.h"
++#include "js/CallAndConstruct.h"
++#include "js/CompilationAndEvaluation.h"
++#include "js/JSON.h"
++#include "js/Promise.h"
++#include "js/PropertyAndElement.h"
++#include "js/SourceText.h"
++#include "js/Value.h"
++#include "mozilla/ClearOnShutdown.h"
++#include "mozilla/ErrorResult.h"
++#include "mozilla/StaticPtr.h"
++#include "mozilla/dom/Promise.h"
++#include "mozilla/dom/PromiseNativeHandler.h"
++#include "mozilla/dom/WorkerPrivate.h"
++#include "mozilla/dom/WorkerRunnable.h"
++#include "mozilla/dom/WorkerScope.h"
++#include "nsContentUtils.h"
++#include "nsID.h"
++#include "nsIDUtils.h"
++#include "nsJSUtils.h"
++#include "nsThreadUtils.h"
++
++namespace mozilla::dom {
++namespace {
++
++constexpr uint32_t kMaxRequestLength = 4 * 1024 * 1024;
++constexpr uint32_t kMaxResponseLength = 16 * 1024 * 1024;
++
++// WorkerPrivate refcounts belong to its parent thread; debugger registration
++// serializes this non-owning map's lifetime on the main thread.
++using WorkerMap =
++    nsTHashMap<nsStringHashKey, CheckedUnsafePtr<WorkerPrivate>>;
++StaticAutoPtr<WorkerMap> sWorkers;
++
++bool AppendJSON(const char16_t* aBuffer, uint32_t aLength, void* aData) {
++  auto* output = static_cast<nsString*>(aData);
++  if (output->Length() + aLength > kMaxResponseLength) {
++    return false;
++  }
++  output->Append(aBuffer, aLength);
++  return true;
++}
++
++bool Stringify(JSContext* aCx, JS::Handle<JSObject*> aObject,
++               nsString& aOutput) {
++  JS::RootedValue value(aCx, JS::ObjectValue(*aObject));
++  JS::RootedObject replacer(aCx);
++  JS::RootedValue space(aCx, JS::NullValue());
++  return JS_Stringify(aCx, &value, replacer, space, AppendJSON, &aOutput);
++}
++
++bool DefineString(JSContext* aCx, JS::Handle<JSObject*> aObject,
++                  const char* aName, const nsAString& aValue) {
++  JS::RootedString string(
++      aCx, JS_NewUCStringCopyN(aCx, aValue.Data(), aValue.Length()));
++  return string &&
++         JS_DefineProperty(aCx, aObject, aName, string, JSPROP_ENUMERATE);
++}
++
++bool DefineValue(JSContext* aCx, JS::Handle<JSObject*> aObject,
++                 const char* aName, JS::Handle<JS::Value> aValue) {
++  return JS_DefineProperty(aCx, aObject, aName, aValue, JSPROP_ENUMERATE);
++}
++
++bool GetString(JSContext* aCx, JS::Handle<JSObject*> aObject, const char* aName,
++               nsString& aResult) {
++  JS::RootedValue value(aCx);
++  if (!JS_GetProperty(aCx, aObject, aName, &value) || !value.isString()) {
++    return false;
++  }
++  nsAutoJSString string;
++  if (!string.init(aCx, value.toString())) {
++    return false;
++  }
++  aResult.Assign(string);
++  return true;
++}
++
++bool GetBoolean(JSContext* aCx, JS::Handle<JSObject*> aObject,
++                const char* aName, bool aDefault) {
++  JS::RootedValue value(aCx);
++  if (!JS_GetProperty(aCx, aObject, aName, &value) || !value.isBoolean()) {
++    return aDefault;
++  }
++  return value.toBoolean();
++}
++
++nsString ExceptionText(JSContext* aCx, JS::Handle<JS::Value> aException) {
++  JS::RootedString string(aCx, JS::ToString(aCx, aException));
++  nsAutoJSString result;
++  if (!string || !result.init(aCx, string)) {
++    JS_ClearPendingException(aCx);
++    return u"JavaScript exception"_ns;
++  }
++  return result;
++}
++
++}  // namespace
++
++class AgentFoxWorkerRealmState::Handle final {
++ public:
++  Handle(JSContext* aCx, const nsAString& aId, JS::Handle<JS::Value> aValue)
++      : mId(aId), mValue(aCx, aValue) {}
++
++  nsString mId;
++  JS::PersistentRooted<JS::Value> mValue;
++};
++
++AgentFoxWorkerRealmState::~AgentFoxWorkerRealmState() = default;
++
++nsString AgentFoxWorkerRealmState::Add(JSContext* aCx,
++                                       JS::Handle<JS::Value> aValue) {
++  nsString id = NSID_TrimBracketsUTF16(nsID::GenerateUUID());
++  mHandles.AppendElement(mozilla::MakeUnique<Handle>(aCx, id, aValue));
++  return id;
++}
++
++bool AgentFoxWorkerRealmState::Get(const nsAString& aId,
++                                   JS::MutableHandle<JS::Value> aValue) const {
++  for (const auto& handle : mHandles) {
++    if (handle->mId.Equals(aId)) {
++      aValue.set(handle->mValue);
++      return true;
++    }
++  }
++  return false;
++}
++
++void AgentFoxWorkerRealmState::Remove(const nsAString& aId) {
++  mHandles.RemoveElementsBy(
++      [&](const auto& handle) { return handle->mId.Equals(aId); });
++}
++
++namespace {
++
++class WorkerRequest final : public nsISupports {
++ public:
++  NS_DECL_THREADSAFE_ISUPPORTS
++
++  WorkerRequest(Promise* aPromise, const nsAString& aWorkerId,
++                const nsAString& aRequest)
++      : mPromise(new nsMainThreadPtrHolder<Promise>(
++            "AgentFoxWorkerRuntime::WorkerRequest", aPromise)),
++        mWorkerId(aWorkerId),
++        mRequest(aRequest) {}
++
++  const nsString& WorkerId() const { return mWorkerId; }
++  const nsString& Request() const { return mRequest; }
++
++  void Complete(nsString aResponse) {
++    if (mCompleted.exchange(true)) {
++      return;
++    }
++    nsMainThreadPtrHandle<Promise> promise = mPromise;
++    MOZ_ALWAYS_SUCCEEDS(NS_DispatchToMainThread(
++        NS_NewRunnableFunction("AgentFoxWorkerRuntime::Complete",
++                               [promise, response = std::move(aResponse)]() {
++                                 promise->MaybeResolve(response);
++                               })));
++  }
++
++  void Fail(const nsAString& aError, const nsAString& aMessage) {
++    nsString error(aError);
++    nsString message(aMessage);
++    error.ReplaceSubstring(u"\\"_ns, u"\\\\"_ns);
++    error.ReplaceSubstring(u"\""_ns, u"\\\""_ns);
++    message.ReplaceSubstring(u"\\"_ns, u"\\\\"_ns);
++    message.ReplaceSubstring(u"\""_ns, u"\\\""_ns);
++    Complete(u"{\"error\":\""_ns + error + u"\",\"message\":\""_ns + message +
++             u"\"}"_ns);
++  }
++
++  void Abort(const nsAString& aMessage) { Fail(u"no such frame"_ns, aMessage); }
++
++ private:
++  ~WorkerRequest() = default;
++
++  nsMainThreadPtrHandle<Promise> mPromise;
++  nsString mWorkerId;
++  nsString mRequest;
++  Atomic<bool> mCompleted{false};
++};
++
++NS_IMPL_ISUPPORTS0(WorkerRequest)
++
++bool BuildRemoteValue(JSContext* aCx, WorkerPrivate* aWorkerPrivate,
++                      JS::Handle<JS::Value> aValue, bool aRootOwnership,
++                      JS::MutableHandle<JSObject*> aResult) {
++  JS::RootedObject result(aCx, JS_NewPlainObject(aCx));
++  if (!result) {
++    return false;
++  }
++
++  const char* type = nullptr;
++  JS::RootedValue value(aCx);
++  if (aValue.isUndefined()) {
++    type = "undefined";
++  } else if (aValue.isNull()) {
++    type = "null";
++  } else if (aValue.isBoolean()) {
++    type = "boolean";
++    value.setBoolean(aValue.toBoolean());
++  } else if (aValue.isNumber()) {
++    type = "number";
++    value.setNumber(aValue.toNumber());
++  } else if (aValue.isString()) {
++    type = "string";
++    value.setString(aValue.toString());
++  } else if (aValue.isObject()) {
++    type = JS::IsCallable(&aValue.toObject()) ? "function" : "object";
++    if (aRootOwnership) {
++      nsString handle =
++          AgentFoxWorkerRuntime::StateFor(aWorkerPrivate).Add(aCx, aValue);
++      if (!DefineString(aCx, result, "handle", handle)) {
++        return false;
++      }
++    }
++  } else {
++    type = "undefined";
++  }
++
++  if (!DefineString(aCx, result, "type", NS_ConvertASCIItoUTF16(type))) {
++    return false;
++  }
++  if (!value.isUndefined() && !DefineValue(aCx, result, "value", value)) {
++    return false;
++  }
++  aResult.set(result);
++  return true;
++}
++
++bool BuildCompletion(JSContext* aCx, WorkerPrivate* aWorkerPrivate,
++                     const nsAString& aWorkerId, JS::Handle<JS::Value> aValue,
++                     bool aRootOwnership, bool aException,
++                     nsString& aResponse) {
++  JS::RootedObject response(aCx, JS_NewPlainObject(aCx));
++  if (!response ||
++      !DefineString(aCx, response, "evaluationStatus",
++                    aException ? u"throw"_ns : u"normal"_ns) ||
++      !DefineString(aCx, response, "realmId", aWorkerId)) {
++    return false;
++  }
++
++  JS::RootedObject remoteValue(aCx);
++  if (!BuildRemoteValue(aCx, aWorkerPrivate, aValue, aRootOwnership,
++                        &remoteValue)) {
++    return false;
++  }
++
++  if (!aException) {
++    JS::RootedValue result(aCx, JS::ObjectValue(*remoteValue));
++    return DefineValue(aCx, response, "result", result) &&
++           Stringify(aCx, response, aResponse);
++  }
++
++  JS::RootedObject details(aCx, JS_NewPlainObject(aCx));
++  JS::RootedObject stackTrace(aCx, JS_NewPlainObject(aCx));
++  JS::RootedObject frames(aCx, JS::NewArrayObject(aCx, 0));
++  JS::RootedValue zero(aCx, JS::Int32Value(0));
++  JS::RootedValue exception(aCx, JS::ObjectValue(*remoteValue));
++  JS::RootedValue stack(aCx, JS::ObjectValue(*stackTrace));
++  JS::RootedValue frameList(aCx, JS::ObjectValue(*frames));
++  nsString text = ExceptionText(aCx, aValue);
++  if (!details || !stackTrace || !frames ||
++      !DefineValue(aCx, details, "columnNumber", zero) ||
++      !DefineValue(aCx, details, "lineNumber", zero) ||
++      !DefineValue(aCx, details, "exception", exception) ||
++      !DefineString(aCx, details, "text", text) ||
++      !DefineValue(aCx, stackTrace, "callFrames", frameList) ||
++      !DefineValue(aCx, details, "stackTrace", stack)) {
++    return false;
++  }
++  JS::RootedValue detailsValue(aCx, JS::ObjectValue(*details));
++  return DefineValue(aCx, response, "exceptionDetails", detailsValue) &&
++         Stringify(aCx, response, aResponse);
++}
++
++bool DeserializeValue(JSContext* aCx, WorkerPrivate* aWorkerPrivate,
++                      JS::Handle<JS::Value> aSerialized,
++                      JS::MutableHandle<JS::Value> aResult, nsString& aError) {
++  if (!aSerialized.isObject()) {
++    aError.AssignLiteral("Expected a serialized value object");
++    return false;
++  }
++  JS::RootedObject object(aCx, &aSerialized.toObject());
++  JS::RootedValue handleValue(aCx);
++  if (!JS_GetProperty(aCx, object, "handle", &handleValue)) {
++    return false;
++  }
++  if (handleValue.isString()) {
++    nsAutoJSString handle;
++    if (!handle.init(aCx, handleValue.toString()) ||
++        !AgentFoxWorkerRuntime::StateFor(aWorkerPrivate).Get(handle, aResult)) {
++      aError.AssignLiteral(
++          "Unable to find an object reference for worker handle");
++      return false;
++    }
++    return true;
++  }
++
++  nsString type;
++  if (!GetString(aCx, object, "type", type)) {
++    aError.AssignLiteral("Serialized value has no type");
++    return false;
++  }
++  JS::RootedValue value(aCx);
++  if (type.EqualsLiteral("undefined")) {
++    aResult.setUndefined();
++  } else if (type.EqualsLiteral("null")) {
++    aResult.setNull();
++  } else if (type.EqualsLiteral("boolean") || type.EqualsLiteral("number") ||
++             type.EqualsLiteral("string")) {
++    if (!JS_GetProperty(aCx, object, "value", &value)) {
++      return false;
++    }
++    aResult.set(value);
++  } else {
++    aError.AssignLiteral("Unsupported worker argument type");
++    return false;
++  }
++  return true;
++}
++
++class WorkerPromiseHandler final : public PromiseNativeHandler {
++ public:
++  NS_DECL_THREADSAFE_ISUPPORTS
++
++  WorkerPromiseHandler(WorkerPrivate* aWorkerPrivate, WorkerRequest* aRequest,
++                       bool aRootOwnership)
++      : mWorkerPrivate(aWorkerPrivate),
++        mRequest(aRequest),
++        mRootOwnership(aRootOwnership) {}
++
++  void ResolvedCallback(JSContext* aCx, JS::Handle<JS::Value> aValue,
++                        ErrorResult&) override {
++    Finish(aCx, aValue, false);
++  }
++
++  void RejectedCallback(JSContext* aCx, JS::Handle<JS::Value> aValue,
++                        ErrorResult&) override {
++    Finish(aCx, aValue, true);
++  }
++
++ private:
++  ~WorkerPromiseHandler() override {
++    if (mRequest) {
++      mRequest->Abort(u"Worker terminated before Promise settlement"_ns);
++    }
++  }
++
++  void Finish(JSContext* aCx, JS::Handle<JS::Value> aValue, bool aException) {
++    nsString response;
++    if (!BuildCompletion(aCx, mWorkerPrivate, mRequest->WorkerId(), aValue,
++                         mRootOwnership, aException, response)) {
++      JS_ClearPendingException(aCx);
++      mRequest->Abort(u"Worker result serialization failed"_ns);
++    } else {
++      mRequest->Complete(std::move(response));
++    }
++    mRequest = nullptr;
++  }
++
++  WorkerPrivate* mWorkerPrivate;
++  RefPtr<WorkerRequest> mRequest;
++  bool mRootOwnership;
++};
++
++NS_IMPL_ISUPPORTS0(WorkerPromiseHandler)
++
++class WorkerCommandRunnable final : public MainThreadWorkerRunnable {
++ public:
++  explicit WorkerCommandRunnable(WorkerRequest* aRequest)
++      : MainThreadWorkerRunnable("AgentFoxWorkerCommand"), mRequest(aRequest) {}
++
++ private:
++  ~WorkerCommandRunnable() override = default;
++
++  nsresult Cancel() override {
++    mRequest->Abort(u"Worker terminated before command execution"_ns);
++    return MainThreadWorkerRunnable::Cancel();
++  }
++
++  bool WorkerRun(JSContext* aCx, WorkerPrivate* aWorkerPrivate) override {
++    JS::RootedValue requestValue(aCx);
++    const nsString& requestJSON = mRequest->Request();
++    if (!JS_ParseJSON(aCx, requestJSON.Data(), requestJSON.Length(),
++                      &requestValue) ||
++        !requestValue.isObject()) {
++      JS_ClearPendingException(aCx);
++      mRequest->Abort(u"Invalid worker command"_ns);
++      return true;
++    }
++
++    JS::RootedObject request(aCx, &requestValue.toObject());
++    nsString operation;
++    if (!GetString(aCx, request, "operation", operation)) {
++      mRequest->Abort(u"Worker command has no operation"_ns);
++      return true;
++    }
++
++    if (operation.EqualsLiteral("disown")) {
++      JS::RootedValue handlesValue(aCx);
++      uint32_t length = 0;
++      if (!JS_GetProperty(aCx, request, "handles", &handlesValue) ||
++          !handlesValue.isObject()) {
++        mRequest->Abort(u"Invalid disown command"_ns);
++        return true;
++      }
++      JS::RootedObject handles(aCx, &handlesValue.toObject());
++      if (!JS::GetArrayLength(aCx, handles, &length)) {
++        mRequest->Abort(u"Invalid disown command"_ns);
++        return true;
++      }
++      for (uint32_t index = 0; index < length; ++index) {
++        JS::RootedValue handleValue(aCx);
++        nsAutoJSString handle;
++        if (JS_GetElement(aCx, handles, index, &handleValue) &&
++            handleValue.isString() &&
++            handle.init(aCx, handleValue.toString())) {
++          AgentFoxWorkerRuntime::StateFor(aWorkerPrivate).Remove(handle);
++        }
++      }
++      mRequest->Complete(u"{\"ok\":true}"_ns);
++      return true;
++    }
++
++    nsString source;
++    if (operation.EqualsLiteral("evaluate")) {
++      if (!GetString(aCx, request, "expression", source)) {
++        mRequest->Abort(u"Worker evaluate command has no expression"_ns);
++        return true;
++      }
++    } else if (operation.EqualsLiteral("call")) {
++      nsString declaration;
++      if (!GetString(aCx, request, "functionDeclaration", declaration)) {
++        mRequest->Abort(u"Worker call command has no function"_ns);
++        return true;
++      }
++      source.AssignLiteral("(");
++      source.Append(declaration);
++      source.AppendLiteral(")");
++    } else {
++      mRequest->Abort(u"Unsupported worker command"_ns);
++      return true;
++    }
++
++    JS::CompileOptions options(aCx);
++    NS_ConvertUTF16toUTF8 filename(aWorkerPrivate->ScriptURL());
++    options.setFileAndLine(filename.get(), 1);
++    JS::SourceText<char16_t> sourceText;
++    JS::RootedValue result(aCx);
++    bool ok = sourceText.init(aCx, source.Data(), source.Length(),
++                              JS::SourceOwnership::Borrowed) &&
++              JS::Evaluate(aCx, options, sourceText, &result);
++
++    if (ok && operation.EqualsLiteral("call")) {
++      JS::RootedValue argumentsValue(aCx);
++      uint32_t length = 0;
++      if (!result.isObject() || !JS::IsCallable(&result.toObject()) ||
++          !JS_GetProperty(aCx, request, "arguments", &argumentsValue) ||
++          !argumentsValue.isObject()) {
++        mRequest->Abort(u"Invalid worker function call"_ns);
++        return true;
++      }
++      JS::RootedObject argumentList(aCx, &argumentsValue.toObject());
++      if (!JS::GetArrayLength(aCx, argumentList, &length)) {
++        mRequest->Abort(u"Invalid worker function call"_ns);
++        return true;
++      }
++      JS::RootedVector<JS::Value> arguments(aCx);
++      if (!arguments.reserve(length)) {
++        mRequest->Abort(u"Out of memory"_ns);
++        return true;
++      }
++      nsString argumentError;
++      for (uint32_t index = 0; index < length; ++index) {
++        JS::RootedValue serialized(aCx);
++        JS::RootedValue argument(aCx);
++        if (!JS_GetElement(aCx, argumentList, index, &serialized) ||
++            !DeserializeValue(aCx, aWorkerPrivate, serialized, &argument,
++                              argumentError)) {
++          JS_ClearPendingException(aCx);
++          mRequest->Fail(argumentError.Find(u"object reference"_ns) >= 0
++                             ? u"no such handle"_ns
++                             : u"invalid argument"_ns,
++                         argumentError);
++          return true;
++        }
++        arguments.infallibleAppend(argument);
++      }
++      JS::RootedValue thisValue(aCx, JS::NullValue());
++      JS::RootedValue serializedThis(aCx);
++      if (JS_GetProperty(aCx, request, "thisParameter", &serializedThis) &&
++          !serializedThis.isNullOrUndefined() &&
++          !DeserializeValue(aCx, aWorkerPrivate, serializedThis, &thisValue,
++                            argumentError)) {
++        JS_ClearPendingException(aCx);
++        mRequest->Fail(argumentError.Find(u"object reference"_ns) >= 0
++                           ? u"no such handle"_ns
++                           : u"invalid argument"_ns,
++                       argumentError);
++        return true;
++      }
++      JS::RootedValue callable(aCx, result);
++      ok = JS::Call(aCx, thisValue, callable, arguments, &result);
++    }
++
++    if (!ok) {
++      JS::RootedValue exception(aCx, JS::UndefinedValue());
++      if (!JS_GetPendingException(aCx, &exception)) {
++        exception.setUndefined();
++      }
++      JS_ClearPendingException(aCx);
++      nsString response;
++      if (!BuildCompletion(aCx, aWorkerPrivate, mRequest->WorkerId(), exception,
++                           false, true, response)) {
++        JS_ClearPendingException(aCx);
++        mRequest->Abort(u"Worker exception serialization failed"_ns);
++      } else {
++        mRequest->Complete(std::move(response));
++      }
++      return true;
++    }
++
++    const bool rootOwnership = [&] {
++      nsString ownership;
++      return GetString(aCx, request, "resultOwnership", ownership) &&
++             ownership.EqualsLiteral("root");
++    }();
++    JS::RootedObject promiseObject(
++        aCx, result.isObject() ? &result.toObject() : nullptr);
++    if (GetBoolean(aCx, request, "awaitPromise", false) && promiseObject &&
++        JS::IsPromiseObject(promiseObject)) {
++      nsIGlobalObject* global = aWorkerPrivate->GlobalScope();
++      RefPtr<Promise> promise =
++          Promise::CreateFromExisting(global, promiseObject);
++      if (!promise) {
++        mRequest->Abort(u"Could not bridge worker Promise"_ns);
++        return true;
++      }
++      promise->AppendNativeHandler(
++          new WorkerPromiseHandler(aWorkerPrivate, mRequest, rootOwnership));
++      return true;
++    }
++
++    nsString response;
++    if (!BuildCompletion(aCx, aWorkerPrivate, mRequest->WorkerId(), result,
++                         rootOwnership, false, response)) {
++      JS_ClearPendingException(aCx);
++      mRequest->Abort(u"Worker result serialization failed"_ns);
++    } else {
++      mRequest->Complete(std::move(response));
++    }
++    return true;
++  }
++
++  RefPtr<WorkerRequest> mRequest;
++};
++
++}  // namespace
++
++AgentFoxWorkerRealmState& AgentFoxWorkerRuntime::StateFor(
++    WorkerPrivate* aWorkerPrivate) {
++  auto data = aWorkerPrivate->mWorkerThreadAccessible.Access();
++  if (!data->mAgentFoxRealmState) {
++    data->mAgentFoxRealmState = mozilla::MakeUnique<AgentFoxWorkerRealmState>();
++  }
++  return *data->mAgentFoxRealmState;
++}
++
++void AgentFoxWorkerRuntime::RegisterWorker(WorkerPrivate* aWorkerPrivate) {
++  AssertIsOnMainThread();
++  if (!sWorkers) {
++    sWorkers = new WorkerMap();
++    ClearOnShutdown(&sWorkers);
++  }
++  sWorkers->InsertOrUpdate(aWorkerPrivate->Id(), aWorkerPrivate);
++}
++
++void AgentFoxWorkerRuntime::UnregisterWorker(WorkerPrivate* aWorkerPrivate) {
++  AssertIsOnMainThread();
++  if (sWorkers) {
++    sWorkers->Remove(aWorkerPrivate->Id());
++  }
++}
++
++already_AddRefed<Promise> AgentFoxWorkerRuntime::Command(
++    nsIGlobalObject* aGlobal, const nsAString& aWorkerId,
++    const nsAString& aRequest, ErrorResult& aRv) {
++  AssertIsOnMainThread();
++  RefPtr<Promise> promise = Promise::Create(aGlobal, aRv);
++  if (aRv.Failed()) {
++    return nullptr;
++  }
++  if (aRequest.Length() > kMaxRequestLength) {
++    promise->MaybeReject(NS_ERROR_FILE_TOO_BIG);
++    return promise.forget();
++  }
++  CheckedUnsafePtr<WorkerPrivate> worker =
++      sWorkers ? sWorkers->Get(aWorkerId) : nullptr;
++  if (!worker) {
++    promise->MaybeResolve(
++        u"{\"error\":\"no such frame\",\"message\":\"Worker realm was not found\"}"_ns);
++    return promise.forget();
++  }
++
++  RefPtr<WorkerRequest> request =
++      new WorkerRequest(promise, aWorkerId, aRequest);
++  RefPtr<WorkerCommandRunnable> runnable = new WorkerCommandRunnable(request);
++  if (!runnable->Dispatch(worker)) {
++    request->Abort(u"Worker terminated before command dispatch"_ns);
++  }
++  return promise.forget();
++}
++
++void AgentFoxWorkerRuntime::ClearWorkerState(WorkerPrivate* aWorkerPrivate) {
++  aWorkerPrivate->AssertIsOnWorkerThread();
++  auto data = aWorkerPrivate->mWorkerThreadAccessible.Access();
++  data->mAgentFoxRealmState = nullptr;
++}
++
++}  // namespace mozilla::dom
+diff --git a/dom/workers/AgentFoxWorkerRuntime.h b/dom/workers/AgentFoxWorkerRuntime.h
+new file mode 100644
+index 0000000000..4ef9ae917d
+--- /dev/null
++++ b/dom/workers/AgentFoxWorkerRuntime.h
+@@ -0,0 +1,54 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_dom_AgentFoxWorkerRuntime_h
++#define mozilla_dom_AgentFoxWorkerRuntime_h
++
++#include "js/RootingAPI.h"
++#include "js/Value.h"
++#include "mozilla/AlreadyAddRefed.h"
++#include "mozilla/UniquePtr.h"
++#include "nsString.h"
++#include "nsTArray.h"
++
++class nsIGlobalObject;
++
++namespace mozilla {
++class ErrorResult;
++
++namespace dom {
++
++class Promise;
++class WorkerPrivate;
++
++class AgentFoxWorkerRealmState final {
++ public:
++  AgentFoxWorkerRealmState() = default;
++  ~AgentFoxWorkerRealmState();
++
++  nsString Add(JSContext* aCx, JS::Handle<JS::Value> aValue);
++  bool Get(const nsAString& aId, JS::MutableHandle<JS::Value> aValue) const;
++  void Remove(const nsAString& aId);
++
++ private:
++  class Handle;
++  nsTArray<UniquePtr<Handle>> mHandles;
++};
++
++class AgentFoxWorkerRuntime final {
++ public:
++  static void RegisterWorker(WorkerPrivate* aWorkerPrivate);
++  static void UnregisterWorker(WorkerPrivate* aWorkerPrivate);
++  static already_AddRefed<Promise> Command(nsIGlobalObject* aGlobal,
++                                           const nsAString& aWorkerId,
++                                           const nsAString& aRequest,
++                                           ErrorResult& aRv);
++  static void ClearWorkerState(WorkerPrivate* aWorkerPrivate);
++  static AgentFoxWorkerRealmState& StateFor(WorkerPrivate* aWorkerPrivate);
++};
++
++}  // namespace dom
++}  // namespace mozilla
++
++#endif  // mozilla_dom_AgentFoxWorkerRuntime_h
+diff --git a/dom/workers/WorkerDebuggerManager.cpp b/dom/workers/WorkerDebuggerManager.cpp
+index 27ac1fa99f..fb5cb8aa95 100644
+--- a/dom/workers/WorkerDebuggerManager.cpp
++++ b/dom/workers/WorkerDebuggerManager.cpp
+@@ -9,6 +9,7 @@
+ #include "mozilla/ClearOnShutdown.h"
+ #include "mozilla/Services.h"
+ #include "mozilla/StaticPtr.h"
++#include "mozilla/dom/AgentFoxWorkerRuntime.h"
+ #include "mozilla/dom/JSExecutionManager.h"
+ #include "nsIObserverService.h"
+ #include "nsSimpleEnumerator.h"
+@@ -303,6 +304,7 @@ void WorkerDebuggerManager::RegisterDebuggerMainThread(
+   mDebuggers.AppendElement(debugger);
+ 
+   aWorkerPrivate->SetDebugger(debugger);
++  AgentFoxWorkerRuntime::RegisterWorker(aWorkerPrivate);
+ 
+   if (aNotifyListeners) {
+     for (const auto& listener : CloneListeners()) {
+@@ -327,6 +329,7 @@ void WorkerDebuggerManager::UnregisterDebuggerMainThread(
+ 
+   RefPtr<WorkerDebugger> debugger = aWorkerPrivate->Debugger();
+   mDebuggers.RemoveElement(debugger);
++  AgentFoxWorkerRuntime::UnregisterWorker(aWorkerPrivate);
+ 
+   aWorkerPrivate->SetDebugger(nullptr);
+ 
+diff --git a/dom/workers/WorkerPrivate.cpp b/dom/workers/WorkerPrivate.cpp
+index 0460a81a45..a3437c6276 100644
+--- a/dom/workers/WorkerPrivate.cpp
++++ b/dom/workers/WorkerPrivate.cpp
+@@ -44,6 +44,7 @@
+ #include "mozilla/ThreadEventQueue.h"
+ #include "mozilla/ThreadSafety.h"
+ #include "mozilla/ThrottledEventQueue.h"
++#include "mozilla/dom/AgentFoxWorkerRuntime.h"
+ #include "mozilla/dom/BrowsingContextGroup.h"
+ #include "mozilla/dom/CallbackDebuggerNotification.h"
+ #include "mozilla/dom/ClientManager.h"
+@@ -3693,6 +3694,7 @@ void WorkerPrivate::RunLoopNeverRan() {
+ 
+ void WorkerPrivate::UnrootGlobalScopes() {
+   LOG(WorkerLog(), ("WorkerPrivate::UnrootGlobalScopes [%p]", this));
++  AgentFoxWorkerRuntime::ClearWorkerState(this);
+   auto data = mWorkerThreadAccessible.Access();
+ 
+   RefPtr<WorkerDebuggerGlobalScope> debugScope = data->mDebuggerScope.forget();
+diff --git a/dom/workers/WorkerPrivate.h b/dom/workers/WorkerPrivate.h
+index 8e6131e16d..3d2bafe273 100644
+--- a/dom/workers/WorkerPrivate.h
++++ b/dom/workers/WorkerPrivate.h
+@@ -91,6 +91,8 @@ class StrongWorkerRef;
+ class TimeoutHandler;
+ class WorkerControlRunnable;
+ class WorkerCSPEventListener;
++class AgentFoxWorkerRealmState;
++class AgentFoxWorkerRuntime;
+ class WorkerDebugger;
+ class WorkerDebuggerGlobalScope;
+ class WorkerErrorReport;
+@@ -1400,6 +1402,7 @@ class WorkerPrivate final
+   class MemoryReporter;
+   friend class MemoryReporter;
+ 
++  friend class AgentFoxWorkerRuntime;
+   friend class mozilla::dom::WorkerThread;
+ 
+   SharedMutex mMutex;
+@@ -1561,6 +1564,7 @@ class WorkerPrivate final
+ 
+     RefPtr<WorkerGlobalScope> mScope;
+     RefPtr<WorkerDebuggerGlobalScope> mDebuggerScope;
++    UniquePtr<AgentFoxWorkerRealmState> mAgentFoxRealmState;
+     // We cannot make this CheckedUnsafePtr<WorkerPrivate> as this would violate
+     // our static assert
+     nsTArray<WorkerPrivate*> mChildWorkers;
+diff --git a/dom/workers/moz.build b/dom/workers/moz.build
+index f5ec1301a7..e9ec0fd961 100644
+--- a/dom/workers/moz.build
++++ b/dom/workers/moz.build
+@@ -9,6 +9,7 @@ DIRS += ["remoteworkers", "sharedworkers", "loader"]
+ 
+ # Public stuff.
+ EXPORTS.mozilla.dom += [
++    "AgentFoxWorkerRuntime.h",
+     "ChromeWorker.h",
+     "EventWithOptionsRunnable.h",
+     "JSExecutionManager.h",
+@@ -48,6 +49,7 @@ XPIDL_SOURCES += [
+ ]
+ 
+ UNIFIED_SOURCES += [
++    "AgentFoxWorkerRuntime.cpp",
+     "ChromeWorker.cpp",
+     "ChromeWorkerScope.cpp",
+     "EventWithOptionsRunnable.cpp",
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
+index 7a3c88231b..f73fd71219 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs
+@@ -73,13 +73,29 @@ function onIpcContentCreated(subject) {
+ }
+ 
+ class WorkerListenerRegistry extends EventEmitter {
++  #actors;
+   #workers;
+ 
+   constructor() {
+     super();
++    this.#actors = new Map();
+     this.#workers = new Map();
+   }
+ 
++  async command(worker, command) {
++    const actor = this.#actors.get(worker);
++    if (!actor) {
++      return {
++        error: "no such frame",
++        message: `Worker realm ${worker} was not found`,
++      };
++    }
++    return actor.sendQuery("WebDriverWorkerListenerParent:command", {
++      command,
++      worker,
++    });
++  }
++
+   getWorkers() {
+     return [...this.#workers.values()];
+   }
+@@ -110,12 +126,13 @@ class WorkerListenerRegistry extends EventEmitter {
+    * @param {WorkerData} data
+    *     Worker debugger data.
+    */
+-  notifyWorkerRegistered(data) {
++  notifyWorkerRegistered(data, actor) {
+     lazy.logger.trace(
+       lazy.truncate`Worker registered: ${data.url} (type: ${data.type}, id: ${data.id},` +
+         ` alreadyRegistered: ${data.alreadyRegistered})`
+     );
+ 
++    this.#actors.set(data.id, actor);
+     this.#workers.set(data.id, data);
+     this.emit("worker-registered", data);
+   }
+@@ -131,17 +148,35 @@ class WorkerListenerRegistry extends EventEmitter {
+       lazy.truncate`Worker unregistered: ${data.url} (type: ${data.type}, id: ${data.id})`
+     );
+ 
++    this.#actors.delete(data.id);
+     this.#workers.delete(data.id, data);
+     this.emit("worker-unregistered", data);
+   }
++
++  notifyProcessDestroyed(actor) {
++    for (const [id, owner] of this.#actors) {
++      if (owner === actor) {
++        const data = this.#workers.get(id);
++        this.#actors.delete(id);
++        this.#workers.delete(id);
++        if (data) {
++          this.emit("worker-unregistered", data);
++        }
++      }
++    }
++  }
+ }
+ 
+ // Exposed singleton to be notified of worker registration / unregistration and
+ // to broadcast corresponding events.
+ export const workerListenerRegistry = new WorkerListenerRegistry();
+ 
+-export function notifyWorkerRegistered(data) {
+-  return workerListenerRegistry.notifyWorkerRegistered(data);
++export function notifyWorkerRegistered(data, actor) {
++  return workerListenerRegistry.notifyWorkerRegistered(data, actor);
++}
++
++export function notifyWorkerProcessDestroyed(actor) {
++  return workerListenerRegistry.notifyProcessDestroyed(actor);
+ }
+ 
+ export function notifyWorkerUnregistered(data) {
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
+index 0414c499e4..d976c406fa 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerChild.sys.mjs
+@@ -123,9 +123,17 @@ export class WebDriverWorkerListenerChild extends JSProcessActorChild {
+         // Logic is handled in actorCreated.
+         break;
+       }
++      case "WebDriverWorkerListenerParent:command": {
++        const response = await ChromeUtils.agentFoxWorkerCommand(
++          message.data.worker,
++          JSON.stringify(message.data.command)
++        );
++        return JSON.parse(response);
++      }
+       default:
+         throw new Error("Unsupported message:" + name);
+     }
++    return undefined;
+   }
+ 
+   #getWorkerDebuggerAbsoluteURL(workerDebugger) {
+diff --git a/remote/shared/js-process-actors/WebDriverWorkerListenerParent.sys.mjs b/remote/shared/js-process-actors/WebDriverWorkerListenerParent.sys.mjs
+index 363ce96c54..876258f160 100644
+--- a/remote/shared/js-process-actors/WebDriverWorkerListenerParent.sys.mjs
++++ b/remote/shared/js-process-actors/WebDriverWorkerListenerParent.sys.mjs
+@@ -7,6 +7,8 @@ const lazy = {};
+ ChromeUtils.defineESModuleGetters(lazy, {
+   notifyWorkerRegistered:
+     "chrome://remote/content/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs",
++  notifyWorkerProcessDestroyed:
++    "chrome://remote/content/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs",
+   notifyWorkerUnregistered:
+     "chrome://remote/content/shared/js-process-actors/WebDriverWorkerListenerActor.sys.mjs",
+ });
+@@ -16,12 +18,16 @@ export class WebDriverWorkerListenerParent extends JSProcessActorParent {
+     this.sendAsyncMessage("WebDriverWorkerListenerParent:initialize");
+   }
+ 
++  didDestroy() {
++    lazy.notifyWorkerProcessDestroyed(this);
++  }
++
+   async receiveMessage(message) {
+     const { data, name } = message;
+ 
+     switch (name) {
+       case "WebDriverWorkerListenerChild:workerRegistered": {
+-        lazy.notifyWorkerRegistered(data);
++        lazy.notifyWorkerRegistered(data, this);
+         break;
+       }
+       case "WebDriverWorkerListenerChild:workerUnregistered": {
+diff --git a/remote/webdriver-bidi/modules/root/script.sys.mjs b/remote/webdriver-bidi/modules/root/script.sys.mjs
+index 5b971c2185..fa0a80ff5d 100644
+--- a/remote/webdriver-bidi/modules/root/script.sys.mjs
++++ b/remote/webdriver-bidi/modules/root/script.sys.mjs
+@@ -452,6 +452,22 @@ class ScriptModule extends RootBiDiModule {
+     }
+ 
+     const { contextId, realmId, sandbox } = this.#assertTarget(target);
++    const serializationOptionsWithDefaults =
++      lazy.setDefaultAndAssertSerializationOptions(serializationOptions);
++
++    const worker = realmId === null ? null : this.#getWorker(realmId);
++    if (worker) {
++      const evaluationResult = await this.#workerCommand(worker, {
++        operation: "call",
++        arguments: commandArguments ?? [],
++        awaitPromise,
++        functionDeclaration,
++        resultOwnership,
++        thisParameter,
++      });
++      return this.#buildReturnValue(evaluationResult);
++    }
++
+     const context = await this.#getContextFromTarget({
+       contextId,
+       realmId,
+@@ -462,9 +478,6 @@ class ScriptModule extends RootBiDiModule {
+     // _getNavigable, but at the moment this would regress other commands.
+     this.#assertParentProcessScriptAccess(context);
+ 
+-    const serializationOptionsWithDefaults =
+-      lazy.setDefaultAndAssertSerializationOptions(serializationOptions);
+-
+     const evaluationResult = await this._forwardToWindowGlobal(
+       "callFunctionDeclaration",
+       context.id,
+@@ -511,6 +524,11 @@ class ScriptModule extends RootBiDiModule {
+     });
+ 
+     const { contextId, realmId, sandbox } = this.#assertTarget(target);
++    const worker = realmId === null ? null : this.#getWorker(realmId);
++    if (worker) {
++      await this.#workerCommand(worker, { operation: "disown", handles });
++      return;
++    }
+     const context = await this.#getContextFromTarget({ contextId, realmId });
+     await this._forwardToWindowGlobal("disownHandles", context.id, {
+       handles,
+@@ -577,6 +595,20 @@ class ScriptModule extends RootBiDiModule {
+     this.#assertResultOwnership(resultOwnership);
+ 
+     const { contextId, realmId, sandbox } = this.#assertTarget(target);
++    const serializationOptionsWithDefaults =
++      lazy.setDefaultAndAssertSerializationOptions(serializationOptions);
++
++    const worker = realmId === null ? null : this.#getWorker(realmId);
++    if (worker) {
++      const evaluationResult = await this.#workerCommand(worker, {
++        operation: "evaluate",
++        awaitPromise,
++        expression: source,
++        resultOwnership,
++      });
++      return this.#buildReturnValue(evaluationResult);
++    }
++
+     const context = await this.#getContextFromTarget({
+       contextId,
+       realmId,
+@@ -587,9 +619,6 @@ class ScriptModule extends RootBiDiModule {
+     // _getNavigable, but at the moment this would regress other commands.
+     this.#assertParentProcessScriptAccess(context);
+ 
+-    const serializationOptionsWithDefaults =
+-      lazy.setDefaultAndAssertSerializationOptions(serializationOptions);
+-
+     const evaluationResult = await this._forwardToWindowGlobal(
+       "evaluateExpression",
+       context.id,
+@@ -977,6 +1006,31 @@ class ScriptModule extends RootBiDiModule {
+       .filter(realm => realm.context !== null);
+   }
+ 
++  #getWorker(realmId) {
++    return lazy.workerListenerRegistry
++      .getWorkers()
++      .find(worker => worker.id === realmId);
++  }
++
++  async #workerCommand(worker, command) {
++    const result = await lazy.workerListenerRegistry.command(
++      worker.id,
++      command
++    );
++    switch (result.error) {
++      case undefined:
++        return result;
++      case "invalid argument":
++        throw new lazy.error.InvalidArgumentError(result.message);
++      case "no such handle":
++        throw new lazy.error.NoSuchHandleError(result.message);
++      case "no such frame":
++        throw new lazy.error.NoSuchFrameError(result.message);
++      default:
++        throw new lazy.error.UnknownError(result.message ?? result.error);
++    }
++  }
++
+   #getWorkerRealmInfo(workerData) {
+     const { id, type, url } = workerData;
+ 

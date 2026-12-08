@@ -1,0 +1,4 @@
+/* Wide main pane: an empty chat shows a calm dotted field under the composer. */
+.kanto-app[data-phone=false] .kanto-main-pane { isolation: isolate; }
+.kanto-app[data-phone=false] .kanto-main-pane .kanto-dashboard { background: transparent; }
+.kanto-app[data-phone=false] .kanto-empty-backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none; background-image: radial-gradient(circle at center, color-mix(in srgb, var(--text) 9%, transparent) .6px, transparent 1px); background-size: 16px 16px; background-position: 8px 8px; mask-image: radial-gradient(ellipse 60% 55% at 50% 50%, black 0%, transparent 75%); }

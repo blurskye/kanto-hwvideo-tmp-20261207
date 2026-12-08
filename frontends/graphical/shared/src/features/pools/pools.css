@@ -1,0 +1,30 @@
+.kanto-pools { color: var(--kanto-text-primary); min-width: 0; }
+.kanto-pools [hidden] { display: none !important; }
+.kanto-pools fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.kanto-pools input, .kanto-pools select, .kanto-pools textarea { color: inherit; background: var(--kanto-input); border: 1px solid var(--kanto-border); border-radius: 6px; padding: 6px 8px; min-height: 34px; max-width: 100%; font: inherit; }
+.kanto-pools input[type=checkbox] { min-height: auto; width: 18px; height: 18px; }
+.kanto-pools button { min-height: 34px; padding: 6px 10px; border: 1px solid var(--kanto-border); border-radius: 6px; color: inherit; background: transparent; cursor: pointer; }
+.kanto-pools button:disabled { opacity: .5; cursor: default; }
+.kanto-pools :focus-visible { outline: 2px solid var(--kanto-accent); outline-offset: 2px; }
+.kanto-pools label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 10px; }
+.kanto-pools small { display: block; color: var(--kanto-text-secondary); overflow-wrap: anywhere; }
+.kanto-pools p { color: var(--kanto-text-secondary); overflow-wrap: anywhere; }
+.kanto-pools table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.kanto-pools th, .kanto-pools td { text-align: left; padding: 8px; border-bottom: 1px solid var(--kanto-border); overflow-wrap: anywhere; }
+.kanto-pools pre { overflow: auto; max-height: 20rem; white-space: pre-wrap; }
+.pool-tabs, .pool-toolbar, .pool-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-block: 12px; }
+.pool-tabs [aria-pressed=true] { background: var(--kanto-selected); }
+.pool-master-detail { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; margin-bottom:28px; }
+.pool-master-detail > aside:has(.pool-list-row) { border:1px solid var(--kanto-border); border-radius:12px; background:var(--kanto-panel); }
+.pool-master-detail[data-detail="false"] > aside { max-height:none; }
+.kanto-pools .pool-list-row { display:flex; align-items:center; gap:12px; min-height:49px; padding:8px 13px; margin:0; border:0; border-bottom:1px solid var(--kanto-border); border-radius:0; font-size:13px; }
+.kanto-pools .pool-list-row:last-child { border-bottom:0; }
+.kanto-pools .pool-list-row small { font-size:11px; color:var(--kanto-text-muted); }
+.kanto-pools .pool-list-row:hover { background:var(--kanto-hover); }
+.pool-master-detail > aside, .pool-detail { min-width: 0; overflow: auto; max-height: 75dvh; }
+.pool-list-row { display: block; text-align: left; width: 100%; margin-block: 4px; }
+.pool-member, .pool-target, .pool-alias { padding-block: 12px; border-bottom: 1px solid var(--kanto-border); }
+.pool-conflict { width: min(960px, 100%); max-width: 960px; max-height: 85dvh; overflow: auto; }
+.pool-conflict-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 760px) { .pool-conflict-columns { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .pool-master-detail { grid-template-columns: 1fr; } .pool-master-detail > aside, .pool-detail { max-height: none; } .kanto-pools button, .kanto-pools input, .kanto-pools select { min-height: 44px; } .kanto-pools input[type=checkbox] { min-height: 18px; } }

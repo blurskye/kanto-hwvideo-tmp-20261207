@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- The browser session's fontconfig (fontconfig 2.13.1, Debian bullseye). The
+     daemon writes it to @RUN@/xdg/fontconfig/fonts.conf with @ROOT@ set to the
+     browser/ folder. The computer's fonts and settings come first; the bundled
+     DejaVu and Liberation fonts make sure a machine without fonts still draws text.
+     The engine adds its own fonts (engine/fonts) itself. -->
+<fontconfig>
+  <dir>/usr/share/fonts</dir>
+  <dir>/usr/local/share/fonts</dir>
+  <dir prefix="xdg">fonts</dir>
+  <dir>~/.fonts</dir>
+  <dir>@ROOT@/share/fonts</dir>
+  <cachedir prefix="xdg">fontconfig</cachedir>
+  <cachedir>~/.fontconfig</cachedir>
+  <include ignore_missing="yes">/etc/fonts/conf.d</include>
+  <alias>
+    <family>sans-serif</family>
+    <default><family>DejaVu Sans</family><family>Liberation Sans</family></default>
+  </alias>
+  <alias>
+    <family>serif</family>
+    <default><family>DejaVu Serif</family><family>Liberation Serif</family></default>
+  </alias>
+  <alias>
+    <family>monospace</family>
+    <default><family>DejaVu Sans Mono</family><family>Liberation Mono</family></default>
+  </alias>
+</fontconfig>
