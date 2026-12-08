@@ -74,7 +74,7 @@ pub trait AttachmentConnection {
     ) -> impl Future<Output = Result<Attachment, ClientError>> {
         async move {
             let data = request.data_base64;
-            if data.len() % 4 != 0 || !data.is_ascii() {
+            if !data.len().is_multiple_of(4) || !data.is_ascii() {
                 return Err(ClientError::InvalidRequest);
             }
             let padding = if data.ends_with("==") {

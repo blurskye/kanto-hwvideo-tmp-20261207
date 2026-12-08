@@ -73,9 +73,12 @@ async fn check(root: &std::path::Path) {
     let peer = tokio::spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
+    // The isolated config root can hold the fallback vault, outside installation data.
+    let data_dir = root.join("data");
+    std::fs::create_dir(&data_dir).unwrap();
     let store = DurableStore::connect_at(
-        &format!("sqlite://{}", root.join("protocol.sqlite3").display()),
-        root,
+        &format!("sqlite://{}", data_dir.join("protocol.sqlite3").display()),
+        &data_dir,
     )
     .await
     .unwrap();
@@ -97,8 +100,7 @@ async fn check(root: &std::path::Path) {
         .await
         .unwrap()
         .unwrap();
-    let resources =
-        RuntimeResources::from_store(store.clone(), &root.join("installation")).unwrap();
+    let resources = RuntimeResources::from_store(store.clone(), &data_dir).unwrap();
     let caller = kanto_runtime::identity::caller::AuthenticatedCaller::from_session(
         resources.clone(),
         token.clone(),

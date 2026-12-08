@@ -12,7 +12,7 @@ chrono = "=0.4.45"
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
 gpui = { workspace = true }
-# GPUI already uses image and resvg: the backdrop's frames and the bot faces are built with them.
+# GPUI already uses image and resvg: the live browser's frames and the bot faces are built with them.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 kanto-client = { workspace = true, features = ["local-client", "iroh-client", "audio-capture", "live-browser"] }
 kanto-contracts = { workspace = true }
@@ -26,7 +26,7 @@ pulldown-cmark = { workspace = true }
 qrcodegen = "1.8"
 resvg = { version = "0.45.1", default-features = false }
 serde = { workspace = true }
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["fs", "sync"] }
 # The shared crates' notes (which decoder draws the live picture, a fall back to software)
 # go to stderr, where the terminal or the service manager keeps them.

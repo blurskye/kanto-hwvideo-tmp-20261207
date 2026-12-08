@@ -300,8 +300,6 @@ pub const ROWS: &[Row] = &[
     row("Color scheme", Page::Appearance, ""),
     row("Themes", Page::Appearance, ""),
     row("Diff colors", Page::Appearance, ""),
-    row("Chat background", Page::Appearance, ""),
-    row("Background effect", Page::Appearance, ""),
     row("Density", Page::Appearance, "compact spacing"),
     row("Chat width", Page::Appearance, ""),
     row("Reduce motion", Page::Appearance, "animation"),

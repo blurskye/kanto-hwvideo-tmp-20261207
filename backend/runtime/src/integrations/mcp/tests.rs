@@ -416,7 +416,13 @@ async fn wait_for_exit(pid: i32, orphan: bool) {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match std::fs::read_to_string(&path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                // The PID may disappear after open but before read.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ESRCH) =>
+                {
+                    break;
+                }
                 Err(error) => panic!("Could not read {path}: {error}"),
                 Ok(stat) => {
                     let (_, state) = stat.rsplit_once(") ").expect("process state missing");

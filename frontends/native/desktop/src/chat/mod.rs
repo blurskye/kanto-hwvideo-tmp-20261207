@@ -25,7 +25,6 @@ mod tests;
 pub(crate) mod transcript;
 mod worktrees;
 
-use crate::settings::appearance::background;
 use crate::theme::px;
 use crate::{
     composer::{
@@ -298,8 +297,6 @@ pub struct ChatView {
     branch: Option<((String, Option<String>), String)>,
     /// The last reply's figures in words, for the strip under the composer.
     last_reply: String,
-    /// The backdrop's fade, from an empty chat's look (0) to a conversation's (1).
-    backdrop_fade: crate::motion::Transition,
     /// Thumbnails of the stored images the chat's messages sent, by file id.
     thumbnails: HashMap<String, Arc<Image>>,
     thumbnails_pending: HashSet<(i64, Option<i64>, String)>,
@@ -1027,7 +1024,6 @@ impl ChatView {
             draft_chat_id: None,
             branch: None,
             last_reply: String::new(),
-            backdrop_fade: crate::motion::Transition::new(0., background::FADE),
             thumbnails: HashMap::new(),
             thumbnails_pending: HashSet::new(),
             thumbnail_slots: Arc::new(tokio::sync::Semaphore::new(files::THUMBNAIL_READS)),
@@ -5605,21 +5601,11 @@ impl Render for ChatView {
                         )
                     }),
             ));
-        // The art fades as the first message arrives; the reading column comes in with it.
-        let fade = self
-            .backdrop_fade
-            .draw(if landing { 0. } else { 1. }, theme.motion, window);
         let main = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(background::backdrop(
-                background::scene(false, !landing),
-                fade,
-                Some(column_width()),
-                theme,
-            ))
             .child(crate::panes::column(
                 div()
                     .relative()

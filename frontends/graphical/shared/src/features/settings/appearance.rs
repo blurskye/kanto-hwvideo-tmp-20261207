@@ -84,8 +84,8 @@ fn scale_options() -> Vec<DropdownOption> {
         .collect()
 }
 
-/// App › Appearance on the wide layout: scheme, themes, the chat background,
-/// interface, then typography.
+/// App › Appearance on the wide layout: scheme, themes, interface, then
+/// typography.
 #[component]
 fn DesktopAppearancePanel() -> Element {
     use super::kit::{SkCard, SkPage, SkRow, SkSection, SkSeg};
@@ -102,7 +102,6 @@ fn DesktopAppearancePanel() -> Element {
             SkSection { title: "Themes",
                 Themes { busy, feedback }
             }
-            crate::features::appearance::background::DesktopBackgroundSettings {}
             SkSection { title: "Interface",
                 SkCard {
                     SkRow { title: "Size",

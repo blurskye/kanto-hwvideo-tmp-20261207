@@ -50,9 +50,6 @@ impl Default for DevicePreferences {
             theme_dark: None,
             diff_colors: None,
             compact: None,
-            background: None,
-            background_opacity: None,
-            background_effect: None,
             audio_input: None,
             audio_output: None,
             notifications: None,
@@ -89,8 +86,6 @@ pub(crate) fn appearance_options() -> AppearanceOptions {
 }
 
 pub(crate) fn load() -> Result<DevicePreferences, String> {
-    use kanto_frontend_shared::device_preferences::upgrade_saved_notification_approval;
-
     let _file = PREFERENCES_FILE
         .lock()
         .map_err(|_| READ_FAILURE.to_owned())?;
@@ -110,7 +105,7 @@ pub(crate) fn load() -> Result<DevicePreferences, String> {
         return Err(INVALID_FILE.to_owned());
     }
     let raw = std::str::from_utf8(&bytes).map_err(|_| INVALID_FILE.to_owned())?;
-    match upgrade_saved_notification_approval(raw).map_err(|_| INVALID_FILE.to_owned())? {
+    match upgrade(raw).map_err(|_| INVALID_FILE.to_owned())? {
         Some(next) => {
             let value = parse(next.as_bytes())?;
             // An unwritable file should not hide otherwise readable choices.
@@ -161,17 +156,6 @@ fn encode(value: &DevicePreferences) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub(crate) fn background_effect(
-    raw: &str,
-) -> Option<kanto_frontend_shared::background_pixels::Effect> {
-    if raw.len() > 512 {
-        return None;
-    }
-    let effect: kanto_frontend_shared::background_pixels::Effect =
-        serde_json::from_str(raw).ok()?;
-    effect.valid().then_some(effect)
-}
-
 fn valid(value: &DevicePreferences) -> bool {
     let valid_chats = value.last_chats.as_ref().is_none_or(|chats| {
         let mut ids = std::collections::HashSet::new();
@@ -218,30 +202,40 @@ fn valid(value: &DevicePreferences) -> bool {
         && value.theme_dark.is_none_or(|v| v < 6)
         && value.diff_colors.is_none_or(|v| v < 3)
         && value
-            .background_opacity
-            .is_none_or(|v| (10..=100).contains(&v))
-        && value
-            .background_effect
-            .as_deref()
-            .is_none_or(|raw| background_effect(raw).is_some())
-        && value.background.as_ref().is_none_or(|v| {
-            v.len() <= 6 * 1024 * 1024
-                && [
-                    "data:image/png;base64,",
-                    "data:image/jpeg;base64,",
-                    "data:image/gif;base64,",
-                    "data:image/webp;base64,",
-                ]
-                .iter()
-                .any(|prefix| v.starts_with(prefix))
-        })
-        && value
             .notifications
             .is_none_or(|v| match (v.quiet_start, v.quiet_end) {
                 (None, None) => true,
                 (Some(start), Some(end)) => start < 1440 && end < 1440 && start != end,
                 _ => false,
             })
+}
+
+/// Keys of the chat background picture older builds saved here; the feature was removed.
+const REMOVED_BACKGROUND: [&str; 3] = ["background", "background_opacity", "background_effect"];
+
+/// Returns replacement JSON only for a record an older build wrote: the notification
+/// approval under its old key, or a saved chat background, which is dropped once.
+fn upgrade(raw: &str) -> serde_json::Result<Option<String>> {
+    use kanto_frontend_shared::device_preferences::upgrade_saved_notification_approval;
+
+    let moved = upgrade_saved_notification_approval(raw)?;
+    let current = moved.as_deref().unwrap_or(raw);
+    // Writers emit the keys literally; ordinary loads stay on the typed path.
+    if !current.contains("\"background") {
+        return Ok(moved);
+    }
+    let mut document: serde_json::Value = serde_json::from_str(current)?;
+    let Some(record) = document.as_object_mut() else {
+        return Ok(moved);
+    };
+    let mut removed = false;
+    for key in REMOVED_BACKGROUND {
+        removed |= record.remove(key).is_some();
+    }
+    if !removed {
+        return Ok(moved);
+    }
+    serde_json::to_string(&document).map(Some)
 }
 
 fn path() -> Result<PathBuf, String> {
@@ -272,17 +266,26 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_background_effect_reloads_and_changes_the_bridge_pixels() {
-        let raw = br#"{"background_effect":"{\"pattern\":\"Smooth\"}"}"#;
-        let value = parse(raw).unwrap();
-        let saved = parse(&encode(&value).unwrap())
+    fn a_saved_chat_background_is_dropped_once_and_the_rest_reads() {
+        let raw = r#"{"theme":"dark","background":"data:image/png;base64,AAAA","background_opacity":30,"background_effect":"{}","notifications":{"approval":false}}"#;
+        let next = upgrade(raw).unwrap().unwrap();
+        for key in REMOVED_BACKGROUND {
+            assert!(!next.contains(&format!("\"{key}\"")), "{next}");
+        }
+        let value = parse(next.as_bytes()).unwrap();
+        assert_eq!(value.theme, PhoneTheme::Dark);
+        assert!(!value.notifications.unwrap().bot_ask);
+        assert_eq!(upgrade(&next).unwrap(), None);
+        // Older builds wrote the empty choice too.
+        let cleared = upgrade("{\n  \"background\": null,\n  \"compact\": true\n}")
             .unwrap()
-            .background_effect
             .unwrap();
-        let frame = |effect| {
-            crate::api::background_frame(vec![100, 128, 240, 77], 1, 1, effect, 0, false).unwrap()
-        };
-        assert_ne!(frame(saved), frame("{}".into()));
+        assert_eq!(parse(cleared.as_bytes()).unwrap().compact, Some(true));
+        let current = encode(&DevicePreferences::default()).unwrap();
+        assert_eq!(
+            upgrade(std::str::from_utf8(&current).unwrap()).unwrap(),
+            None
+        );
     }
 
     #[test]

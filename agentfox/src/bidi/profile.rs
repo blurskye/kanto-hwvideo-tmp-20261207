@@ -546,7 +546,8 @@ fn check_engine_lock(profile: &Path) -> Result<(), LaunchError> {
             io::Error::last_os_error()
         )));
     }
-    if libc::c_int::from(lock.l_type) == libc::F_UNLCK {
+    // l_type and F_UNLCK are i16 on macOS, and i16 and i32 on Linux.
+    if i32::from(lock.l_type) == i32::from(libc::F_UNLCK) {
         return Ok(());
     }
     // A lock taken through an open file description reports no pid.

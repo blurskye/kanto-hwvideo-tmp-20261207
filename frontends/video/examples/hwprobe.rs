@@ -40,6 +40,10 @@ struct Target {
 /// What one decoding run of the clip gave.
 struct Run {
     name: String,
+    #[cfg_attr(
+        not(target_os = "android"),
+        expect(dead_code, reason = "only Android's zero-copy check reads it")
+    )]
     label: &'static str,
     frames: usize,
     times: Vec<Duration>,

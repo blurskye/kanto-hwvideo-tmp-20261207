@@ -466,12 +466,12 @@ async fn check(root: &std::path::Path, phase: Phase) -> Vec<Value> {
         runs::{AgentEvent, RunLifecycleState},
     };
     use kanto_runtime::{
-        credentials::store::CredentialStore,
-        projects::{lease, Projects},
+        projects::lease,
         runs::{coordinator, lifecycle, service},
         storage::db::queries::runs as repository,
     };
-    let root = root.to_path_buf();
+    let data_dir = root.join("data");
+    std::fs::create_dir(&data_dir).unwrap();
     let project_path = root.join("project");
     std::fs::create_dir(&project_path).unwrap();
     std::fs::write(project_path.join("input.txt"), "fixture marker\n").unwrap();
@@ -491,8 +491,8 @@ async fn check(root: &std::path::Path, phase: Phase) -> Vec<Value> {
     // Match canonical durability. Cancellation may retire a pooled connection;
     // an ephemeral in-memory database can then disappear with that connection.
     let store = kanto_runtime::storage::installed::DurableStore::connect_at(
-        &format!("sqlite://{}", root.join("fixture.sqlite3").display()),
-        &root,
+        &format!("sqlite://{}", data_dir.join("fixture.sqlite3").display()),
+        &data_dir,
     )
     .await
     .unwrap();
@@ -523,17 +523,8 @@ async fn check(root: &std::path::Path, phase: Phase) -> Vec<Value> {
     .await
     .unwrap();
     let grant = selected.directory.unwrap().id;
-    let directory = Projects::new(store.database.clone())
-        .open_frozen("owner", &grant)
-        .await
-        .unwrap();
-    let credential_store = CredentialStore::open_in(&root).unwrap();
-    let resources = kanto_runtime::resources::RuntimeResources::from_store_and_credential_store(
-        store.clone(),
-        credential_store.clone(),
-        &root,
-    )
-    .unwrap();
+    let resources =
+        kanto_runtime::resources::RuntimeResources::from_store(store.clone(), &data_dir).unwrap();
     let credentials = resources.credentials.clone();
     let caller = kanto_runtime::identity::caller::AuthenticatedCaller::from_session(
         resources.clone(),
@@ -665,6 +656,18 @@ async fn check(root: &std::path::Path, phase: Phase) -> Vec<Value> {
     lifecycle::mark_running(&store.database, "parent-fixture")
         .await
         .unwrap();
+    // The fixture starts the parent directly; give it the same copy that
+    // normal run startup provisions before delegating.
+    let directory = kanto_runtime::bots::grants::start_directory(
+        &store.database,
+        &data_dir,
+        "owner",
+        &bot,
+        &grant,
+    )
+    .await
+    .unwrap();
+    let copy = kanto_runtime::bots::grants::copy_path(&data_dir, &bot.id, &grant);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         lease::scope(
@@ -709,9 +712,10 @@ async fn check(root: &std::path::Path, phase: Phase) -> Vec<Value> {
         "read, write, verification and final response must use the real loop"
     );
     assert_eq!(
-        std::fs::read_to_string(project_path.join("proof.txt")).unwrap(),
+        std::fs::read_to_string(copy.join("proof.txt")).unwrap(),
         "verified fixture marker\n"
     );
+    assert!(!project_path.join("proof.txt").exists());
     let child_context = serde_json::to_string(&captured).unwrap();
     assert!(!child_context.contains("PRIVATE_PARENT_TRANSCRIPT"));
     assert!(child_context.contains("FROZEN_COMMON_WORKER_RULES"));
@@ -1340,7 +1344,8 @@ async fn check(root: &std::path::Path, phase: Phase) -> Vec<Value> {
             "no tool result may claim success for a truncated turn"
         );
         assert!(
-            !project_path.join("truncated-write.txt").exists(),
+            !copy.join("truncated-write.txt").exists()
+                && !project_path.join("truncated-write.txt").exists(),
             "the truncated tool call must not have written a file"
         );
     }

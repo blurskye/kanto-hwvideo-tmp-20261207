@@ -1,6 +1,6 @@
 use super::*;
 use crate::connection::{GoalConnection, RunEvents};
-use crate::service::{frame_size, Deadline, FramedEvents};
+use crate::service::{frame_size_bounded, Deadline, FramedEvents, MAX_RESPONSE};
 use kanto_contracts::runs::SequencedAgentEvent;
 use serde_json::json;
 
@@ -39,9 +39,12 @@ fn framing_matches_pinned_dioxus_and_checks_lengths_before_bodies() {
             },
         };
         let encoded = encode_stream_frame::<_, JsonEncoding>(&event).unwrap();
-        let (header, length) = frame_size(&encoded).unwrap().unwrap();
+        let (header, length) = frame_size_bounded(&encoded, MAX_RESPONSE).unwrap().unwrap();
         for cut in 0..header {
-            assert_eq!(frame_size(&encoded[..cut]).unwrap(), None);
+            assert_eq!(
+                frame_size_bounded(&encoded[..cut], MAX_RESPONSE).unwrap(),
+                None
+            );
         }
         assert_eq!(encoded.len(), header + length);
         assert_eq!(
@@ -50,10 +53,16 @@ fn framing_matches_pinned_dioxus_and_checks_lengths_before_bodies() {
         );
     }
     assert_eq!(
-        frame_size(&[0x82, 127, 255, 255, 255, 255, 255, 255, 255, 255]),
+        frame_size_bounded(
+            &[0x82, 127, 255, 255, 255, 255, 255, 255, 255, 255],
+            MAX_RESPONSE
+        ),
         Err(ClientError::ResponseTooLarge)
     );
-    assert_eq!(frame_size(&[0x82, 128]), Err(ClientError::InvalidResponse));
+    assert_eq!(
+        frame_size_bounded(&[0x82, 128], MAX_RESPONSE),
+        Err(ClientError::InvalidResponse)
+    );
 }
 
 #[cfg(feature = "native-client")]

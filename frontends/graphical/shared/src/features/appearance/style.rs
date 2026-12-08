@@ -40,7 +40,6 @@ fn policy_css(value: DeviceAppearance, system: SystemAppearance) -> String {
     css.push_str(".bg-kanto-diff-add.text-kanto-success{color:var(--kanto-diff-add-fg,var(--kanto-success))}.bg-kanto-diff-remove.text-kanto-danger{color:var(--kanto-diff-remove-fg,var(--kanto-danger))}");
     css.push_str(&layout_css(value));
     css.push_str(&code_css(value));
-    css.push_str(".settings-chat-backdrop{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}");
     css
 }
 

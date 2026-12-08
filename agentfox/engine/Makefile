@@ -33,28 +33,58 @@ source: fetch
 extract-source:
 	rm -rf -- '$(SOURCE_DIR)'
 	mkdir -p '$(SOURCE_DIR)'
+	export LC_ALL=C
+	scratch=$$(mktemp -d)
+	trap 'rm -rf -- "$$scratch"' EXIT
+	# The archive's regular files as "mode member" (GNU tar's listing: mode, owner, size,
+	# date, time, member), and their paths below the archive's top directory.
+	tar -tvJf '$(ARCHIVE)' |
+		awk '/^-/ { mode = $$1; sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, ""); print mode " " $$0 }' \
+		> "$$scratch/listing"
+	cut -d ' ' -f 2- "$$scratch/listing" | sed 's|^[^/]*/||' | sort > "$$scratch/files"
 	tar -xJf '$(ARCHIVE)' -C '$(SOURCE_DIR)' --strip-components=1
+	# MSYS2 takes "name" for "name.exe" when only one exists, so extracting "baz" after
+	# "baz.exe" (testing/mozbase/mozfile/tests/files/which) deletes baz.exe. What the first
+	# pass lost comes out again on its own, and then every file must be there.
+	present() { (cd '$(SOURCE_DIR)' && find . -type f) | sed 's|^\./||' | sort; }
+	present > "$$scratch/present"
+	comm -23 "$$scratch/files" "$$scratch/present" > "$$scratch/missing"
+	if [[ -s $$scratch/missing ]]; then
+		echo "extracting again: $$(wc -l < "$$scratch/missing") file(s) the first pass lost"
+		awk 'NR == FNR { lost[$$0] = 1; next }
+			{ member = substr($$0, index($$0, " ") + 1); path = member
+			  sub(/^[^\/]*\//, "", path); if (path in lost) print member }' \
+			"$$scratch/missing" "$$scratch/listing" |
+			tar -xJf '$(ARCHIVE)' -C '$(SOURCE_DIR)' --strip-components=1 -T -
+		present > "$$scratch/present"
+		if comm -23 "$$scratch/files" "$$scratch/present" | grep .; then
+			echo 'the files above are still missing after extracting them again' >&2
+			exit 1
+		fi
+	fi
 	cp '$(ROOT)/mozconfig' '$(SOURCE_DIR)/mozconfig'
 	git -C '$(SOURCE_DIR)' init -q
 	git -C '$(SOURCE_DIR)' config user.name 'AgentFox Engine'
 	git -C '$(SOURCE_DIR)' config user.email 'engine@agentfox.invalid'
 	git -C '$(SOURCE_DIR)' config commit.gpgsign false
 	git -C '$(SOURCE_DIR)' config core.autocrlf false
+	# No background gc or maintenance after the baseline commit: on Windows its open files
+	# keep prepare from moving the finished tree into place.
+	git -C '$(SOURCE_DIR)' config gc.auto 0
+	git -C '$(SOURCE_DIR)' config maintenance.auto false
 	# The baseline is the archive's tree on every system. Ignore rules match by exact case
 	# (git turns core.ignorecase on for a case-insensitive disk, as on macOS and Windows,
 	# and three tracked files then match an ignore rule), and the executable bits are the
 	# archive's, not what this disk records (Windows records none).
 	git -C '$(SOURCE_DIR)' -c core.ignorecase=false add -A
-	export LC_ALL=C
-	executable=$$(mktemp) indexed=$$(mktemp)
-	trap 'rm -f -- "$$executable" "$$indexed"' EXIT
-	tar -tvJf '$(ARCHIVE)' |
-		awk '/^-..x/ { sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^\/]*\//, ""); print }' |
-		sort > "$$executable"
+	awk '$$1 ~ /^-..x/ { sub(/^[^ ]+ [^\/]*\//, ""); print }' "$$scratch/listing" |
+		sort > "$$scratch/executable"
 	git -C '$(SOURCE_DIR)' -c core.quotepath=off ls-files -s |
-		awk -F '\t' '$$1 ~ /^100755 / { print $$2 }' | sort > "$$indexed"
-	comm -23 "$$executable" "$$indexed" | git -C '$(SOURCE_DIR)' update-index --chmod=+x --stdin
-	comm -13 "$$executable" "$$indexed" | git -C '$(SOURCE_DIR)' update-index --chmod=-x --stdin
+		awk -F '\t' '$$1 ~ /^100755 / { print $$2 }' | sort > "$$scratch/indexed"
+	comm -23 "$$scratch/executable" "$$scratch/indexed" |
+		git -C '$(SOURCE_DIR)' update-index --chmod=+x --stdin
+	comm -13 "$$scratch/executable" "$$scratch/indexed" |
+		git -C '$(SOURCE_DIR)' update-index --chmod=-x --stdin
 	git -C '$(SOURCE_DIR)' commit -q -m 'baseline: Mozilla Firefox $(FIREFOX_VERSION)'
 
 patch:
@@ -78,7 +108,13 @@ prepare: fetch
 	$(MAKE) SOURCE_DIR="$$candidate/source" patch
 	# Only the verified, fully patched candidate can replace the old tree.
 	rm -rf -- '$(SOURCE_DIR)'
-	mv -T -- "$$candidate/source" '$(SOURCE_DIR)'
+	# Windows refuses to rename a folder while a scanner still holds a file in it.
+	for attempt in 1 2 3 4 5 6; do
+		if mv -T -- "$$candidate/source" '$(SOURCE_DIR)'; then break; fi
+		if ((attempt == 6)); then ps -W 2>/dev/null | grep -i 'git\|tar' || true; exit 1; fi
+		echo "moving the prepared source failed; trying again in 20 s"
+		sleep 20
+	done
 
 build:
 	'$(ROOT)/scripts/build.sh' build

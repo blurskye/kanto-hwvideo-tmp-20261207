@@ -1,5 +1,5 @@
 //! One appearance model, save flow and rendering policy for every GUI.
-pub(crate) mod background;
+pub(crate) mod backdrop;
 mod fonts;
 pub(crate) mod model;
 mod style;
@@ -94,7 +94,7 @@ where
 }
 
 pub(crate) fn provide() -> Appearance {
-    background::provide();
+    use_hook(crate::platform::preferences::remove_chat_background);
     let appearance = use_appearance_state(crate::platform::appearance::boot::initial());
     crate::platform::appearance::observe_system(appearance.system);
     use_effect(move || appearance.load());

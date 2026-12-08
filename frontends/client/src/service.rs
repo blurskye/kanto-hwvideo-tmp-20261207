@@ -490,10 +490,10 @@ impl<B: Body> RunEvents for FramedEvents<B> {
     }
 }
 /// Pinned Dioxus 0.7.10 FIN/binary, unmasked WebSocket framing (not JSONL/SSE).
-pub(crate) fn frame_size(bytes: &[u8]) -> Result<Option<(usize, usize)>, ClientError> {
-    frame_size_bounded(bytes, MAX_RESPONSE)
-}
-fn frame_size_bounded(bytes: &[u8], limit: usize) -> Result<Option<(usize, usize)>, ClientError> {
+pub(crate) fn frame_size_bounded(
+    bytes: &[u8],
+    limit: usize,
+) -> Result<Option<(usize, usize)>, ClientError> {
     if bytes.len() < 2 {
         return Ok(None);
     }

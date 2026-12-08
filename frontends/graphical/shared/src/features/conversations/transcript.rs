@@ -484,7 +484,6 @@ fn TranscriptBody(
         TranscriptParityStyle {}
         if bot_chat.is_some() { style { dangerous_inner_html: super::botchat::STYLE } }
         Div { class: "chat-transcript relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-            crate::features::appearance::background::ChatBackdrop {}
             {
                 #[cfg(target_arch = "wasm32")]
                 let quote = rsx! { crate::features::shortcuts::selection::DomSelection { app, source: crate::features::shortcuts::selection::Source::Answer, phone: !wide } };

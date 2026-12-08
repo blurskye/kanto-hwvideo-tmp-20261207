@@ -20,8 +20,6 @@ fdeflate = "=0.3.7"
 installation = ["dep:dirs", "dep:rand"]
 # Enabled by the client feature that owns protected pairing/device profiles.
 saved-avatar = ["dep:image", "dep:base64"]
-# Reuse the workspace's raster codecs for device-local pictures.
-raster = ["dep:image", "image/gif", "image/webp"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"

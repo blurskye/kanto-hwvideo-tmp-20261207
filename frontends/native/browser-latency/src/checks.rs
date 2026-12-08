@@ -49,8 +49,6 @@ const PATH_ROW: u32 = 12;
 const VISIBLE_CELLS: u32 = 8;
 /// The fixture's video plays in the page's left gutter, this wide.
 const VIDEO_WIDTH: u32 = 200;
-/// YouTube's cookie dialog, on the page or on its consent site; the first button found
-/// is refusing where there is one.
 /// What the typing check types into the fixture's field.
 const TYPED: &str = "é ñ ж 日本 ü";
 /// The keys a person types TYPED with, as (code, key): é on a French keyboard, ñ on a
@@ -67,6 +65,8 @@ const TYPED_KEYS: [Option<(&str, &str)>; 9] = [
     Some(("Space", " ")),
     Some(("BracketLeft", "ü")),
 ];
+/// YouTube's cookie dialog, on the page or on its consent site; the first button found
+/// is refusing where there is one.
 const YOUTUBE_CONSENT: &str = "ytd-consent-bump-v2-lightbox button[aria-label^='Reject'], form[action*='consent'] button[aria-label^='Reject'], ytd-consent-bump-v2-lightbox button[aria-label^='Accept'], form[action*='consent'] button";
 
 pub struct Options {
@@ -214,10 +214,23 @@ fn moved(before: &Picture, picture: &Picture) -> bool {
     matches!((before.y, picture.y), (Some(a), Some(b)) if (a - b).abs() > 0.5)
 }
 
+struct LoadLabel {
+    name: String,
+    note: String,
+    budget: Budget,
+}
+
+fn input_index(observed: u32, initial: u32) -> Option<usize> {
+    observed
+        .checked_sub(initial)?
+        .checked_sub(1)
+        .map(|index| index as usize)
+}
+
 fn path_point(index: usize) -> (u32, u32) {
     let index = index as u32;
     let (row, column) = (index / PATH_COLUMNS, index % PATH_COLUMNS);
-    let x = if row % 2 == 0 {
+    let x = if row.is_multiple_of(2) {
         PATH_LEFT + column
     } else {
         PATH_LEFT + PATH_COLUMNS - 1 - column
@@ -226,11 +239,11 @@ fn path_point(index: usize) -> (u32, u32) {
 }
 
 fn path_index(marker: Marker) -> Option<usize> {
-    if marker.y < PATH_TOP || (marker.y - PATH_TOP) % PATH_ROW != 0 {
+    if marker.y < PATH_TOP || !(marker.y - PATH_TOP).is_multiple_of(PATH_ROW) {
         return None;
     }
     let row = (marker.y - PATH_TOP) / PATH_ROW;
-    let column = if row % 2 == 0 {
+    let column = if row.is_multiple_of(2) {
         marker.x.checked_sub(PATH_LEFT)?
     } else {
         (PATH_LEFT + PATH_COLUMNS - 1).checked_sub(marker.x)?
@@ -1428,21 +1441,20 @@ impl<'a> Suite<'a> {
         let dropped = self.viewer.dropped.load(Ordering::Relaxed);
         let stamps: Vec<u64> = self.paced(&events).into_iter().step_by(2).collect();
         self.finish_load(
-            if video {
-                "fixture mash 30 keys/s, 10 s, video playing".into()
-            } else {
-                "fixture mash 30 keys/s, 10 s".into()
+            LoadLabel {
+                name: if video {
+                    "fixture mash 30 keys/s, 10 s, video playing".into()
+                } else {
+                    "fixture mash 30 keys/s, 10 s".into()
+                },
+                note: String::new(),
+                budget: Budget::Pointer,
             },
             stamps,
             dropped,
-            move |p| {
-                p.marker
-                    .and_then(|m| (m.keys > keys).then(|| (m.keys - keys - 1) as usize))
-            },
+            move |p| p.marker.and_then(|m| input_index(m.keys, keys)),
             None,
             move |index| Record::Exact("key", vec![i64::from(keys) + index as i64 + 1]),
-            String::new(),
-            Budget::Pointer,
         )
         .await;
         Ok(())
@@ -1468,15 +1480,18 @@ impl<'a> Suite<'a> {
 
     async fn finish_load(
         &mut self,
-        name: String,
+        label: LoadLabel,
         stamps: Vec<u64>,
         dropped_before: u64,
         progress: impl Fn(&Picture) -> Option<usize>,
         reach: Option<(f64, f64)>,
         record: impl Fn(usize) -> Record,
-        mut note: String,
-        budget: Budget,
     ) {
+        let LoadLabel {
+            name,
+            mut note,
+            budget,
+        } = label;
         let scroll = reach.is_some();
         let (cpu, stream) = (self.cpu.take(), self.stream.take());
         // Let a smooth scroll or a fling finish before judging when pictures stopped.
@@ -1580,7 +1595,7 @@ impl<'a> Suite<'a> {
         // Pictures a second while the input went: drawn by the client, or decoded here
         // when the client says nothing; and what the stream carried meanwhile.
         let seconds = last_sent.saturating_sub(first_sent) as f64 / 1e6;
-        let per_second = |count: u64| (seconds > 0.0).then(|| count as f64 / seconds);
+        let per_second = |count: u64| (seconds > 0.0).then_some(count as f64 / seconds);
         let decoded = self
             .viewer
             .pictures_since(first_sent)
@@ -1637,7 +1652,11 @@ impl<'a> Suite<'a> {
         let dropped = self.viewer.dropped.load(Ordering::Relaxed);
         let stamps = self.paced(&events);
         self.finish_load(
-            format!("fixture {label}"),
+            LoadLabel {
+                name: format!("fixture {label}"),
+                note: String::new(),
+                budget: Budget::None,
+            },
             stamps,
             dropped,
             |p| p.marker.and_then(path_index),
@@ -1646,8 +1665,6 @@ impl<'a> Suite<'a> {
                 let (x, y) = path_point(index);
                 Record::Exact("move", vec![i64::from(x), i64::from(y)])
             },
-            String::new(),
-            Budget::None,
         )
         .await;
         Ok(())
@@ -1675,13 +1692,17 @@ impl<'a> Suite<'a> {
         let stamps = self.paced(&events);
         let pictures_from = stamps[0];
         self.finish_load(
-            format!("{site} wheel every 50 ms, 5 s (page moved)"),
+            LoadLabel {
+                name: format!("{site} wheel every 50 ms, 5 s (page moved)"),
+                note: format!("a notch is {notch:.0} px; smooth scrolling keeps the picture behind the notches sent"),
+                budget: Budget::None,
+            },
             stamps.clone(),
             dropped,
             move |p| {
                 let y = p.y?;
                 let gone = y - start_y - 0.5;
-                (gone > 0.0).then(|| (gone / notch).floor() as usize)
+                (gone > 0.0).then_some((gone / notch).floor() as usize)
             },
             Some((start_y, notch)),
             move |index| {
@@ -1691,16 +1712,13 @@ impl<'a> Suite<'a> {
                     Record::None
                 }
             },
-            format!("a notch is {notch:.0} px; smooth scrolling keeps the picture behind the notches sent"),
-            Budget::None,
         )
         .await;
         if fixture {
             // The same run by the page's own count: when the engine got each notch.
             let pictures = self.viewer.pictures_since(pictures_from);
             let shown = answers(&stamps, &pictures, |p| {
-                p.marker
-                    .and_then(|m| (m.wheel > wheels).then(|| (m.wheel - wheels - 1) as usize))
+                p.marker.and_then(|m| input_index(m.wheel, wheels))
             });
             let first_stamp = stamps[0];
             let last_stamp = *stamps.last().unwrap_or(&0);
@@ -1764,12 +1782,16 @@ impl<'a> Suite<'a> {
         let stamps = self.paced(&events);
         let pixel = STEP * ratio;
         self.finish_load(
-            format!("{site} touchpad 120 Hz, 5 s"),
+            LoadLabel {
+                name: format!("{site} touchpad 120 Hz, 5 s"),
+                note: "stop lag includes the fling the engine runs when the pan ends".into(),
+                budget: Budget::None,
+            },
             stamps,
             dropped,
             move |p| {
                 let gone = p.y? - start_y - 0.5;
-                (gone > 0.0).then(|| (gone / pixel).floor() as usize)
+                (gone > 0.0).then_some((gone / pixel).floor() as usize)
             },
             Some((start_y, pixel)),
             move |_| {
@@ -1779,8 +1801,6 @@ impl<'a> Suite<'a> {
                     Record::None
                 }
             },
-            "stop lag includes the fling the engine runs when the pan ends".into(),
-            Budget::None,
         )
         .await;
         Ok(())
@@ -1801,17 +1821,16 @@ impl<'a> Suite<'a> {
         let dropped = self.viewer.dropped.load(Ordering::Relaxed);
         let stamps: Vec<u64> = self.paced(&events).into_iter().step_by(2).collect();
         self.finish_load(
-            "fixture typing 15 chars/s, 5 s".into(),
+            LoadLabel {
+                name: "fixture typing 15 chars/s, 5 s".into(),
+                note: String::new(),
+                budget: Budget::None,
+            },
             stamps,
             dropped,
-            move |p| {
-                p.marker
-                    .and_then(|m| (m.keys > keys).then(|| (m.keys - keys - 1) as usize))
-            },
+            move |p| p.marker.and_then(|m| input_index(m.keys, keys)),
             None,
             move |index| Record::Exact("key", vec![i64::from(keys) + index as i64 + 1]),
-            String::new(),
-            Budget::None,
         )
         .await;
 
@@ -1827,8 +1846,7 @@ impl<'a> Suite<'a> {
         self.sleep(1500).await;
         let pictures = self.viewer.pictures_since(stamps[0]);
         let shown = answers(&stamps, &pictures, |p| {
-            p.marker
-                .and_then(|m| (m.keys > keys).then(|| (m.keys - keys - 1) as usize))
+            p.marker.and_then(|m| input_index(m.keys, keys))
         });
         let app = self.app_trace();
         let all_shown = shown
@@ -2097,10 +2115,10 @@ impl<'a> Suite<'a> {
         self.viewer
             .settle(Duration::from_millis(400), Duration::from_secs(3))
             .await;
-        let sent = 10;
+        let sent = 10_usize;
         let mut shown = Vec::new();
         for index in 0..sent {
-            let character = if index % 2 == 0 { 'm' } else { 'w' };
+            let character = if index.is_multiple_of(2) { 'm' } else { 'w' };
             self.viewer.set_baseline();
             let found = self
                 .trial(key(character, true), Record::None, |p| {
@@ -2295,6 +2313,15 @@ fn sound_flow(chunks: &[(u64, usize, f64)], level: f64) -> (bool, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_index_requires_progress_since_the_initial_counter() {
+        assert_eq!(input_index(3, 4), None);
+        assert_eq!(input_index(4, 4), None);
+        assert_eq!(input_index(5, 4), Some(0));
+        assert_eq!(input_index(7, 4), Some(2));
+        assert_eq!(input_index(u32::MAX, u32::MAX), None);
+    }
 
     #[test]
     fn typing_sends_other_layouts_letters_as_text_and_space_as_a_key() {

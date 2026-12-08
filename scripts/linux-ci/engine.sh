@@ -103,7 +103,12 @@ case $action in
     mkdir -p "$CARGO_TARGET_DIR"
     zstd -d -q -c "$arg" | tar -C "$CARGO_TARGET_DIR" -xpf -
     rm -f -- "$arg"
-    du -sh "$CARGO_TARGET_DIR/$state"
+    if [[ -d $CARGO_TARGET_DIR/$state ]]; then
+      du -sh "$CARGO_TARGET_DIR/$state"
+    else
+      # aarch64 archives packed before the pack fix (e5cdd18be) are empty.
+      echo "::warning::the archive holds no $arch build state; building from the start"
+    fi
     ;;
   collect)
     [[ -n $arg ]] || usage

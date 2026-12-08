@@ -207,9 +207,6 @@ pub struct Settings {
     models: Entity<models::ModelsPage>,
     menu: Option<Menu>,
     notification_request_pending: bool,
-    background_upload: Option<gpui::Task<()>>,
-    background_saving: bool,
-    background_pending: Option<(appearance::background::Action, std::time::Instant)>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -405,9 +402,6 @@ impl Settings {
             models,
             menu: None,
             notification_request_pending: false,
-            background_upload: None,
-            background_saving: false,
-            background_pending: None,
         }
     }
 

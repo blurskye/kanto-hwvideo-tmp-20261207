@@ -7,16 +7,15 @@ use std::{collections::HashMap, sync::atomic::AtomicUsize};
 
 #[tokio::test]
 async fn javascript_uses_normal_tools_and_records_inner_events() {
-    use std::os::unix::fs::DirBuilderExt;
-    let root = std::env::temp_dir().join(format!("js-tools-{}", uuid::Uuid::new_v4()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
-    let root = std::fs::canonicalize(&root).unwrap();
-    let store = kanto_runtime::storage::installed::DurableStore::connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let fixture = crate::test_directory::TestDirectory::new("js-tools");
+    let root = fixture.canonicalize().unwrap();
+    let data_dir = root.join("data");
+    std::fs::create_dir(&data_dir).unwrap();
+    let resources =
+        kanto_runtime::policy::access::native_effect_fixture::in_memory_resources(&data_dir)
+            .await
+            .unwrap();
+    let store = &resources.store;
     let pool = store.database.sqlite_pool().unwrap();
     sqlx::query("insert into users(id,username,role,enabled,created_at,updated_at) values('owner','owner','admin',true,1,1)").execute(pool).await.unwrap();
     let now = kanto_runtime::storage::unix_timestamp().unwrap() as i64;
@@ -27,18 +26,16 @@ async fn javascript_uses_normal_tools_and_records_inner_events() {
         .await
         .unwrap()
         .unwrap();
+    let source = root.join("project");
+    std::fs::create_dir(&source).unwrap();
     let project = kanto_runtime::projects::selection::select(
         &store.database,
         &owner,
-        kanto_contracts::projects::ProjectTarget::Directory(root.to_str().unwrap().into()),
+        kanto_contracts::projects::ProjectTarget::Directory(source.to_str().unwrap().into()),
         None,
     )
     .await
     .unwrap();
-    let data_dir = root.join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    let resources =
-        crate::resources::RuntimeResources::from_store(store.clone(), &data_dir).unwrap();
     let caller = kanto_runtime::identity::caller::AuthenticatedCaller::from_session(
         resources.clone(),
         session.token,
@@ -53,14 +50,16 @@ async fn javascript_uses_normal_tools_and_records_inner_events() {
     kanto_runtime::configuration::service::save_verified(&resources, &caller, configuration)
         .await
         .unwrap();
-    let request = super::execution_tests::saved_budget::admit_bot_for_project(
+    let grant = project.directory.unwrap().id;
+    let (request, _) = super::execution_tests::saved_budget::admit_bot_for_project(
         &resources,
         &caller,
         "js-test",
         "Write fixture files",
-        project.directory.map(|directory| directory.id),
+        &grant,
     )
     .await;
+    let copy = kanto_runtime::bots::grants::copy_path(&data_dir, request.bot_id().unwrap(), &grant);
     let budget = AtomicUsize::new(0);
     let chat = request.chat_id();
     kanto_runtime::policy::access::native_effect_fixture::scope(&resources, &caller, &request, "js-test", async {
@@ -68,7 +67,8 @@ async fn javascript_uses_normal_tools_and_records_inner_events() {
         let call = ToolCall { id:"first".into(), name:"exec".into(), arguments:json!({"code":code}) };
         let result = execute(&store.database, &data_dir, &resources.credential_store, &resources.credentials, &resources.handles, &request, chat, "js-test", 0, &call, &budget, builtin_tools()).await;
         assert!(result.ok, "{}", result.output);
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "hello\n");
+        assert_eq!(std::fs::read_to_string(copy.join("a.txt")).unwrap(), "hello\n");
+        assert!(!source.join("a.txt").exists());
         let audit: Value = serde_json::from_str(&result.output).unwrap();
         assert_eq!(audit["calls"].as_array().unwrap().len(), 4);
         assert!(audit["calls"].as_array().unwrap().iter().all(|c| c["event_recorded"] == true));
@@ -148,8 +148,7 @@ async fn javascript_uses_normal_tools_and_records_inner_events() {
         let write = ToolCall { id:"denied".into(), arguments:json!({"code":"await file.write({path:'denied.txt',content:'no'})"}), ..call };
         let result = execute(&store.database, &data_dir, &resources.credential_store, &resources.credentials, &resources.handles, &readonly, chat, "js-test", 0, &write, &budget, builtin_tools()).await;
         assert!(!result.ok);
-        assert!(!root.join("denied.txt").exists());
+        assert!(!copy.join("denied.txt").exists());
         Ok(())
     }).await.unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }

@@ -1,4 +1,4 @@
-From e9d6c6f22cba39bea7ee155d1d2bcbe8aa35c95a Mon Sep 17 00:00:00 2001
+From 348fa88c94c59d37be5ed31db8907255329d928b Mon Sep 17 00:00:00 2001
 From: blurskye <blurskye@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:51:36 +0600
 Subject: [PATCH] Live picture as an IOSurface on macOS
@@ -19,21 +19,21 @@ What each system's encoder does to a picture first is now one function,
 WithEncoder, with a test.
 ---
  dom/media/gtest/TestAgentFoxFrame.cpp         |  42 +++
- dom/media/platforms/AgentFoxFrame.h           |  57 ++++
+ dom/media/platforms/AgentFoxFrame.h           |  57 +++
  dom/media/platforms/PlatformEncoderModule.h   |   3 +
- dom/media/platforms/apple/AppleVTEncoder.cpp  |  10 +
+ dom/media/platforms/apple/AppleVTEncoder.cpp  |  11 +
  dom/media/platforms/apple/AppleVTEncoder.h    |   1 +
- gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 323 +++++++++++++++++-
+ gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 327 +++++++++++++++++-
  gfx/webrender_bindings/AgentFoxVideoGL.h      |  50 ++-
  .../AgentFoxVideoStream.cpp                   | 111 ++++--
  gfx/webrender_bindings/AgentFoxVideoStream.h  |  22 +-
- 9 files changed, 568 insertions(+), 51 deletions(-)
+ 9 files changed, 573 insertions(+), 51 deletions(-)
 
 diff --git a/dom/media/gtest/TestAgentFoxFrame.cpp b/dom/media/gtest/TestAgentFoxFrame.cpp
-index c232736606..95bf0c8f1f 100644
+index befd6eca89..b2006cb09e 100644
 --- a/dom/media/gtest/TestAgentFoxFrame.cpp
 +++ b/dom/media/gtest/TestAgentFoxFrame.cpp
-@@ -151,6 +151,48 @@ TEST(AgentFoxFrame, Hello)
+@@ -153,6 +153,48 @@ TEST(AgentFoxFrame, Hello)
              (agentfox::FrameCopies{"readback", 2, 1, true}));
  }
  
@@ -151,13 +151,13 @@ index d7147d6d31..630859b3ec 100644
  // I420 for OpenH264, or none (BGRA only).
  enum class Packing : uint8_t { None, Nv12, I420 };
 diff --git a/dom/media/platforms/PlatformEncoderModule.h b/dom/media/platforms/PlatformEncoderModule.h
-index 42c408a5d2..305fde9094 100644
+index 76b9e3b2e1..ec65a6259b 100644
 --- a/dom/media/platforms/PlatformEncoderModule.h
 +++ b/dom/media/platforms/PlatformEncoderModule.h
 @@ -153,6 +153,9 @@ class MediaDataEncoder {
    // The YUV layout it takes AgentFox's pictures in memory in, as well as BGRA
    // ones; None for BGRA only.
-   virtual agentfox::Packing AgentFoxPacking() const { return {}; }
+   virtual ::mozilla::agentfox::Packing AgentFoxPacking() const { return {}; }
 +  // Whether it takes AgentFox's platform pictures (FrameImage::Kind::Native)
 +  // as they are: IOSurface CVPixelBuffers on macOS.
 +  virtual bool AgentFoxNative() const { return false; }
@@ -165,24 +165,27 @@ index 42c408a5d2..305fde9094 100644
    friend class PlatformEncoderModule;
  
 diff --git a/dom/media/platforms/apple/AppleVTEncoder.cpp b/dom/media/platforms/apple/AppleVTEncoder.cpp
-index 172cfa153f..7ec79bc083 100644
+index 172cfa153f..13e3a54837 100644
 --- a/dom/media/platforms/apple/AppleVTEncoder.cpp
 +++ b/dom/media/platforms/apple/AppleVTEncoder.cpp
-@@ -9,6 +9,7 @@
+@@ -7,8 +7,10 @@
+ #include <CoreFoundation/CFArray.h>
+ #include <CoreFoundation/CFByteOrder.h>
  #include <CoreFoundation/CFDictionary.h>
++#include <CoreVideo/CVPixelBuffer.h>
  #include <MacTypes.h>
  
 +#include "AgentFoxFrame.h"
  #include "AnnexB.h"
  #include "H264.h"
  #include "ImageContainer.h"
-@@ -1044,6 +1045,15 @@ static void ReleaseImage(void* aImageGrip, const void* aDataPtr,
+@@ -1044,6 +1046,15 @@ static void ReleaseImage(void* aImageGrip, const void* aDataPtr,
  CVPixelBufferRef AppleVTEncoder::CreateCVPixelBuffer(Image* aSource) {
    AssertOnTaskQueue();
  
-+  if (agentfox::FrameImage* frame = aSource->AsAgentFoxFrame()) {
++  if (auto* frame = aSource->AsAgentFoxFrame()) {
 +    // AgentFox's live picture: an IOSurface the GPU drew, taken as it is.
-+    if (frame->GetKind() != agentfox::FrameImage::Kind::Native) {
++    if (frame->GetKind() != ::mozilla::agentfox::FrameImage::Kind::Native) {
 +      LOGE("AgentFox picture this encoder cannot take");
 +      return nullptr;
 +    }
@@ -205,7 +208,7 @@ index 939313d0a8..90130b01bc 100644
    void OutputFrame(OSStatus aStatus, VTEncodeInfoFlags aFlags,
                     CMSampleBufferRef aBuffer);
 diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.cpp b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
-index ce15273315..e3caf32a7f 100644
+index 27d153b3df..d6b9976e34 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoGL.cpp
 +++ b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
 @@ -4,6 +4,9 @@
@@ -216,21 +219,25 @@ index ce15273315..e3caf32a7f 100644
 +#include <utility>
 +
  #include "GLContext.h"
+ #include "GLTypes.h"
  #include "ScopedGLHelpers.h"
- #include "nsPrintfCString.h"
-@@ -13,6 +16,11 @@
+@@ -17,6 +20,15 @@
  #  include "GLContextEGL.h"
  #  include "GLLibraryEGL.h"
  #endif
 +#ifdef XP_MACOSX
-+#  include <CoreVideo/CoreVideo.h>
++#  include <CoreFoundation/CoreFoundation.h>
++#  include <CoreVideo/CVPixelBufferIOSurface.h>
++#  include <CoreVideo/CVPixelBufferPool.h>
++#  include <OpenGL/CGLIOSurface.h>
++
 +#  include "CFTypeRefPtr.h"
 +#  include "GLContextCGL.h"
 +#endif
  
  namespace mozilla {
  namespace wr {
-@@ -142,6 +150,33 @@ void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
+@@ -146,6 +158,33 @@ void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
                     nullptr);
  }
  
@@ -264,7 +271,7 @@ index ce15273315..e3caf32a7f 100644
  #ifdef MOZ_WIDGET_GTK
  constexpr uint32_t kDrmXrgb8888 = 0x34325258;  // DRM_FORMAT_XRGB8888
  constexpr uint64_t kModifierInvalid = 0x00ffffffffffffffull;
-@@ -169,9 +204,11 @@ UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
+@@ -173,9 +212,11 @@ UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
                                     nsACString& aReason) {
    UniquePtr<VideoGL> video(new VideoGL(aGL, aOnFreed));
    video->mCanImport = video->InitImport(video->mImportFailure);
@@ -278,7 +285,7 @@ index ce15273315..e3caf32a7f 100644
                                video->mReadbackFailure.get());
      video->Destroy();
      return nullptr;
-@@ -182,7 +219,9 @@ UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
+@@ -186,7 +227,9 @@ UniquePtr<VideoGL> VideoGL::Create(gl::GLContext* aGL, void (*aOnFreed)(),
  VideoGL::VideoGL(gl::GLContext* aGL, void (*aOnFreed)())
      : mGL(aGL), mOnFreed(aOnFreed) {}
  
@@ -289,7 +296,7 @@ index ce15273315..e3caf32a7f 100644
  
  bool VideoGL::InitImport(nsACString& aReason) {
  #ifdef MOZ_WIDGET_GTK
-@@ -230,6 +269,25 @@ bool VideoGL::InitImport(nsACString& aReason) {
+@@ -234,6 +277,25 @@ bool VideoGL::InitImport(nsACString& aReason) {
  #endif
  }
  
@@ -315,7 +322,7 @@ index ce15273315..e3caf32a7f 100644
  bool VideoGL::InitReadback(nsACString& aReason) {
    if (!mGL->IsSupported(gl::GLFeature::framebuffer_blit) ||
        !mGL->IsSupported(gl::GLFeature::map_buffer_range) ||
-@@ -588,6 +646,250 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
+@@ -596,6 +658,250 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
  
  void VideoGL::DropReadback(int32_t aSlot) { mReadSlots->Give(uint32_t(aSlot)); }
  
@@ -566,7 +573,7 @@ index ce15273315..e3caf32a7f 100644
  void VideoGL::Unmap(Readback& aReadback) {
    if (!aReadback.mMapped) {
      return;
-@@ -600,6 +902,7 @@ void VideoGL::Unmap(Readback& aReadback) {
+@@ -608,6 +914,7 @@ void VideoGL::Unmap(Readback& aReadback) {
  
  void VideoGL::Destroy() {
    DropImports();
@@ -574,7 +581,7 @@ index ce15273315..e3caf32a7f 100644
    if (mReadSlots) {
      // The encoder may still read a mapped picture: give it a moment.
      for (uint32_t waited = 0; waited < kDestroyWaitMs; waited++) {
-@@ -640,6 +943,20 @@ void VideoGL::Destroy() {
+@@ -648,6 +955,20 @@ void VideoGL::Destroy() {
    }
    mCanImport = false;
    mCanReadBack = false;
@@ -690,10 +697,10 @@ index a32ca55df0..eb86fc1622 100644
  
  }  // namespace wr
 diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
-index a7bbaac934..265793b8a4 100644
+index c806ce8938..390a7ca8a2 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
 +++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
-@@ -123,6 +123,8 @@ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+@@ -128,6 +128,8 @@ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
  // waits for one to be drawn.
  constexpr uint32_t kTargets = 4;
  constexpr uint32_t kFenceTimeoutMs = 1000;
@@ -702,7 +709,7 @@ index a7bbaac934..265793b8a4 100644
  
  // The encoders to try, best first. One that will not start gives way to the
  // next step; a hardware one that fails while encoding gives way to software.
-@@ -212,13 +214,15 @@ struct Picture {
+@@ -217,13 +219,15 @@ struct Picture {
  };
  
  // What the current encoder takes besides BGRA in memory, for the render
@@ -719,7 +726,7 @@ index a7bbaac934..265793b8a4 100644
  };
  
  // A picture slot came back to a grabber that found none free.
-@@ -1233,7 +1237,8 @@ void Stream::EncodeNext() {
+@@ -1238,7 +1242,8 @@ void Stream::EncodeNext() {
  }
  
  // Says what the new encoder takes, so the render thread draws for it: into
@@ -729,7 +736,7 @@ index a7bbaac934..265793b8a4 100644
  void Stream::Publish(const Picture& aStarter) {
    bool failed;
    {
-@@ -1252,12 +1257,14 @@ void Stream::Publish(const Picture& aStarter) {
+@@ -1257,12 +1262,14 @@ void Stream::Publish(const Picture& aStarter) {
      }
    }
    agentfox::Packing packing = mEncoder->AgentFoxPacking();
@@ -744,7 +751,7 @@ index a7bbaac934..265793b8a4 100644
  }
  
  // The picture cannot go to the current encoder: draw another.
-@@ -1313,34 +1320,17 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
+@@ -1318,34 +1325,17 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
  }
  
  // The whole way a picture took to the encoder's input: the grabber's part,
@@ -788,7 +795,7 @@ index a7bbaac934..265793b8a4 100644
  }
  
  // The greeting: the encoder, and how pictures reach it. Sent before the
-@@ -1681,10 +1671,10 @@ bool VideoStreamGrabber::UseGL(RenderCompositor* aCompositor) {
+@@ -1686,10 +1676,10 @@ bool VideoStreamGrabber::UseGL(RenderCompositor* aCompositor) {
                ("AgentFoxVideo: WebRender's screenshots, as GL cannot draw the "
                 "picture: %s",
                 reason.get()));
@@ -802,7 +809,7 @@ index a7bbaac934..265793b8a4 100644
      }
    }
    return !!mGL;
-@@ -1742,7 +1732,8 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+@@ -1747,7 +1737,8 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
    }
  
    if (UseGL(compositor) &&
@@ -812,7 +819,7 @@ index a7bbaac934..265793b8a4 100644
      if (!current) {
        picture.mDrawTargets = mGL->CanDrawTargets();
        picture.mModifiers = mGL->Modifiers();
-@@ -1769,6 +1760,24 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+@@ -1774,6 +1765,24 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
      } else if (!offer.mTargets) {
        mGL->ForgetTargets();
      }
@@ -837,7 +844,7 @@ index a7bbaac934..265793b8a4 100644
      if (!mReadbackFailed && offer.mPacking != agentfox::Packing::None &&
          mGL->CanReadBack()) {
        nsAutoCString failure;
-@@ -1841,10 +1850,35 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+@@ -1846,10 +1855,35 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
      picture.mGeneration = pending.mGeneration;
      picture.mStamp = pending.mStamp;
      picture.mSource = pending.mSource;
@@ -875,7 +882,7 @@ index a7bbaac934..265793b8a4 100644
        }
        if (!image) {
          if (mGL && !mReadbackFailed) {
-@@ -1914,14 +1948,17 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
+@@ -1919,14 +1953,17 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
    if (mGL) {
      if (aRenderer->GetCompositor()->MakeCurrent()) {
        for (const Pending& pending : mPending) {
@@ -897,7 +904,7 @@ index a7bbaac934..265793b8a4 100644
      }
    }
 diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
-index c97a889e73..1e2aeffabe 100644
+index 47532ea0f6..af8fe657f5 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoStream.h
 +++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
 @@ -35,14 +35,15 @@ class VideoGL;
@@ -932,7 +939,7 @@ index c97a889e73..1e2aeffabe 100644
      AsyncScreenshotHandle mHandle;
 -    int32_t mReadback;
 +    int32_t mSlot;
-     agentfox::Packing mPacking;
+     ::mozilla::agentfox::Packing mPacking;
      gfx::IntSize mSize;
      uint64_t mCaptureMicros;
 @@ -72,8 +74,9 @@ class VideoStreamGrabber final {

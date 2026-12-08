@@ -22,7 +22,6 @@ use dioxus::server::axum::{
 };
 use kanto_contracts::providers::accounts::ConnectProviderAccountRequest;
 use kanto_contracts::runs::{AgentEvent, RunLifecycleState};
-use kanto_runtime::credentials::store::CredentialStore;
 use kanto_runtime::runs::{coordinator, coordinator::RunContext, events, lifecycle};
 use kanto_runtime::storage::db::queries::runs as repository;
 use kanto_runtime::storage::installed::DurableStore;
@@ -131,22 +130,9 @@ async fn wait_terminal(database: &kanto_runtime::storage::db::Database, run_id: 
     }
 }
 
-async fn check() {
-    use std::os::unix::fs::DirBuilderExt;
-    // The loopback provider must never be routed through an ambient proxy.
-    for key in ["NO_PROXY", "no_proxy"] {
-        if std::env::var_os(key).is_none() {
-            std::env::set_var(key, "localhost,127.0.0.1,::1");
-        }
-    }
-    let root = std::env::temp_dir().join(format!(
-        "kanto-effect-authority-{:032x}",
-        rand::random::<u128>()
-    ));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&root)
-        .unwrap();
+async fn check(root: &std::path::Path) {
+    let data_dir = root.join("data");
+    std::fs::create_dir(&data_dir).unwrap();
     let project_path = root.join("project");
     std::fs::create_dir(&project_path).unwrap();
 
@@ -159,10 +145,10 @@ async fn check() {
         .with_state(server.clone());
     let provider = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
-    let store = DurableStore::connect(&format!(
-        "sqlite://{}",
-        root.join("fixture.sqlite3").display()
-    ))
+    let store = DurableStore::connect_at(
+        &format!("sqlite://{}", data_dir.join("fixture.sqlite3").display()),
+        &data_dir,
+    )
     .await
     .unwrap();
     let hash = store
@@ -199,15 +185,9 @@ async fn check() {
     .unwrap();
     let grant = selected.directory.unwrap().id;
 
-    let credential_store = CredentialStore::open_in(&root).unwrap();
-    // The same custody the API admission fixtures compose: one stored
-    // provider-operation guard, never a per-operation reopen.
-    let resources = kanto_runtime::resources::RuntimeResources::from_store_and_credential_store(
-        store.clone(),
-        credential_store.clone(),
-        &root,
-    )
-    .unwrap();
+    // Keep all attempts on the same store and provider-operation guard.
+    let resources =
+        kanto_runtime::resources::RuntimeResources::from_store(store.clone(), &data_dir).unwrap();
     let credentials = resources.credentials.clone();
     let caller = kanto_runtime::identity::caller::AuthenticatedCaller::from_session(
         resources.clone(),
@@ -506,9 +486,15 @@ async fn check() {
         coordinator::ensure_run_started(&context, &run_id)
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), server.arrived.notified())
+        if tokio::time::timeout(Duration::from_secs(20), server.arrived.notified())
             .await
-            .expect("the first provider request was not held at the effect boundary");
+            .is_err()
+        {
+            let recorded = events::events_after(&store.database, &run_id, 0)
+                .await
+                .unwrap();
+            panic!("{run_id}: the first provider request was not held at the effect boundary: {recorded:?}");
+        }
         assert_eq!(
             server.calls.lock().unwrap().len(),
             baseline + 1,
@@ -590,6 +576,16 @@ async fn check() {
             !project_path.join(MARKER_FILE).exists(),
             "a denied run must not physically write the marker file"
         );
+        if let Some(bot) = &bot {
+            let copy = kanto_runtime::bots::grants::verified_copy(&store.database, bot, &grant)
+                .await
+                .unwrap()
+                .expect("bot startup must have provisioned its project before the first request");
+            assert!(
+                !copy.join(MARKER_FILE).exists(),
+                "a denied bot must not write to its copy"
+            );
+        }
         assert_eq!(
             lifecycle::status(&store.database, &run_id).await.unwrap(),
             Some(RunLifecycleState::Failed),
@@ -644,10 +640,21 @@ async fn check() {
 
     provider.abort();
     let _ = provider.await;
-    std::fs::remove_dir_all(&root).ok();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn effect_time_revocation_denies_next_provider_and_tool_effect() {
-    check().await;
+#[test]
+fn effect_time_revocation_denies_next_provider_and_tool_effect() {
+    crate::test_directory::run_in_child(
+        "KANTO_EFFECT_AUTHORITY_FIXTURE",
+        "agent_runtime::delegation_tests::effect_authority::effect_time_revocation_denies_next_provider_and_tool_effect",
+        &[],
+        |root| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(check(root));
+        },
+    );
 }

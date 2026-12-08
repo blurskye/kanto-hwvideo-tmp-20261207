@@ -123,7 +123,10 @@ impl<T: Transport> CallConnection for ServiceConnection<T> {
         pcm16: Vec<u8>,
     ) -> Result<VoiceTurnReceipt, ClientError> {
         check_call_id(&call_id)?;
-        if pcm16.len() < MIN_TURN_BYTES || pcm16.len() > MAX_TURN_BYTES || pcm16.len() % 2 != 0 {
+        if pcm16.len() < MIN_TURN_BYTES
+            || pcm16.len() > MAX_TURN_BYTES
+            || !pcm16.len().is_multiple_of(2)
+        {
             return Err(ClientError::InvalidRequest);
         }
         let request = VoiceTurnUpload {
@@ -236,7 +239,10 @@ fn decode_event(event: CallStreamEvent) -> Result<CallEvent, ClientError> {
             let pcm16 = STANDARD
                 .decode(pcm16_b64)
                 .map_err(|_| ClientError::InvalidResponse)?;
-            if pcm16.is_empty() || pcm16.len() > MAX_AUDIO_EVENT_BYTES || pcm16.len() % 2 != 0 {
+            if pcm16.is_empty()
+                || pcm16.len() > MAX_AUDIO_EVENT_BYTES
+                || !pcm16.len().is_multiple_of(2)
+            {
                 return Err(ClientError::InvalidResponse);
             }
             CallEvent::Audio {

@@ -1,6 +1,5 @@
 //! Appearance choices apply to this app immediately, not to the selected machine.
 
-pub(crate) mod background;
 use super::layout::{card, group, page, row, row_text, seg, select, CONTROL_NARROW};
 use super::prefs::{self, DiffColors, MotionChoice, Palette, Prefs, ThemeChoice};
 use super::{Menu, Settings};
@@ -125,7 +124,6 @@ pub fn render(settings: &Settings, theme: Theme, cx: &mut Context<Settings>) -> 
         .child(group("Interface", interface))
         .child(group("Typography", typography))
         .child(group("Colors", color_controls(current, theme, cx)))
-        .child(group("Chat background", background::render(theme, cx)))
 }
 
 fn scheme_cards(selected: ThemeChoice, theme: Theme, cx: &mut Context<Settings>) -> Div {

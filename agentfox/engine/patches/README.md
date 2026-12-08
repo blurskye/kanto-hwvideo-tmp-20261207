@@ -174,6 +174,6 @@ Patches apply to pristine Mozilla Firefox 152.0.4 in basename order:
 
 Keep each patch limited to one engine concern. This repository does not replay
 or depend on another browser fork's patch stack. `make check-patches` must replay
-all thirty-three patches to tree `b1522b9f26c80163e0d342dbec992ee17aef1f80` before
+all thirty-three patches to tree `cc5481613e6b23264d3f5861a327b866900af660` before
 publication. Patch files are MPL-2.0; modified Firefox files retain upstream
 license headers.

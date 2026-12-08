@@ -1,4 +1,4 @@
-From cd0237a42711a792f8d4db4549004c9ef13ff3f7 Mon Sep 17 00:00:00 2001
+From ab4134673d6199b2ac3ec8120f6b7f1751d4174a Mon Sep 17 00:00:00 2001
 From: blurskye <blurskye@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 21:38:12 +0600
 Subject: [PATCH] Live picture as a D3D11 texture on Windows
@@ -21,28 +21,28 @@ screenshot took 1 pass, 4 copies and a CPU conversion.
 ---
  dom/media/gtest/TestAgentFoxFrame.cpp         |  26 +
  dom/media/platforms/AgentFoxFrame.h           |  30 +-
- .../platforms/wmf/AgentFoxD3D11Input.cpp      | 446 ++++++++++++++++++
+ .../platforms/wmf/AgentFoxD3D11Input.cpp      | 447 ++++++++++++++++++
  dom/media/platforms/wmf/AgentFoxD3D11Input.h  |  98 ++++
- dom/media/platforms/wmf/MFTEncoder.cpp        |  20 +
+ dom/media/platforms/wmf/MFTEncoder.cpp        |  21 +
  dom/media/platforms/wmf/MFTEncoder.h          |   8 +
  dom/media/platforms/wmf/WMF.h                 |   2 +
  .../platforms/wmf/WMFMediaDataEncoder.cpp     |  92 ++++
  dom/media/platforms/wmf/WMFMediaDataEncoder.h |  17 +-
  dom/media/platforms/wmf/WMFUtils.cpp          |   6 +
  dom/media/platforms/wmf/moz.build             |   1 +
- gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 240 ++++++++--
+ gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 245 ++++++++--
  gfx/webrender_bindings/AgentFoxVideoGL.h      |  20 +-
  .../AgentFoxVideoStream.cpp                   |  36 +-
  gfx/webrender_bindings/AgentFoxVideoStream.h  |  17 +-
- 15 files changed, 982 insertions(+), 77 deletions(-)
+ 15 files changed, 989 insertions(+), 77 deletions(-)
  create mode 100644 dom/media/platforms/wmf/AgentFoxD3D11Input.cpp
  create mode 100644 dom/media/platforms/wmf/AgentFoxD3D11Input.h
 
 diff --git a/dom/media/gtest/TestAgentFoxFrame.cpp b/dom/media/gtest/TestAgentFoxFrame.cpp
-index 95bf0c8f1f..0110cc8e0d 100644
+index b2006cb09e..6ad65e1ac4 100644
 --- a/dom/media/gtest/TestAgentFoxFrame.cpp
 +++ b/dom/media/gtest/TestAgentFoxFrame.cpp
-@@ -191,6 +191,32 @@ TEST(AgentFoxFrame, EncoderCopies)
+@@ -193,6 +193,32 @@ TEST(AgentFoxFrame, EncoderCopies)
    EXPECT_EQ(WithEncoder(surface, EncoderFamily::VideoToolbox,
                          EncoderInput::Native, false),
              (FrameCopies{"iosurface", 1, 1, true}));
@@ -133,16 +133,17 @@ index 630859b3ec..4eb3030fb2 100644
        if (aHardware) {
 diff --git a/dom/media/platforms/wmf/AgentFoxD3D11Input.cpp b/dom/media/platforms/wmf/AgentFoxD3D11Input.cpp
 new file mode 100644
-index 0000000000..a2b9c50f56
+index 0000000000..c3fba973bd
 --- /dev/null
 +++ b/dom/media/platforms/wmf/AgentFoxD3D11Input.cpp
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,447 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "AgentFoxD3D11Input.h"
 +
++#include <mftransform.h>
 +#include <string.h>
 +
 +#include "AgentFoxFrame.h"
@@ -688,10 +689,18 @@ index 0000000000..a150b8dcf3
 +
 +#endif  // DOM_MEDIA_PLATFORMS_WMF_AGENTFOXD3D11INPUT_H_
 diff --git a/dom/media/platforms/wmf/MFTEncoder.cpp b/dom/media/platforms/wmf/MFTEncoder.cpp
-index bfd69ac4e3..4501697d75 100644
+index bfd69ac4e3..18cb6d9962 100644
 --- a/dom/media/platforms/wmf/MFTEncoder.cpp
 +++ b/dom/media/platforms/wmf/MFTEncoder.cpp
-@@ -516,6 +516,7 @@ MFTEncoder::Destroy() {
+@@ -5,6 +5,7 @@
+ #include "MFTEncoder.h"
+ 
+ #include <comdef.h>
++#include <mftransform.h>
+ 
+ #include "WMFUtils.h"
+ #include "mozilla/Logging.h"
+@@ -516,6 +517,7 @@ MFTEncoder::Destroy() {
    mAsyncEventSource = nullptr;
    mEncoder = nullptr;
    mConfig = nullptr;
@@ -699,7 +708,7 @@ index bfd69ac4e3..4501697d75 100644
    HRESULT hr = mFactory ? S_OK : mFactory->Shutdown();
    mFactory.reset();
    // TODO: If Factory::Shutdown() fails and the encoder is not reusable, set the
-@@ -548,6 +549,25 @@ MFTEncoder::SetMediaTypes(IMFMediaType* aInputType, IMFMediaType* aOutputType) {
+@@ -548,6 +550,25 @@ MFTEncoder::SetMediaTypes(IMFMediaType* aInputType, IMFMediaType* aOutputType) {
                 MFTEncoder::Factory::EnumValueToString(mFactory->mProvider),
                 mFactory->mName.get(), isAsync ? "asynchronous" : "synchronous");
  
@@ -765,7 +774,7 @@ index d5119da666..5a1c7b2100 100644
                    const MFT_REGISTER_TYPE_INFO* pInputType,
                    const MFT_REGISTER_TYPE_INFO* pOutputType,
 diff --git a/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp b/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp
-index 7beec85690..6f525a7888 100644
+index 7beec85690..c579ccd023 100644
 --- a/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp
 +++ b/dom/media/platforms/wmf/WMFMediaDataEncoder.cpp
 @@ -6,6 +6,8 @@
@@ -816,7 +825,7 @@ index 7beec85690..6f525a7888 100644
      return hr;
    }
  
-+  UniquePtr<agentfox::D3D11Input> input = CreateAgentFoxInput(aEncoder);
++  UniquePtr<::mozilla::agentfox::D3D11Input> input = CreateAgentFoxInput(aEncoder);
    hr = SetMediaTypes(aEncoder, mConfig);
    if (FAILED(hr)) {
      _com_error error(hr);
@@ -839,14 +848,14 @@ index 7beec85690..6f525a7888 100644
 +// AgentFox's live picture (the only encoder with mLowDelay): the GPU's video
 +// processor converts its D3D11 textures to NV12, into textures a hardware
 +// encoder takes as they are, or into one read back for a software encoder.
-+UniquePtr<agentfox::D3D11Input> WMFMediaDataEncoder::CreateAgentFoxInput(
++UniquePtr<::mozilla::agentfox::D3D11Input> WMFMediaDataEncoder::CreateAgentFoxInput(
 +    MFTEncoder* aEncoder) {
-+  if (!mConfig.mLowDelay || agentfox::gNativeFailed) {
++  if (!mConfig.mLowDelay || ::mozilla::agentfox::gNativeFailed) {
 +    return nullptr;
 +  }
 +  nsAutoCString reason;
-+  UniquePtr<agentfox::D3D11Input> input =
-+      agentfox::D3D11Input::Create(mConfig.mSize, reason);
++  UniquePtr<::mozilla::agentfox::D3D11Input> input =
++      ::mozilla::agentfox::D3D11Input::Create(mConfig.mSize, reason);
 +  bool textures = aEncoder->IsHardwareAccelerated();
 +  if (input) {
 +    RefPtr<IMFMediaType> type = CreateInputType(mConfig);
@@ -934,7 +943,7 @@ index 7beec85690..6f525a7888 100644
      nsTArray<MFTEncoder::OutputSample>&& aSamples) {
    EncodedData frames;
 diff --git a/dom/media/platforms/wmf/WMFMediaDataEncoder.h b/dom/media/platforms/wmf/WMFMediaDataEncoder.h
-index 0c25e4eeb7..afa715ff53 100644
+index 0c25e4eeb7..af90017d45 100644
 --- a/dom/media/platforms/wmf/WMFMediaDataEncoder.h
 +++ b/dom/media/platforms/wmf/WMFMediaDataEncoder.h
 @@ -11,10 +11,15 @@
@@ -975,7 +984,7 @@ index 0c25e4eeb7..afa715ff53 100644
  
    already_AddRefed<IMFSample> ConvertToNV12InputSample(
        RefPtr<const VideoData>&& aData);
-+  UniquePtr<agentfox::D3D11Input> CreateAgentFoxInput(MFTEncoder* aEncoder);
++  UniquePtr<::mozilla::agentfox::D3D11Input> CreateAgentFoxInput(MFTEncoder* aEncoder);
 +  already_AddRefed<IMFSample> AgentFoxInputSample(const VideoData* aData);
  
    EncodedData ProcessOutputSamples(
@@ -986,7 +995,7 @@ index 0c25e4eeb7..afa715ff53 100644
  
 +  // AgentFox's live picture: what converts its D3D11 textures, whether that
 +  // still works, and why it stopped.
-+  UniquePtr<agentfox::D3D11Input> mAgentFoxInput;
++  UniquePtr<::mozilla::agentfox::D3D11Input> mAgentFoxInput;
 +  Atomic<bool> mAgentFoxNative{false};
 +  nsCString mAgentFoxFailure;
 +
@@ -1011,26 +1020,27 @@ index ff7566bc6f..ad99a89347 100644
  MFTEnumEx(GUID guidCategory, UINT32 Flags,
            const MFT_REGISTER_TYPE_INFO* pInputType,
 diff --git a/dom/media/platforms/wmf/moz.build b/dom/media/platforms/wmf/moz.build
-index 2a6e7b7c47..b53989a7f5 100644
+index 2a6e7b7c47..4f3bcfc031 100644
 --- a/dom/media/platforms/wmf/moz.build
 +++ b/dom/media/platforms/wmf/moz.build
-@@ -51,6 +51,7 @@ if CONFIG["MOZ_WMF_CDM"]:
-     ]
+@@ -64,6 +64,7 @@ UNIFIED_SOURCES += [
+ ]
  
- UNIFIED_SOURCES += [
+ SOURCES += [
 +    "AgentFoxD3D11Input.cpp",
-     "DXVA2Manager.cpp",
-     "MFTDecoder.cpp",
-     "MFTEncoder.cpp",
+     "WMFUtils.cpp",
+ ]
+ 
 diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.cpp b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
-index e3caf32a7f..4fc8ae5ab7 100644
+index d6b9976e34..fa2fe2b4f7 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoGL.cpp
 +++ b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
-@@ -12,10 +12,13 @@
- #include "nsPrintfCString.h"
- #include "prinrval.h"
+@@ -16,10 +16,14 @@
  #include "prthread.h"
--#ifdef MOZ_WIDGET_GTK
+ #ifdef MOZ_WIDGET_GTK
+ #  include <memory>
+-
++#endif
 +#if defined(MOZ_WIDGET_GTK) || defined(XP_WIN)
  #  include "GLContextEGL.h"
  #  include "GLLibraryEGL.h"
@@ -1039,9 +1049,9 @@ index e3caf32a7f..4fc8ae5ab7 100644
 +#  include <d3d11.h>
 +#endif
  #ifdef XP_MACOSX
- #  include <CoreVideo/CoreVideo.h>
- #  include "CFTypeRefPtr.h"
-@@ -150,17 +153,20 @@ void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
+ #  include <CoreFoundation/CoreFoundation.h>
+ #  include <CoreVideo/CVPixelBufferIOSurface.h>
+@@ -158,17 +162,20 @@ void AllocateTexture(gl::GLContext* aGL, GLuint aTexture,
                     nullptr);
  }
  
@@ -1058,17 +1068,17 @@ index e3caf32a7f..4fc8ae5ab7 100644
  // encoder waits for a dmabuf.
  constexpr uint64_t kNativeWaitNs = 1000000000;
 +#endif
-+
+ 
+-void ReleasePixelBuffer(void* aPicture) {
 +#ifdef XP_MACOSX
 +// VideoToolbox may hold a surface a little after its picture is gone.
 +constexpr int32_t kPoolSurfaces = kNativeSlots + 2;
- 
--void ReleasePixelBuffer(void* aPicture) {
++
 +void ReleasePicture(void* aPicture) {
    CVPixelBufferRelease(static_cast<CVPixelBufferRef>(aPicture));
  }
  
-@@ -177,6 +183,30 @@ CFTypeRefPtr<CFDictionaryRef> Dictionary(const void** aKeys,
+@@ -185,6 +192,34 @@ CFTypeRefPtr<CFDictionaryRef> Dictionary(const void** aKeys,
  }
  #endif
  
@@ -1085,21 +1095,25 @@ index e3caf32a7f..4fc8ae5ab7 100644
 +  if (!egl->mLib->IsExtensionSupported(gl::EGLLibExtension::EXT_device_query)) {
 +    return nullptr;
 +  }
-+  EGLDeviceEXT eglDevice = nullptr;
-+  egl->fQueryDisplayAttribEXT(LOCAL_EGL_DEVICE_EXT, (EGLAttrib*)&eglDevice);
-+  ID3D11Device* device = nullptr;
-+  if (eglDevice) {
-+    egl->mLib->fQueryDeviceAttribEXT(eglDevice, LOCAL_EGL_D3D11_DEVICE_ANGLE,
-+                                     (EGLAttrib*)&device);
++  EGLAttrib eglDevice = 0;
++  if (!egl->fQueryDisplayAttribEXT(LOCAL_EGL_DEVICE_EXT, &eglDevice) ||
++      !eglDevice) {
++    return nullptr;
 +  }
-+  return device;
++  EGLAttrib device = 0;
++  if (!egl->mLib->fQueryDeviceAttribEXT(
++          reinterpret_cast<EGLDeviceEXT>(eglDevice),
++          LOCAL_EGL_D3D11_DEVICE_ANGLE, &device)) {
++    return nullptr;
++  }
++  return reinterpret_cast<ID3D11Device*>(device);
 +}
 +#endif
 +
  #ifdef MOZ_WIDGET_GTK
  constexpr uint32_t kDrmXrgb8888 = 0x34325258;  // DRM_FORMAT_XRGB8888
  constexpr uint64_t kModifierInvalid = 0x00ffffffffffffffull;
-@@ -270,11 +300,24 @@ bool VideoGL::InitImport(nsACString& aReason) {
+@@ -278,11 +313,24 @@ bool VideoGL::InitImport(nsACString& aReason) {
  }
  
  bool VideoGL::InitNative(nsACString& aReason) {
@@ -1125,7 +1139,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
    if (!mGL->IsSupported(gl::GLFeature::framebuffer_blit) ||
        !mGL->IsSupported(gl::GLFeature::sync)) {
      aReason.AssignLiteral("GL has no blits or fences");
-@@ -646,10 +689,12 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
+@@ -658,10 +706,12 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishReadback(int32_t aSlot) {
  
  void VideoGL::DropReadback(int32_t aSlot) { mReadSlots->Give(uint32_t(aSlot)); }
  
@@ -1141,7 +1155,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
    if (mPool && aSize == mPoolSize) {
      return true;
    }
-@@ -684,12 +729,122 @@ bool VideoGL::NativePool(const gfx::IntSize& aSize, nsACString& aFailure) {
+@@ -696,12 +746,122 @@ bool VideoGL::NativePool(const gfx::IntSize& aSize, nsACString& aFailure) {
    mPool = created;
    mPoolSize = aSize;
    return true;
@@ -1264,7 +1278,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
  // A framebuffer onto aPicture's IOSurface, made once for each surface.
  uint32_t VideoGL::NativeFramebuffer(void* aPicture, nsACString& aFailure) {
  #ifdef XP_MACOSX
-@@ -749,13 +904,21 @@ void VideoGL::DropBound(Bound& aBound, bool aGL) {
+@@ -761,13 +921,21 @@ void VideoGL::DropBound(Bound& aBound, bool aGL) {
    if (aGL && aBound.mFramebuffer) {
      mGL->fDeleteFramebuffers(1, &aBound.mFramebuffer);
    }
@@ -1287,7 +1301,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
  #endif
    aBound = Bound();
  }
-@@ -783,7 +946,7 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+@@ -795,7 +963,7 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
      aFailure = mNativeFailure;
      return -1;
    }
@@ -1296,7 +1310,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
    if (!NativePool(aSize, aFailure)) {
      return -1;
    }
-@@ -791,33 +954,9 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+@@ -803,33 +971,9 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
    if (slot < 0) {
      return -1;
    }
@@ -1332,7 +1346,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
      mNativeSlots->Give(uint32_t(slot));
      return -1;
    }
-@@ -832,14 +971,14 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+@@ -844,14 +988,14 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
    if (!error) {
      sync = mGL->fFenceSync(LOCAL_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
    }
@@ -1350,7 +1364,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
      } else {
        aFailure.AssignLiteral("GL could not make a fence");
      }
-@@ -855,7 +994,7 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
+@@ -867,7 +1011,7 @@ int32_t VideoGL::StartNative(const gfx::IntRect& aSource,
  
  already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
      int32_t aSlot, nsACString& aFailure) {
@@ -1359,7 +1373,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
    Native native = std::exchange(mNatives[size_t(aSlot)], Native());
    GLsync sync = static_cast<GLsync>(native.mSync);
    GLenum waited = mGL->fClientWaitSync(sync, LOCAL_GL_SYNC_FLUSH_COMMANDS_BIT,
-@@ -863,14 +1002,13 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
+@@ -875,14 +1019,13 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
    mGL->fDeleteSync(sync);
    if (waited != LOCAL_GL_ALREADY_SIGNALED &&
        waited != LOCAL_GL_CONDITION_SATISFIED) {
@@ -1377,7 +1391,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
  #else
    aFailure.AssignLiteral("no platform pictures on this system");
    return nullptr;
-@@ -878,12 +1016,12 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
+@@ -890,12 +1033,12 @@ already_AddRefed<agentfox::FrameImage> VideoGL::FinishNative(
  }
  
  void VideoGL::DropNative(int32_t aSlot) {
@@ -1392,7 +1406,7 @@ index e3caf32a7f..4fc8ae5ab7 100644
  #endif
    if (mNativeSlots) {
      mNativeSlots->Give(uint32_t(aSlot));
-@@ -948,9 +1086,9 @@ void VideoGL::Destroy() {
+@@ -960,9 +1103,9 @@ void VideoGL::Destroy() {
  
  void VideoGL::Abandon() {
    ReleaseNative(false);
@@ -1468,10 +1482,10 @@ index eb86fc1622..1f05a534b1 100644
    bool mCanDrawNative = false;
    nsCString mNativeFailure;
 diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
-index 265793b8a4..c851948a99 100644
+index 390a7ca8a2..8a0a509074 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
 +++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
-@@ -124,7 +124,11 @@ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
+@@ -129,7 +129,11 @@ constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
  constexpr uint32_t kTargets = 4;
  constexpr uint32_t kFenceTimeoutMs = 1000;
  // The platform pictures VideoGL draws for an encoder that takes them.
@@ -1483,7 +1497,7 @@ index 265793b8a4..c851948a99 100644
  
  // The encoders to try, best first. One that will not start gives way to the
  // next step; a hardware one that fails while encoding gives way to software.
-@@ -423,6 +427,8 @@ class Stream final {
+@@ -428,6 +432,8 @@ class Stream final {
    RefPtr<MediaDataEncoder> mEncoder;
    // Whether mEncoder runs on the video hardware, as its Init said.
    bool mHardware = false;
@@ -1492,7 +1506,7 @@ index 265793b8a4..c851948a99 100644
    // The kEncoderSteps entry new encoders start from. It only moves on, so
    // what failed once in this browser is not tried again.
    size_t mStep = 0;
-@@ -1257,14 +1263,14 @@ void Stream::Publish(const Picture& aStarter) {
+@@ -1262,14 +1268,14 @@ void Stream::Publish(const Picture& aStarter) {
      }
    }
    agentfox::Packing packing = mEncoder->AgentFoxPacking();
@@ -1509,7 +1523,7 @@ index 265793b8a4..c851948a99 100644
  }
  
  // The picture cannot go to the current encoder: draw another.
-@@ -1302,6 +1308,15 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
+@@ -1307,6 +1313,15 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
          mOffer.mTargets = nullptr;
          mOffer.mSerial = ++mOfferSerial;
        }
@@ -1525,7 +1539,7 @@ index 265793b8a4..c851948a99 100644
      }
      mRepaint = true;
    }
-@@ -1323,7 +1338,9 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
+@@ -1328,7 +1343,9 @@ void Stream::PathFailed(const char* aPath, const nsACString& aCause) {
  // and what the encoder does with it first.
  agentfox::FrameCopies Stream::Copies(const Picture& aPicture) const {
    agentfox::FrameImage* frame = aPicture.mImage->AsAgentFoxFrame();
@@ -1536,7 +1550,7 @@ index 265793b8a4..c851948a99 100644
    if (frame) {
      input = frame->GetKind() == agentfox::FrameImage::Kind::Native
                  ? agentfox::EncoderInput::Native
-@@ -1446,9 +1463,17 @@ void Stream::Encode(Picture aPicture, bool aKeyframe) {
+@@ -1451,9 +1468,17 @@ void Stream::Encode(Picture aPicture, bool aKeyframe) {
          self->Encoded(std::move(aData), size, stamp);
          self->EncodeNext();
        },
@@ -1556,7 +1570,7 @@ index 265793b8a4..c851948a99 100644
          self->EncodeNext();
        });
  }
-@@ -1545,6 +1570,7 @@ void Stream::StopEncoder() {
+@@ -1550,6 +1575,7 @@ void Stream::StopEncoder() {
    }
    mSentConfig = nullptr;
    mGreeted = false;
@@ -1565,7 +1579,7 @@ index 265793b8a4..c851948a99 100644
    mOffer = Offer();
  }
 diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
-index 1e2aeffabe..1a57e1a629 100644
+index af8fe657f5..34b8f631e3 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoStream.h
 +++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
 @@ -36,14 +36,15 @@ class VideoGL;

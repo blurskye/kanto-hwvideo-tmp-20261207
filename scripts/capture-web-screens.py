@@ -44,8 +44,6 @@ def theme_pair(dark, light, view, layout="desktop", *, light_options=None, **opt
 
 theme_pair("d01-empty-chat", "d01-empty-chat-light", "empty")
 theme_pair("d01-empty-chat-dark-resized", "d01-empty-chat-light-resized", "empty", resized=True)
-screen("d01-empty-chat-plain", "empty", background="plain")
-screen("d01-empty-chat-custom", "empty", background="custom")
 screen("d01-plus-menu", "empty", plusMenu=True)
 screen("d01-runtime-menu", "empty", runtimeMenu=True)
 screen("d01-empty-typed", "empty", draft="Check the holdout split")
@@ -151,9 +149,9 @@ theme_pair("d-315-chat-statuses", "d-315-chat-statuses-light", "sidebar", title=
 screen("d-315-bot-statuses", "sidebar", title="Bots", rowStatus=True)
 screen("d-315-chat-statuses-1024", "sidebar", title="Chats", width=1024, rowStatus=True)
 screen("d-315-tab-statuses", "sidebar", title="Chats", rowStatus=True, tabStatus=True)
-screen("d16-dashboard", "dashboard", completedTimeline=True, background="plain")
-screen("d16b-dashboard-empty", "dashboard", emptyTimeline=True, background="plain")
-screen("d16f-dashboard-stop-failure", "dashboard", stopFailure=True, background="plain")
+screen("d16-dashboard", "dashboard", completedTimeline=True)
+screen("d16b-dashboard-empty", "dashboard", emptyTimeline=True)
+screen("d16f-dashboard-stop-failure", "dashboard", stopFailure=True)
 screen("d16f-dashboard-completed", "dashboard", completedTimeline=True)
 screen("d16c-dashboard-yesterday", "dashboard", yesterday=True)
 for name, section, title in (
@@ -188,9 +186,6 @@ for name, section, title in (
     ("p20-settings-machines", "machines", "Machines"),
 ):
     theme_pair(name, f"{name}-light", "settings", "phone", section=section, title=title)
-for name, options in (("s03-background", {}), ("s03-background-fuji", {"picture": "Red Fuji"})):
-    theme_pair(f"{name}-dark", f"{name}-light", "settings",
-               section="appearance", title="Appearance", action="background", **options)
 screen("s05-shortcut-save", "settings", section="shortcuts", title="Shortcuts", action="shortcut-save")
 screen("s22-data-import", "settings", section="data", title="Data & updates", action="open-import")
 screen("s22-data-imported", "settings", section="data", title="Data & updates", action="import")
@@ -274,7 +269,7 @@ theme_pair("d16-upkeep-dark", "d16-upkeep-light", "dashboard", reset=True)
 for width, height in ((1440, 900), (1280, 800)):
     name = f"d16-dashboard-{width}"
     theme_pair(f"{name}-dark", f"{name}-light", "dashboard", completedTimeline=True, schedules=True,
-               width=width, height=height, background="plain")
+               width=width, height=height)
 
 for layout, prefix in (("desktop", "d"), ("phone", "p")):
     for phase in ("failed", "pending", "refused", "accepted"):
@@ -393,7 +388,6 @@ def groups_for(screens):
                 or (item["view"] == "subagents" and item.get("empty"))
                 or (item["view"] == "sidebar" and item.get("dropTargets"))
                 or item.get("section") in seeded_sections
-                or item.get("background") == "custom"
                 or any(item.get(key) for key in (
                     "action", "emptyTimeline", "agentQuestion", "stopFailure",
                     "codemodeScript", "notice", "rowStatus", "renameFailure",

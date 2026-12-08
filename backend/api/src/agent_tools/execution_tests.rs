@@ -21,15 +21,18 @@ pub(super) mod saved_budget;
 #[cfg(unix)]
 async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
     use kanto_contracts::projects::ProjectTarget;
-    let root = std::env::temp_dir().join(format!("kanto-auto-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
+    let fixture = crate::test_directory::TestDirectory::new("kanto-auto");
+    let root = fixture.canonicalize().unwrap();
     for name in ["a", "b"] {
         std::fs::create_dir(root.join(name)).unwrap();
     }
-    let store = DurableStore::connect_at("sqlite::memory:", &root)
-        .await
-        .unwrap();
-    let resources = crate::resources::RuntimeResources::from_store(store.clone(), &root).unwrap();
+    let data_dir = root.join("data");
+    std::fs::create_dir(&data_dir).unwrap();
+    let resources =
+        kanto_runtime::policy::access::native_effect_fixture::in_memory_resources(&data_dir)
+            .await
+            .unwrap();
+    let store = &resources.store;
     let hash = store
         .identity()
         .hash_password("disposable tool fixture password")
@@ -75,12 +78,12 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
     let b_id = b.record.as_ref().unwrap().id;
     let outside_text = "This file belongs to project b.\n";
     std::fs::write(root.join("b/pages.txt"), outside_text).unwrap();
-    let b_request = saved_budget::admit_bot_for_project(
+    let (b_request, _) = saved_budget::admit_bot_for_project(
         &resources,
         &caller,
         "read-b",
         "read a file",
-        b.directory.as_ref().map(|d| d.id.clone()),
+        &b.directory.as_ref().unwrap().id,
     )
     .await;
     kanto_runtime::policy::access::native_effect_fixture::scope(
@@ -110,14 +113,11 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
     )
     .await
     .unwrap();
-    let request = saved_budget::admit_bot_for_project(
-        &resources,
-        &caller,
-        "auto",
-        "write a file",
-        a.directory.as_ref().map(|d| d.id.clone()),
-    )
-    .await;
+    let grant = &a.directory.as_ref().unwrap().id;
+    let (request, _) =
+        saved_budget::admit_bot_for_project(&resources, &caller, "auto", "write a file", grant)
+            .await;
+    let copy = kanto_runtime::bots::grants::copy_path(&data_dir, request.bot_id().unwrap(), grant);
     let chat = request.chat_id();
     let select = ToolCall {
         id: "select".into(),
@@ -138,11 +138,12 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
         assert!(preview.before.is_none(), "Presentation cannot read ahead of authorization");
         let written = execute_in_store(&resources,&request,chat,"auto",0,&write).await;
         assert!(written.ok, "{}", written.output);
-        assert_eq!(std::fs::read_to_string(root.join("a/nested/surprise.txt")).unwrap(),"A real preview\n");
+        assert_eq!(std::fs::read_to_string(copy.join("nested/surprise.txt")).unwrap(),"A real preview\n");
+        assert!(!root.join("a/nested/surprise.txt").exists());
         assert!(!root.join("b/nested/surprise.txt").exists());
         let empty = ToolCall { arguments:json!({"patch":"*** Begin Patch\n*** Add File: empty.txt\n*** End Patch"}),..write.clone() };
         assert!(execute_in_store(&resources,&request,chat,"auto",0,&empty).await.ok);
-        assert_eq!(std::fs::read(root.join("a/empty.txt")).unwrap().len(),0);
+        assert_eq!(std::fs::read(copy.join("empty.txt")).unwrap().len(),0);
         let listing = ToolCall { id:"list".into(),name:"list_projects".into(),arguments:json!({}) };
         assert!(execute_in_store(&resources,&request,chat,"auto",0,&listing).await.output.contains("[current]"));
         // A plan too large to record as todos is still presented, and the list is left alone.
@@ -152,7 +153,7 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
         assert!(planned.output.contains("todo list is unchanged"), "{}", planned.output);
         let switch = ToolCall { arguments:json!({"project_id":b_id}),..select.clone() };
         assert!(!execute_in_store(&resources,&request,chat,"auto",0,&switch).await.ok);
-        std::os::unix::fs::symlink(root.join("b"),root.join("a/escape")).unwrap();
+        std::os::unix::fs::symlink(root.join("b"),copy.join("escape")).unwrap();
         let escape = ToolCall { arguments:json!({"patch":"*** Begin Patch\n*** Add File: escape/blocked\n+blocked\n*** End Patch"}),..write.clone() };
         assert!(!execute_in_store(&resources,&request,chat,"auto",0,&escape).await.ok);
         assert!(!root.join("b/blocked").exists());
@@ -169,13 +170,13 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
         assert!(!repeated.ok && repeated.output.contains("Nothing was changed"));
         // The model can retrieve a middle page beyond both former truncation
         // limits, without shell execution or changing its frozen project.
-        std::fs::write(root.join("a/pages.txt"), format!("{}middle café  \r\ntail\n", "padding\n".repeat(40000))).unwrap();
+        std::fs::write(copy.join("pages.txt"), format!("{}middle café  \r\ntail\n", "padding\n".repeat(40000))).unwrap();
         let read = ToolCall { id:"page".into(), name:"file_read".into(), arguments:json!({"path":"pages.txt","offset":40001,"limit":1}) };
         let page = execute_in_store(&resources,&request,chat,"auto",0,&read).await;
         assert!(page.ok, "{}", page.output);
         assert!(page.output.ends_with("middle café  \r\n"));
         assert!(page.output.contains("offset=40002"));
-        std::fs::write(root.join("a/ spaced.txt "), "exact path").unwrap();
+        std::fs::write(copy.join(" spaced.txt "), "exact path").unwrap();
         let spaced = ToolCall { arguments:json!({"path":" spaced.txt "}), ..read.clone() };
         assert_eq!(presentation(&spaced).await.target.as_deref(), Some(" spaced.txt "));
         assert!(execute_in_store(&resources,&request,chat,"auto",0,&spaced).await.output.ends_with("exact path"));
@@ -184,14 +185,13 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
             assert!(!execute_in_store(&resources,&request,chat,"auto",0,&invalid).await.ok);
         }
         // A frozen handle does not survive revocation as fresh tool authority.
-        let grant = a.directory.as_ref().unwrap().id.clone();
-        kanto_runtime::storage::db::queries::projects::fixture_set_workspace_owner(&store.database, &grant, "revoked").await.unwrap();
+        kanto_runtime::storage::db::queries::projects::fixture_set_workspace_owner(&store.database, grant, "revoked").await.unwrap();
         for call in [edit, write.clone(), read, ToolCall { id:"read".into(),name:"file_read".into(),arguments:json!({"path":"nested/surprise.txt"}) }, ToolCall { id:"command".into(),name:"command_run".into(),arguments:json!({"command":"touch denied"}) }] {
             assert!(!execute_in_store(&resources,&request,chat,"auto",0,&call).await.ok);
         }
         assert!(presentation(&write).await.before.is_none());
-        assert!(!root.join("a/denied").exists());
-        kanto_runtime::storage::db::queries::projects::fixture_set_workspace_owner(&store.database, &grant, "owner").await.unwrap();
+        assert!(!copy.join("denied").exists());
+        kanto_runtime::storage::db::queries::projects::fixture_set_workspace_owner(&store.database, grant, "owner").await.unwrap();
         Ok(())
     }).await.unwrap();
     let (_, saved, _, _, _) =
@@ -218,7 +218,8 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
         b.directory.map(|d| d.id),
         "The admitted project is chat-local, not a process/user-global selection"
     );
-    // A concurrent explicit chat move must roll back both the request update and binding.
+    // An explicit chat move after admission cannot give an unbound run
+    // project authority that it never captured.
     let raced = saved_budget::admit_bot(&resources, &caller, "race", "write a file").await;
     let chat2 = raced.chat_id();
     kanto_runtime::conversations::service::set_chat_project_id(&store.database, chat2, Some(b_id))
@@ -230,10 +231,14 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
         &raced,
         "race",
         async {
+            let denied = execute_in_store(&resources, &raced, chat2, "race", 0, &select).await;
+            assert!(!denied.ok, "{}", denied.output);
             assert!(
-                !execute_in_store(&resources, &raced, chat2, "race", 0, &select)
-                    .await
-                    .ok
+                denied
+                    .output
+                    .contains("Select this project before starting a new run"),
+                "{}",
+                denied.output
             );
             assert!(crate::project_tools::selected_id().unwrap().is_none());
             Ok(())
@@ -252,12 +257,21 @@ async fn admitted_project_binding_and_new_file_previews_keep_written_content() {
             .project_directory_id()
             .is_none()
     );
+    assert_eq!(
+        kanto_runtime::projects::selection::for_chat(&store.database, "owner", chat2)
+            .await
+            .unwrap()
+            .record
+            .unwrap()
+            .id,
+        b_id,
+        "The refused selection must leave the explicit chat move intact"
+    );
     assert_eq!(resources.handles.lifecycle.outstanding(), 0);
     assert!(resources
         .shutdown_owned_work(std::time::Duration::from_secs(5))
         .await
         .clean());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 use super::*;

@@ -88,17 +88,51 @@ pub(in crate::agent_tools) async fn admit_bot(
     run: &str,
     prompt: &str,
 ) -> crate::agent_runtime::AdmittedRunRequest {
-    admit_bot_for_project(resources, caller, run, prompt, None).await
+    let bot = create_bot(resources, caller).await;
+    admit_with(resources, caller, 0, Some(bot.id), run, prompt, None).await
 }
 
+#[cfg(unix)]
 pub(in crate::agent_tools) async fn admit_bot_for_project(
     resources: &RuntimeResources,
     caller: &AuthenticatedCaller,
     run: &str,
     prompt: &str,
-    project_directory_id: Option<String>,
-) -> crate::agent_runtime::AdmittedRunRequest {
-    let bot = kanto_runtime::bots::create(
+    project_directory_id: &str,
+) -> (
+    crate::agent_runtime::AdmittedRunRequest,
+    kanto_runtime::projects::Directory,
+) {
+    let bot = create_bot(resources, caller).await;
+    let request = admit_with(
+        resources,
+        caller,
+        0,
+        Some(bot.id.clone()),
+        run,
+        prompt,
+        Some(project_directory_id.to_owned()),
+    )
+    .await;
+    // The real run loop provisions the bot's checkout before opening its
+    // effect scope. These direct-dispatch fixtures don't run that loop.
+    let directory = kanto_runtime::bots::grants::start_directory(
+        &resources.store.database,
+        &resources.data_dir,
+        caller.principal().user_id(),
+        &bot,
+        project_directory_id,
+    )
+    .await
+    .unwrap();
+    (request, directory)
+}
+
+async fn create_bot(
+    resources: &RuntimeResources,
+    caller: &AuthenticatedCaller,
+) -> kanto_contracts::bots::Bot {
+    kanto_runtime::bots::create(
         &resources.store.database,
         caller.principal(),
         &kanto_contracts::bots::NewBot {
@@ -126,17 +160,7 @@ pub(in crate::agent_tools) async fn admit_bot_for_project(
         },
     )
     .await
-    .unwrap();
-    admit_with(
-        resources,
-        caller,
-        0,
-        Some(bot.id),
-        run,
-        prompt,
-        project_directory_id,
-    )
-    .await
+    .unwrap()
 }
 
 async fn admit_with(

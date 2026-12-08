@@ -833,23 +833,6 @@ Future<String> testHook({required String machineId, required String request}) =>
 Future<DevicePreferences> devicePreferences({required bool reset}) =>
     RustLib.instance.api.crateApiDevicePreferences(reset: reset);
 
-/// Transforms an already sampled, straight-alpha RGBA frame. No image is uploaded.
-Future<Uint8List?> backgroundFrame({
-  required List<int> rgba,
-  required int columns,
-  required int rows,
-  required String effectJson,
-  required int ink,
-  required bool gif,
-}) => RustLib.instance.api.crateApiBackgroundFrame(
-  rgba: rgba,
-  columns: columns,
-  rows: rows,
-  effectJson: effectJson,
-  ink: ink,
-  gif: gif,
-);
-
 Future<void> saveDevicePreferences({required DevicePreferences value}) =>
     RustLib.instance.api.crateApiSaveDevicePreferences(value: value);
 
@@ -4230,9 +4213,6 @@ class DevicePreferences {
   final int? themeDark;
   final int? diffColors;
   final bool? compact;
-  final String? background;
-  final int? backgroundOpacity;
-  final String? backgroundEffect;
   final String? audioInput;
   final String? audioOutput;
   final PhoneNotifications? notifications;
@@ -4262,9 +4242,6 @@ class DevicePreferences {
     this.themeDark,
     this.diffColors,
     this.compact,
-    this.background,
-    this.backgroundOpacity,
-    this.backgroundEffect,
     this.audioInput,
     this.audioOutput,
     this.notifications,
@@ -4296,9 +4273,6 @@ class DevicePreferences {
       themeDark.hashCode ^
       diffColors.hashCode ^
       compact.hashCode ^
-      background.hashCode ^
-      backgroundOpacity.hashCode ^
-      backgroundEffect.hashCode ^
       audioInput.hashCode ^
       audioOutput.hashCode ^
       notifications.hashCode ^
@@ -4332,9 +4306,6 @@ class DevicePreferences {
           themeDark == other.themeDark &&
           diffColors == other.diffColors &&
           compact == other.compact &&
-          background == other.background &&
-          backgroundOpacity == other.backgroundOpacity &&
-          backgroundEffect == other.backgroundEffect &&
           audioInput == other.audioInput &&
           audioOutput == other.audioOutput &&
           notifications == other.notifications &&

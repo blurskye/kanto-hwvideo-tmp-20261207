@@ -488,7 +488,6 @@ pub fn saved_connection(id: &str) -> anyhow::Result<IrohConnection> {
     let address = stored.routing_address()?;
     let device_secret = stored.device_secret()?;
     Ok(IrohConnection::saved(
-        stored.profile.id,
         address,
         ControlRequest {
             protocol_version: PROTOCOL_VERSION,

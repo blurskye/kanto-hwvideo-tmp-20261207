@@ -65,8 +65,3 @@
 .settings-release:not([data-compact="true"]) .shortcut-search-icon { display:flex; position:absolute; margin-left:10px; }
 .settings-release:not([data-compact="true"]) .shortcut-search .settings-release-action { display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:4px 12px; }
 .settings-release:not([data-compact="true"]) .shortcut-search > .shortcut-icon-button { border:1px solid var(--kanto-border); width:30px; height:30px; }
-.settings-background-slot { padding:13px; }
-.settings-background-preview { position:relative; height:150px; margin-top:8px; overflow:hidden; border-radius:8px; }
-.settings-background-preview > .settings-background-preview-art { width:100%; height:100%; object-fit:cover; }
-.settings-background-preview button { position:absolute; right:10px; bottom:10px; background:var(--kanto-panel); }
-.settings-chat-backdrop { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none; }

@@ -131,9 +131,12 @@ impl Fixture {
         let peer = AbortTask(tokio::spawn(async move {
             axum::serve(listener, provider).await.unwrap();
         }));
+        // The isolated config root can hold the fallback vault, outside installation data.
+        let data_dir = root.join("data");
+        std::fs::create_dir(&data_dir).unwrap();
         let store = bounded(DurableStore::connect_at(
-            &format!("sqlite://{}", root.join("fixture.sqlite3").display()),
-            root,
+            &format!("sqlite://{}", data_dir.join("fixture.sqlite3").display()),
+            &data_dir,
         ))
         .await
         .unwrap();
@@ -151,7 +154,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let resources = RuntimeResources::from_store(store.clone(), root).unwrap();
+        let resources = RuntimeResources::from_store(store.clone(), &data_dir).unwrap();
         let login = bounded(
             store
                 .identity()

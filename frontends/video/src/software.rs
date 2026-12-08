@@ -16,7 +16,6 @@ const SPARE: usize = 3;
 pub(crate) struct Software {
     decoder: openh264::decoder::Decoder,
     headers: Vec<u8>,
-    length_size: usize,
     stream: Vec<u8>,
     spare: Vec<Vec<u8>>,
     target: Target,
@@ -56,7 +55,6 @@ impl Software {
         Some(Self {
             decoder: openh264::decoder::Decoder::new().ok()?,
             headers: Vec::new(),
-            length_size: 4,
             stream: Vec::new(),
             spare: Vec::new(),
             target,
@@ -140,7 +138,6 @@ impl Decoder for Software {
 
     fn configure(&mut self, config: &StreamConfig) -> Result<(), DecodeError> {
         self.headers = config.annex_b_headers();
-        self.length_size = config.length_size;
         Ok(())
     }
 
@@ -296,7 +293,7 @@ pub(crate) fn i420_to_nv12(
 
 /// Up to `length` bytes of row `row` of a plane; fewer where the plane ends.
 #[cfg_attr(target_os = "android", allow(dead_code))]
-fn row_of<'a>((plane, row_length): Plane<'a>, row: usize, length: usize) -> &'a [u8] {
+fn row_of((plane, row_length): Plane<'_>, row: usize, length: usize) -> &[u8] {
     let start = (row * row_length).min(plane.len());
     &plane[start..(start + length).min(plane.len())]
 }

@@ -82,11 +82,8 @@ pub(crate) fn DesktopShell(
             class: "kanto-main-pane relative flex min-w-0 flex-1 flex-col overflow-hidden bg-kanto-canvas",
             inert: if compact && !collapsed { Some("") } else { None },
             if !compact {
-                crate::features::appearance::background::WideBackdrop {
-                    scene: crate::features::appearance::background::scene(
-                        chat_hidden || editor_tab.is_some(),
-                        has_messages || snapshot.chat.loading_chat,
-                    ),
+                crate::features::appearance::backdrop::WideBackdrop {
+                    empty: !chat_hidden && editor_tab.is_none() && !has_messages && !snapshot.chat.loading_chat,
                 }
             }
             crate::features::workspace::dashboard::MainTrack { app, dashboard_open, showing: showing_dashboard, scheduled,

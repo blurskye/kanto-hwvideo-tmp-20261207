@@ -15,7 +15,6 @@ A crashing Settings page fails the recipe after independent pages are attempted.
 Images are written to OUTPUT/THEME/RECIPE, with a suffix when terminal coverage differs.
 """
 import argparse
-import base64
 import csv
 from contextlib import contextmanager
 import io
@@ -3345,7 +3344,7 @@ def capture(args, state):
                 shot(f"settings-{slug}.png", title, SETTINGS_HEADER)
                 if args.preference_failures and slug == "appearance":
                     shot("settings-appearance-tall.png",
-                         ("Color scheme", "Chat background", "Typography"),
+                         ("Color scheme", "Typography"),
                          SETTINGS_TALL_PAGE)
                 if args.settings_avatars:
                     if slug == "general":
@@ -3551,12 +3550,6 @@ def capture(args, state):
                     shot("settings-models-rule-rejected.png", "Couldn't save these settings",
                          SETTINGS_PAGE)
                     continue
-                if args.desk2_failures and slug == "appearance":
-                    run("xdotool", "mousemove", "--window", window, "860", "810", env=env)
-                    time.sleep(args.settle_seconds)
-                    run("import", "-window", window,
-                        str(args.output / "settings-appearance-picker-hover.png"), env=env)
-                    continue
                 if args.desk2_failures and slug == "bots":
                     # Read the bot's label independently of its face and subtitle.
                     click_in("Reviewer", "236x22+521+236", psm=7)
@@ -3585,51 +3578,6 @@ def capture(args, state):
                             "chat": "Couldn't save the chat settings.",
                         }[slug]
                         shot(f"settings-{slug}-write-rejected.png", message, SETTINGS_PAGE)
-                if args.preference_failures and slug == "appearance":
-                    tall_page = SETTINGS_TALL_PAGE
-                    # The tall view shows the full drop area without scrolling.
-                    left, top, right, bottom = locate("Your picture", "180x32+1000+796", psm=7,
-                                                      scroll=False)
-                    x, y = (left + right) // 2, (top + bottom) // 2 - 26
-                    run("xdotool", "mousemove", "--window", window, str(x), str(y), env=env)
-                    time.sleep(.3)
-                    run("import", "-window", window,
-                        str(args.output / "settings-appearance-picker-hover.png"), env=env)
-                    bad_image = state / "not-an-image.png"
-                    bad_image.write_text("This is not an image.")
-                    click(x, y)
-                    try:
-                        run("xdotool", "search", "--onlyvisible", "--name", "Choose image or GIF",
-                            env=env)
-                    except subprocess.CalledProcessError:
-                        pass  # Some headless desktops reject the file prompt itself.
-                    else:
-                        run("xdotool", "key", "ctrl+l", env=env)
-                        run("xdotool", "type", str(bad_image), env=env)
-                        run("xdotool", "key", "Return", env=env)
-                    shot("settings-appearance-open-rejected.png",
-                         "Couldn't open the image. Choose it again.",
-                         "385x27+481+828", psm=7)
-
-                    # Use a local picture; no server state is involved in a background write.
-                    picture = state / "background.png"
-                    run("convert", "-size", "900x200", "gradient:#2c617d-#d08b65", str(picture),
-                        env=env)
-                    (config / "desktop-background.json").write_text(json.dumps({
-                        "image": base64.b64encode(picture.read_bytes()).decode(), "opacity": 30,
-                    }))
-                    stop_owned(app)
-                    app, window = start_app()
-                    key("ctrl+comma")
-                    click_marker(title, navigation=True, rail=SETTINGS_RAIL)
-                    run("xdotool", "windowsize", "--sync", window, "1440", "1240", env=env)
-                    wait_marker("Remove", tall_page)
-                    shot("settings-appearance-with-image.png", "Opacity", tall_page)
-                    with block_preference(config / "desktop-background.json"):
-                        left, top, right, bottom = locate("75%", "245x100+1000+1020")
-                        click((left + right) // 2, (top + bottom) // 2)
-                        shot("settings-appearance-opacity-rejected.png",
-                             "Couldn't change the background opacity.", tall_page)
                 if args.preference_failures and slug == "agents":
                     click_marker("Sisyphus", rail=SETTINGS_RAIL)
                     shot("settings-agents-editor.png", ("Use in chats", "Use as a subagent"), SETTINGS_PAGE)

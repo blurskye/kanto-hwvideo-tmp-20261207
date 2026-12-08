@@ -2382,26 +2382,13 @@ impl Render for Workspace {
         if !matches!(self.tabs[self.active], OpenTab::Chat(_)) {
             crate::motion::show_page();
         }
-        let (body, panel_view): (AnyElement, bool) = match &self.tabs[self.active] {
-            OpenTab::Chat(tab) => (tab.view.clone().into_any_element(), false),
-            OpenTab::Editor(entry) => (entry.view.clone().into_any_element(), true),
-            OpenTab::Dashboard { view, .. } => (view.clone().into_any_element(), true),
-            OpenTab::Scheduled { view, .. } => (view.clone().into_any_element(), true),
+        let body: AnyElement = match &self.tabs[self.active] {
+            OpenTab::Chat(tab) => tab.view.clone().into_any_element(),
+            OpenTab::Editor(entry) => entry.view.clone().into_any_element(),
+            OpenTab::Dashboard { view, .. } => view.clone().into_any_element(),
+            OpenTab::Scheduled { view, .. } => view.clone().into_any_element(),
         };
-        let tab_panel = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .when(panel_view, |panel| {
-                panel.child(crate::settings::appearance::background::backdrop(
-                    crate::settings::appearance::background::Scene::Panel,
-                    1.,
-                    None,
-                    theme,
-                ))
-            })
-            .child(body);
+        let tab_panel = div().absolute().top_0().left_0().size_full().child(body);
         let progress = self
             .sidebar_slide
             .draw(self.sidebar_open, theme.motion, window);

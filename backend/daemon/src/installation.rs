@@ -279,7 +279,7 @@ pub(crate) async fn run(
     if signal.as_mut().now_or_never().is_some() {
         return Ok(());
     }
-    let mut security = HttpState::new(
+    let security = HttpState::new(
         &resources.store,
         directory.path.clone(),
         &format!("http://localhost:{port}"),
@@ -311,11 +311,17 @@ pub(crate) async fn run(
     #[cfg(feature = "iroh")]
     let services = services.route("/api/daemon/bootstrap-ticket", post(bootstrap_ticket));
     let services = services.layer(Extension(state));
-    let endpoint = security
-        .policy
-        .engine_endpoint(tcp.local_addr()?)
-        .context("SDK MCP requires a listener reachable on 127.0.0.1 or ::1.")?;
-    let _ = resources.handles.engine_endpoint.set(endpoint);
+    // The engine's MCP route (harness_mcp) exists on Linux only, like in lifecycle.rs.
+    #[cfg(target_os = "linux")]
+    let security = {
+        let mut security = security;
+        let endpoint = security
+            .policy
+            .engine_endpoint(tcp.local_addr()?)
+            .context("SDK MCP requires a listener reachable on 127.0.0.1 or ::1.")?;
+        let _ = resources.handles.engine_endpoint.set(endpoint);
+        security
+    };
     // Language servers run on Unix only for now.
     #[cfg(unix)]
     let languages = host::LanguageRuntime::new(&resources, &security)?;

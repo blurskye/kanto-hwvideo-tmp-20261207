@@ -1613,9 +1613,6 @@ pub struct DevicePreferences {
     pub theme_dark: Option<u8>,
     pub diff_colors: Option<u8>,
     pub compact: Option<bool>,
-    pub background: Option<String>,
-    pub background_opacity: Option<u8>,
-    pub background_effect: Option<String>,
     pub audio_input: Option<String>,
     pub audio_output: Option<String>,
     pub notifications: Option<PhoneNotifications>,
@@ -1866,31 +1863,6 @@ pub fn device_preferences(reset: bool) -> Result<DevicePreferences, String> {
     let defaults = DevicePreferences::default();
     preferences::save(&defaults)?;
     Ok(defaults)
-}
-
-/// Transforms an already sampled, straight-alpha RGBA frame. No image is uploaded.
-pub fn background_frame(
-    rgba: Vec<u8>,
-    columns: u32,
-    rows: u32,
-    effect_json: String,
-    ink: u32,
-    gif: bool,
-) -> Option<Vec<u8>> {
-    use kanto_frontend_shared::background_pixels::{transform, Grid};
-    let effect = crate::preferences::background_effect(&effect_json)?;
-    transform(
-        rgba,
-        Grid {
-            columns: columns as usize,
-            rows: rows as usize,
-            cell_device_pixels: 1,
-        },
-        effect,
-        [(ink >> 16) as u8, (ink >> 8) as u8, ink as u8],
-        gif,
-        false,
-    )
 }
 
 pub fn save_device_preferences(value: DevicePreferences) -> Result<(), String> {

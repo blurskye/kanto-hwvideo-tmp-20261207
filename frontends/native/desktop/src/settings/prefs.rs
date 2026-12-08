@@ -446,7 +446,10 @@ pub fn init(cx: &mut App) {
     });
     *store().write().unwrap() = saved.unwrap_or_default();
     start_saves(cx);
-    super::appearance::background::init();
+    // The chat background picture was removed; drop the one an older build saved.
+    if let Some(path) = file() {
+        let _ = std::fs::remove_file(path.with_file_name("desktop-background.json"));
+    }
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, SaveError> {

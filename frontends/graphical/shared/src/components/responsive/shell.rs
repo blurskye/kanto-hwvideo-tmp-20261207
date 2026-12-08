@@ -109,10 +109,8 @@ pub(crate) fn ResponsiveShell(
     let collapsed = snapshot.ui.desktop_sidebar_collapsed;
     let selected_chat = snapshot.chat.selected_chat;
     let editor_tab = crate::features::projects::editor::showing(&snapshot);
-    let backdrop_scene = crate::features::appearance::background::scene(
-        chat_hidden || editor_tab.is_some(),
-        has_messages || snapshot.chat.loading_chat,
-    );
+    let empty_chat =
+        !chat_hidden && editor_tab.is_none() && !has_messages && !snapshot.chat.loading_chat;
     let pane_style = format!("--mobile-composer-height:{}px;", composer_height());
     let loading_class = if phone {
         "chat-loading-state flex min-w-0 flex-1 items-start justify-center px-5 pt-10"
@@ -160,7 +158,7 @@ pub(crate) fn ResponsiveShell(
                     class: if phone { "mobile-main-pane min-h-0 overflow-clip relative flex flex-1 flex-col" }
                         else { "kanto-main-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-kanto-canvas" },
                     style: pane_style,
-                    if !phone { crate::features::appearance::background::WideBackdrop { scene: backdrop_scene } }
+                    if !phone { crate::features::appearance::backdrop::WideBackdrop { empty: empty_chat } }
                     // A phone's editor replaces the whole pane. On desktop the notices stay
                     // above it, and only the chat content gives way.
                     if let (true, Some(tab)) = (phone, editor_tab) { crate::features::projects::editor::EditorTabView { app, tab, phone } }

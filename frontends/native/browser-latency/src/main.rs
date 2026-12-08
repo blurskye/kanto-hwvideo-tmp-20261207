@@ -199,29 +199,27 @@ async fn run() -> Result<bool> {
     let connection = NativeConnection::from(http);
     let fixture =
         fixture::Fixture::start(args.sync_video.as_deref(), args.loop_video.as_deref()).await?;
-    let app = match (&args.app_display, &args.app_trace, &args.injector) {
+    let app = match (args.app_display, args.app_trace, args.injector) {
         (Some(display), Some(trace), Some(injector)) => Some(app::AppLink {
-            display: display.clone(),
-            trace: trace.clone(),
-            injector: injector.clone(),
+            display,
+            trace,
+            injector,
             area: args.app_area,
         }),
         _ => None,
     };
-    let viewer = viewer::Viewer::open(connection, args.profile.clone(), app.as_ref()).await?;
+    let viewer = viewer::Viewer::open(connection, args.profile, app.as_ref()).await?;
     let options = checks::Options {
-        out: args.out.clone(),
-        trace: args.trace.clone(),
+        out: args.out,
+        trace: args.trace,
         sync_video: args.sync_video.is_some(),
         sites: args.sites,
         client: args
             .client
-            .clone()
             .unwrap_or_else(|| if app.is_some() { "app" } else { "viewer" }.to_owned()),
         cpu: args
             .cpu
-            .iter()
-            .cloned()
+            .into_iter()
             .chain([cpu::Root {
                 name: "tool".into(),
                 pid: std::process::id(),
@@ -230,15 +228,15 @@ async fn run() -> Result<bool> {
         typing_only: args.typing_only,
         app,
     };
-    let mut suite = checks::Suite::new(&viewer, &fixture, &options, args.label.clone());
+    let mut suite = checks::Suite::new(&viewer, &fixture, &options, args.label);
     suite.run().await;
     let report = suite.report;
     std::fs::write(
-        args.out.join("report.json"),
+        options.out.join("report.json"),
         serde_json::to_vec_pretty(&report.json())?,
     )?;
     let text = report.text();
-    std::fs::write(args.out.join("report.txt"), &text)?;
+    std::fs::write(options.out.join("report.txt"), &text)?;
     println!("{text}");
     Ok(report.failures().is_empty())
 }

@@ -8,8 +8,10 @@ name: linux
 #               x86_64 with the builder's smokes, aarch64 cross-built on x86_64; each in up to
 #               three phases that keep the source and objdir as artifacts
 #   lock        settles Cargo.lock; every cargo job uses the settled one
+#   frb         regenerates the phone app's FRB glue with the pinned codegen (2.12.0); the jobs
+#               that compile mobile_bridge or run Flutter lay it over their checkout
 #   tests       the release round's cargo tests and checks, and the Python tests
-#   flutter     the phone app's dart format check and its browser test
+#   flutter     the phone app's dart format check (K's files), flutter analyze and flutter test
 #   programs-*  agentfox, the latency tool, the input tool and hwprobe for glibc 2.31
 #   desktop-*   the desktop app and its folder (package-app.sh)
 #   daemon-*    kanto-web's server and web assets, built as package-daemon.sh builds them
@@ -175,9 +177,31 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  frb:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      REPORT: frb
+    steps:
+      - *room
+      - *checkout
+      - *install-nix
+      - name: Regenerate the glue
+        run: bash scripts/linux-ci/round.sh frb "$OUT"
+      - name: Upload it
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frb
+          path: /af/out/frb
+          if-no-files-found: ignore
+          retention-days: 7
+      - *report
+
   tests:
-    needs: [plan, lock]
-    if: inputs.tests
+    needs: [plan, lock, frb]
+    if: ${{ !cancelled() && inputs.tests && needs.lock.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -199,6 +223,18 @@ jobs:
       - &lock-use
         name: Use it
         run: cp /af/lock/Cargo.lock Cargo.lock
+      # Without a good frb job the committed glue stays, and the jobs show what it breaks.
+      - &frb-get
+        name: The regenerated FRB glue
+        if: needs.frb.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: frb
+          path: ${{ runner.temp }}/frb
+      - &frb-use
+        name: Lay it over the checkout
+        if: needs.frb.result == 'success'
+        run: cp -R "$RUNNER_TEMP/frb/." . && git status --short
       # The cache keys on the shell's own toolchain.
       - name: The shell's cargo for the cache
         run: |
@@ -215,23 +251,26 @@ jobs:
         run: bash scripts/linux-ci/round.sh tests "$GROUP" "$OUT"
       - *report
 
-  # The phone app: dart format on lib and test, and the browser test. The Flutter is the
-  # one Kanto's Nix shell pins (nixpkgs' flutter), without the shell's Android SDK.
+  # The phone app: dart format on K's files, flutter analyze and every test, on the
+  # regenerated FRB glue. The Flutter is the one Kanto's Nix shell pins (nixpkgs' flutter),
+  # without the shell's Android SDK.
   flutter:
-    needs: plan
-    if: inputs.tests
+    needs: [plan, frb]
+    if: ${{ !cancelled() && inputs.tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       REPORT: flutter
     steps:
       - *checkout
+      - *frb-get
+      - *frb-use
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.41.9
           channel: stable
           cache: true
-      - name: dart format (K's files), flutter test test/browser_test.dart
+      - name: dart format (K's files), flutter analyze, flutter test
         working-directory: frontends/native/mobile
         run: |
           # Every step runs; the job fails at the end when one did.
@@ -261,7 +300,8 @@ jobs:
           git diff --stat -- "${files[@]}" | tee "$report/dart-format.stat"
           git diff -- "${files[@]}" > "$report/dart-format.diff"
           git checkout -- "${files[@]}"
-          run browser-test flutter test test/browser_test.dart
+          run analyze flutter analyze
+          run test flutter test
           exit "$failed"
       - *report
 
@@ -755,7 +795,7 @@ jobs:
     steps: *host-steps
 
   reports:
-    needs: [plan, nix, lock, tests, flutter, engine-x86_64, engine-x86_64-p2, engine-x86_64-p3, engine-aarch64,
+    needs: [plan, nix, lock, frb, tests, flutter, engine-x86_64, engine-x86_64-p2, engine-x86_64-p3, engine-aarch64,
       engine-aarch64-p2, engine-aarch64-p3, programs-x86_64, programs-aarch64, desktop-x86_64,
       desktop-aarch64, daemon-x86_64, daemon-aarch64, package-x86_64, package-aarch64,
       proof-x86_64, proof-aarch64, host-x86_64, host-aarch64]

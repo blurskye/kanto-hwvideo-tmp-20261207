@@ -69,7 +69,6 @@ pub fn paired_device_identity(
 
 #[derive(Clone)]
 pub struct IrohTransport {
-    pub(crate) profile_id: String,
     address: EndpointAddr,
     auth: ControlRequest,
     principal_id: String,
@@ -77,14 +76,8 @@ pub struct IrohTransport {
 
 impl IrohConnection {
     /// Construct from protected pairing state without binding a network endpoint.
-    pub(crate) fn saved(
-        profile_id: String,
-        address: EndpointAddr,
-        auth: ControlRequest,
-        principal_id: String,
-    ) -> Self {
+    pub(crate) fn saved(address: EndpointAddr, auth: ControlRequest, principal_id: String) -> Self {
         ServiceConnection(IrohTransport {
-            profile_id,
             address,
             auth,
             principal_id,

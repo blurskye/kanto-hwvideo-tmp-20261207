@@ -174,7 +174,17 @@ impl Pty {
         ensure!(processes.len() <= 8192, "Scope process list exceeded bound");
         for pid in processes.lines() {
             let pid: u32 = pid.parse()?;
-            let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+            let status = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                Ok(status) => status,
+                // The cgroup's PID snapshot can include an already reaped process.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ESRCH) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             if status.lines().any(|line| line.starts_with("State:\tT")) {
                 return Ok(true);
             }

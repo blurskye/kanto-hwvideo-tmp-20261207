@@ -702,7 +702,7 @@ fn still_boxes(
         let (left, top) = (f64::from(b.x).max(0.), f64::from(b.y).max(0.));
         let right = (f64::from(b.x) + f64::from(b.width)).min(width);
         let bottom = (f64::from(b.y) + f64::from(b.height)).min(rows);
-        (right > left && bottom > top).then(|| (top, bottom, (right - left) * (bottom - top)))
+        (right > left && bottom > top).then_some((top, bottom, (right - left) * (bottom - top)))
     };
     let leading = |top: f64, bottom: f64| {
         if down {

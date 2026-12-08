@@ -1,4 +1,4 @@
-From 9ed4c336df8305b53a33778123a1e0abdca2f7e4 Mon Sep 17 00:00:00 2001
+From 3f9df85d68a0ef4093f0baec8da9ada321638b82 Mon Sep 17 00:00:00 2001
 From: blurskye <blurskye@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:31:32 +0600
 Subject: [PATCH] Live picture with fewer copies on Linux
@@ -19,25 +19,25 @@ fails is logged and reported with an E message, and the next picture goes
 the next way under a new greeting. FFmpeg's software H.264 is OpenH264
 (libopenh264), never libx264.
 ---
- dom/media/gtest/TestAgentFoxFrame.cpp         | 194 ++++++
- dom/media/gtest/moz.build                     |   1 +
+ dom/media/gtest/TestAgentFoxFrame.cpp         | 196 ++++++
+ dom/media/gtest/moz.build                     |   2 +
  dom/media/platforms/AgentFoxFrame.h           | 376 ++++++++++
  dom/media/platforms/PlatformEncoderModule.h   |  21 +
- .../platforms/ffmpeg/FFmpegDataEncoder.cpp    |  21 +-
- .../platforms/ffmpeg/FFmpegVideoEncoder.cpp   | 394 +++++++++--
- .../platforms/ffmpeg/FFmpegVideoEncoder.h     |  21 +-
+ .../platforms/ffmpeg/FFmpegDataEncoder.cpp    |  23 +-
+ .../platforms/ffmpeg/FFmpegVideoEncoder.cpp   | 397 +++++++++--
+ .../platforms/ffmpeg/FFmpegVideoEncoder.h     |  23 +-
  dom/media/platforms/moz.build                 |   1 +
  gfx/layers/ImageContainer.h                   |   6 +
- gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 646 ++++++++++++++++++
+ gfx/webrender_bindings/AgentFoxVideoGL.cpp    | 654 ++++++++++++++++++
  gfx/webrender_bindings/AgentFoxVideoGL.h      | 126 ++++
- .../AgentFoxVideoStream.cpp                   | 574 ++++++++++++++--
+ .../AgentFoxVideoStream.cpp                   | 579 ++++++++++++++--
  gfx/webrender_bindings/AgentFoxVideoStream.h  |  39 +-
  gfx/webrender_bindings/RenderCompositor.h     |   7 +
  .../RenderCompositorSWGL.cpp                  |  16 +
  gfx/webrender_bindings/RenderCompositorSWGL.h |   5 +
  gfx/webrender_bindings/moz.build              |   2 +
  media/mozva/mozva.c                           |  16 +
- 18 files changed, 2336 insertions(+), 130 deletions(-)
+ 18 files changed, 2359 insertions(+), 130 deletions(-)
  create mode 100644 dom/media/gtest/TestAgentFoxFrame.cpp
  create mode 100644 dom/media/platforms/AgentFoxFrame.h
  create mode 100644 gfx/webrender_bindings/AgentFoxVideoGL.cpp
@@ -45,13 +45,15 @@ the next way under a new greeting. FFmpeg's software H.264 is OpenH264
 
 diff --git a/dom/media/gtest/TestAgentFoxFrame.cpp b/dom/media/gtest/TestAgentFoxFrame.cpp
 new file mode 100644
-index 0000000000..c232736606
+index 0000000000..befd6eca89
 --- /dev/null
 +++ b/dom/media/gtest/TestAgentFoxFrame.cpp
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,196 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include <string.h>
 +
 +#include "AgentFoxFrame.h"
 +#include "gtest/gtest.h"
@@ -244,17 +246,18 @@ index 0000000000..c232736606
 +}
 +#endif
 diff --git a/dom/media/gtest/moz.build b/dom/media/gtest/moz.build
-index 3caebe63e5..691694af5b 100644
+index 3caebe63e5..11be33316c 100644
 --- a/dom/media/gtest/moz.build
 +++ b/dom/media/gtest/moz.build
-@@ -22,6 +22,7 @@ LOCAL_INCLUDES += [
+@@ -20,6 +20,8 @@ LOCAL_INCLUDES += [
+     "/xpcom/components",
+ ]
  
++SOURCES += ["TestAgentFoxFrame.cpp"]
++
  UNIFIED_SOURCES += [
      "MockMediaResource.cpp",
-+    "TestAgentFoxFrame.cpp",
      "TestAOMDecoder.cpp",
-     "TestAudioBuffer.cpp",
-     "TestAudioBufferAddWithScale.cpp",
 diff --git a/dom/media/platforms/AgentFoxFrame.h b/dom/media/platforms/AgentFoxFrame.h
 new file mode 100644
 index 0000000000..d7147d6d31
@@ -639,7 +642,7 @@ index 0000000000..d7147d6d31
 +#endif  // DOM_MEDIA_PLATFORMS_AGENTFOXFRAME_H_
 \ No newline at end of file
 diff --git a/dom/media/platforms/PlatformEncoderModule.h b/dom/media/platforms/PlatformEncoderModule.h
-index 7cd95aeff0..42c408a5d2 100644
+index 7cd95aeff0..76b9e3b2e1 100644
 --- a/dom/media/platforms/PlatformEncoderModule.h
 +++ b/dom/media/platforms/PlatformEncoderModule.h
 @@ -24,6 +24,11 @@ class MediaDataEncoder;
@@ -664,7 +667,7 @@ index 7cd95aeff0..42c408a5d2 100644
 +  // runs when a slot comes back to a browser that found none free. Null, with
 +  // the reason, when this encoder has none. On the encoder's task queue,
 +  // after Init.
-+  virtual already_AddRefed<agentfox::FrameTargets> AgentFoxTargets(
++  virtual already_AddRefed<::mozilla::agentfox::FrameTargets> AgentFoxTargets(
 +      uint32_t aCount, const nsTArray<uint64_t>& aModifiers, void (*aOnFreed)(),
 +      nsACString& aReason) {
 +    aReason.AssignLiteral("this encoder takes pictures in memory");
@@ -672,16 +675,25 @@ index 7cd95aeff0..42c408a5d2 100644
 +  }
 +  // The YUV layout it takes AgentFox's pictures in memory in, as well as BGRA
 +  // ones; None for BGRA only.
-+  virtual agentfox::Packing AgentFoxPacking() const { return {}; }
++  virtual ::mozilla::agentfox::Packing AgentFoxPacking() const { return {}; }
 +
    friend class PlatformEncoderModule;
  
   protected:
 diff --git a/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp b/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp
-index 2bd36cad55..6cbf6d4ad0 100644
+index 2bd36cad55..43906e5e90 100644
 --- a/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp
 +++ b/dom/media/platforms/ffmpeg/FFmpegDataEncoder.cpp
-@@ -75,12 +75,10 @@ AVCodec* FFmpegDataEncoder<LIBAV_VER>::FindSoftwareEncoder(
+@@ -4,6 +4,8 @@
+ 
+ #include "FFmpegDataEncoder.h"
+ 
++#include <string.h>
++
+ #include <utility>
+ 
+ #include "FFmpegLog.h"
+@@ -75,12 +77,10 @@ AVCodec* FFmpegDataEncoder<LIBAV_VER>::FindSoftwareEncoder(
        continue;
      }
  
@@ -698,7 +710,7 @@ index 2bd36cad55..6cbf6d4ad0 100644
        continue;
      }
  
-@@ -100,16 +98,9 @@ AVCodec* FFmpegDataEncoder<LIBAV_VER>::FindSoftwareEncoder(
+@@ -100,16 +100,9 @@ AVCodec* FFmpegDataEncoder<LIBAV_VER>::FindSoftwareEncoder(
    }
    return fallbackCodec;
  #else
@@ -718,10 +730,18 @@ index 2bd36cad55..6cbf6d4ad0 100644
  
    return aLib->avcodec_find_encoder(aCodecId);
 diff --git a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp
-index 8933c9815c..2988e78592 100644
+index 8933c9815c..3aa2708714 100644
 --- a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp
 +++ b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.cpp
-@@ -29,9 +29,13 @@
+@@ -7,6 +7,7 @@
+ #include <aom/aomcx.h>
+ 
+ #include <algorithm>
++#include <utility>
+ 
+ #include "AnnexB.h"
+ #include "BufferReader.h"
+@@ -29,9 +30,13 @@
  #  include "mozilla/gfx/gfxVars.h"
  #endif
  #ifdef MOZ_FFMPEG_ENCODER_VAAPI
@@ -735,7 +755,7 @@ index 8933c9815c..2988e78592 100644
  #  include "va/va_vpp.h"
  #endif
  #include "nsPrintfCString.h"
-@@ -310,7 +314,8 @@ RefPtr<MediaDataEncoder::InitPromise> FFmpegVideoEncoder<LIBAV_VER>::Init() {
+@@ -310,7 +315,8 @@ RefPtr<MediaDataEncoder::InitPromise> FFmpegVideoEncoder<LIBAV_VER>::Init() {
  
  nsCString FFmpegVideoEncoder<LIBAV_VER>::GetDescriptionName() const {
    // The embedder's live view names the encoder FFmpeg picked, such as
@@ -745,7 +765,7 @@ index 8933c9815c..2988e78592 100644
    if (mConfig.mLowDelay && !mCodecName.IsEmpty()) {
      return mCodecName;
    }
-@@ -578,15 +583,17 @@ MediaResult FFmpegVideoEncoder<LIBAV_VER>::InitEncoderInternal(bool aHardware) {
+@@ -578,15 +584,17 @@ MediaResult FFmpegVideoEncoder<LIBAV_VER>::InitEncoderInternal(bool aHardware) {
        mLib->av_opt_set(mCodecContext->priv_data, pair.first.get(),
                         pair.second.get(), 0);
      }
@@ -770,34 +790,34 @@ index 8933c9815c..2988e78592 100644
      }
  
      // Log the settings.
-@@ -673,6 +680,9 @@ Result<MediaDataEncoder::EncodedData, MediaResult> FFmpegVideoEncoder<
+@@ -673,6 +681,9 @@ Result<MediaDataEncoder::EncodedData, MediaResult> FFmpegVideoEncoder<
      return EncodeVAAPI(*sample);
    }
  #  endif
-+  if (agentfox::FrameImage* frame = sample->mImage->AsAgentFoxFrame()) {
++  if (auto* frame = sample->mImage->AsAgentFoxFrame()) {
 +    return EncodeAgentFoxFrame(*sample, *frame);
 +  }
  
    // Allocate AVFrame.
    if (!PrepareFrame()) {
-@@ -767,6 +777,82 @@ Result<MediaDataEncoder::EncodedData, MediaResult> FFmpegVideoEncoder<
+@@ -767,6 +778,83 @@ Result<MediaDataEncoder::EncodedData, MediaResult> FFmpegVideoEncoder<
    // Now send the AVFrame to ffmpeg for encoding, same code for audio and video.
    return FFmpegDataEncoder<LIBAV_VER>::EncodeWithModernAPIs();
  }
 +
 +static void ReleaseAgentFoxFrame(void* aOpaque, uint8_t* aData) {
-+  static_cast<agentfox::FrameImage*>(aOpaque)->Release();
++  static_cast<::mozilla::agentfox::FrameImage*>(aOpaque)->Release();
 +}
 +
 +// AgentFox's live view hands OpenH264 I420 planes the GPU converted. The frame
 +// points at them and holds the picture until OpenH264 copied it in.
 +Result<MediaDataEncoder::EncodedData, MediaResult>
 +FFmpegVideoEncoder<LIBAV_VER>::EncodeAgentFoxFrame(
-+    const VideoData& aSample, agentfox::FrameImage& aFrame) {
-+  const agentfox::YuvLayout& layout = aFrame.Layout();
-+  if (aFrame.GetKind() != agentfox::FrameImage::Kind::Yuv ||
-+      AgentFoxPacking() != agentfox::Packing::I420 ||
-+      layout.mPacking != agentfox::Packing::I420 ||
++    const VideoData& aSample, ::mozilla::agentfox::FrameImage& aFrame) {
++  const ::mozilla::agentfox::YuvLayout& layout = aFrame.Layout();
++  if (aFrame.GetKind() != ::mozilla::agentfox::FrameImage::Kind::Yuv ||
++      AgentFoxPacking() != ::mozilla::agentfox::Packing::I420 ||
++      layout.mPacking != ::mozilla::agentfox::Packing::I420 ||
 +      layout.mWidth != mConfig.mSize.width ||
 +      layout.mHeight != mConfig.mSize.height) {
 +    return Err(MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
@@ -808,7 +828,7 @@ index 8933c9815c..2988e78592 100644
 +        MediaResult(NS_ERROR_OUT_OF_MEMORY, "failed to allocate frame"_ns));
 +  }
 +  uint8_t* data = const_cast<uint8_t*>(aFrame.Luma());
-+  RefPtr<agentfox::FrameImage> held = &aFrame;
++  RefPtr<::mozilla::agentfox::FrameImage> held = &aFrame;
 +  mFrame->buf[0] = mLib->av_buffer_create(
 +      data, AssertedCast<int>(layout.mBytes), ReleaseAgentFoxFrame, held.get(),
 +      AV_BUFFER_FLAG_READONLY);
@@ -847,23 +867,24 @@ index 8933c9815c..2988e78592 100644
 +  return encoded;
 +}
 +
-+agentfox::Packing FFmpegVideoEncoder<LIBAV_VER>::AgentFoxPacking() const {
++::mozilla::agentfox::Packing FFmpegVideoEncoder<LIBAV_VER>::AgentFoxPacking()
++    const {
 +#  ifdef MOZ_FFMPEG_ENCODER_VAAPI
 +  if (mVAAPIContext != VA_INVALID_ID) {
-+    return agentfox::Packing::Nv12;
++    return ::mozilla::agentfox::Packing::Nv12;
 +  }
 +#  endif
 +  if (mCodecContext && mConfig.mLowDelay &&
 +      mCodecName.Equals("libopenh264"_ns) &&
 +      mCodecContext->pix_fmt == ffmpeg::FFMPEG_PIX_FMT_YUV420P) {
-+    return agentfox::Packing::I420;
++    return ::mozilla::agentfox::Packing::I420;
 +  }
-+  return agentfox::Packing::None;
++  return ::mozilla::agentfox::Packing::None;
 +}
  #endif  // if LIBAVCODEC_VERSION_MAJOR >= 58
  
  #ifdef MOZ_FFMPEG_ENCODER_VAAPI
-@@ -926,49 +1012,14 @@ VADisplay FFmpegVideoEncoder<LIBAV_VER>::VAAPIDisplay() const {
+@@ -926,49 +1014,14 @@ VADisplay FFmpegVideoEncoder<LIBAV_VER>::VAAPIDisplay() const {
  Result<MediaDataEncoder::EncodedData, MediaResult>
  FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
    MOZ_ASSERT(mTaskQueue->IsOnCurrentThread());
@@ -917,22 +938,22 @@ index 8933c9815c..2988e78592 100644
    if (int ret = mLib->av_hwframe_get_buffer(mCodecContext->hw_frames_ctx,
                                              mFrame, 0);
        ret < 0) {
-@@ -976,7 +1027,22 @@ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
+@@ -976,7 +1029,22 @@ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
                             RESULT_DETAIL("no VA-API NV12 surface: %s",
                                           MakeErrorString(mLib, ret).get())));
    }
 -  MediaResult rv = ConvertWithVAAPI(upload);
 +  MediaResult rv = NS_OK;
-+  agentfox::FrameImage* frame = aSample.mImage->AsAgentFoxFrame();
++  ::mozilla::agentfox::FrameImage* frame = aSample.mImage->AsAgentFoxFrame();
 +  if (!frame) {
 +    rv = UploadVAAPI(aSample, upload);
 +    if (NS_SUCCEEDED(rv.Code())) {
 +      rv = ConvertWithVAAPI(static_cast<VASurfaceID>(
 +          reinterpret_cast<uintptr_t>(upload->data[3])));
 +    }
-+  } else if (frame->GetKind() == agentfox::FrameImage::Kind::Target) {
++  } else if (frame->GetKind() == ::mozilla::agentfox::FrameImage::Kind::Target) {
 +    rv = ConvertTargetWithVAAPI(*frame);
-+  } else if (frame->GetKind() == agentfox::FrameImage::Kind::Yuv) {
++  } else if (frame->GetKind() == ::mozilla::agentfox::FrameImage::Kind::Yuv) {
 +    rv = UploadNV12WithVAAPI(*frame);
 +  } else {
 +    rv = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
@@ -941,7 +962,7 @@ index 8933c9815c..2988e78592 100644
    if (NS_FAILED(rv.Code())) {
      return Err(rv);
    }
-@@ -1000,14 +1066,111 @@ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
+@@ -1000,14 +1068,111 @@ FFmpegVideoEncoder<LIBAV_VER>::EncodeVAAPI(const VideoData& aSample) {
    return FFmpegDataEncoder<LIBAV_VER>::EncodeWithModernAPIs();
  }
  
@@ -991,9 +1012,9 @@ index 8933c9815c..2988e78592 100644
 +// NV12 the GPU converted and the browser read back: one upload straight into
 +// the surface the encoder takes, with nothing left to convert.
 +MediaResult FFmpegVideoEncoder<LIBAV_VER>::UploadNV12WithVAAPI(
-+    const agentfox::FrameImage& aFrame) {
-+  const agentfox::YuvLayout& layout = aFrame.Layout();
-+  if (layout.mPacking != agentfox::Packing::Nv12 ||
++    const ::mozilla::agentfox::FrameImage& aFrame) {
++  const ::mozilla::agentfox::YuvLayout& layout = aFrame.Layout();
++  if (layout.mPacking != ::mozilla::agentfox::Packing::Nv12 ||
 +      layout.mWidth != mConfig.mSize.width ||
 +      layout.mHeight != mConfig.mSize.height) {
 +    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
@@ -1022,7 +1043,7 @@ index 8933c9815c..2988e78592 100644
 +// A picture the browser drew into one of our own BGRX surfaces: the video
 +// processor reads it in place, with no upload.
 +MediaResult FFmpegVideoEncoder<LIBAV_VER>::ConvertTargetWithVAAPI(
-+    const agentfox::FrameImage& aFrame) {
++    const ::mozilla::agentfox::FrameImage& aFrame) {
 +  if (aFrame.Targets() != mAgentFoxTargets ||
 +      aFrame.Slot() >= mVAAPITargets.Length()) {
 +    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
@@ -1058,7 +1079,7 @@ index 8933c9815c..2988e78592 100644
    params.surface_color_standard = VAProcColorStandardSRGB;
    params.output_color_standard = VAProcColorStandardBT601;
    params.output_background_color = 0xff000000;
-@@ -1041,6 +1204,124 @@ MediaResult FFmpegVideoEncoder<LIBAV_VER>::ConvertWithVAAPI(
+@@ -1041,6 +1206,125 @@ MediaResult FFmpegVideoEncoder<LIBAV_VER>::ConvertWithVAAPI(
    return NS_OK;
  }
  
@@ -1069,7 +1090,7 @@ index 8933c9815c..2988e78592 100644
 +  uint64_t* modifiers;
 +};
 +
-+already_AddRefed<agentfox::FrameTargets>
++already_AddRefed<::mozilla::agentfox::FrameTargets>
 +FFmpegVideoEncoder<LIBAV_VER>::AgentFoxTargets(
 +    uint32_t aCount, const nsTArray<uint64_t>& aModifiers, void (*aOnFreed)(),
 +    nsACString& aReason) {
@@ -1083,7 +1104,7 @@ index 8933c9815c..2988e78592 100644
 +  }
 +  VADisplay display = VAAPIDisplay();
 +  uint32_t count =
-+      std::clamp<uint32_t>(aCount, 1, agentfox::FrameSlots::kMaxSlots);
++      std::clamp<uint32_t>(aCount, 1, ::mozilla::agentfox::FrameSlots::kMaxSlots);
 +  // BGRX, which GL draws into as DRM_FORMAT_XRGB8888 and the video processor
 +  // reads, preferably in a layout GL can draw into.
 +  AgentFoxModifierList modifiers{uint32_t(aModifiers.Length()),
@@ -1123,8 +1144,8 @@ index 8933c9815c..2988e78592 100644
 +  }
 +  mVAAPITargets = std::move(surfaces);
 +
-+  RefPtr<agentfox::FrameTargets> targets =
-+      new agentfox::FrameTargets(mConfig.mSize, count, aOnFreed);
++  RefPtr<::mozilla::agentfox::FrameTargets> targets =
++      new ::mozilla::agentfox::FrameTargets(mConfig.mSize, count, aOnFreed);
 +  for (VASurfaceID surface : mVAAPITargets) {
 +    VADRMPRIMESurfaceDescriptor desc{};
 +    status = vaExportSurfaceHandle(
@@ -1142,11 +1163,12 @@ index 8933c9815c..2988e78592 100644
 +    uint32_t objects = std::min<uint32_t>(desc.num_objects, 4);
 +    const auto& exported = desc.layers[0];
 +    bool usable = desc.num_layers == 1 && exported.num_planes >= 1 &&
-+                  exported.num_planes <= agentfox::TargetLayer::kMaxPlanes;
++                  exported.num_planes <=
++                      ::mozilla::agentfox::TargetLayer::kMaxPlanes;
 +    for (uint32_t p = 0; usable && p < exported.num_planes; p++) {
 +      usable = exported.object_index[p] < objects;
 +    }
-+    agentfox::TargetLayer layer;
++    ::mozilla::agentfox::TargetLayer layer;
 +    if (usable) {
 +      layer.mFourcc = exported.drm_format;
 +      layer.mModifier =
@@ -1183,7 +1205,7 @@ index 8933c9815c..2988e78592 100644
  void FFmpegVideoEncoder<LIBAV_VER>::ShutdownHardware() {
    if (mVAAPIDevice) {
      VADisplay display = VAAPIDisplay();
-@@ -1050,7 +1331,14 @@ void FFmpegVideoEncoder<LIBAV_VER>::ShutdownHardware() {
+@@ -1050,7 +1334,14 @@ void FFmpegVideoEncoder<LIBAV_VER>::ShutdownHardware() {
      if (mVAAPIConfig != VA_INVALID_ID) {
        vaDestroyConfig(display, mVAAPIConfig);
      }
@@ -1199,7 +1221,7 @@ index 8933c9815c..2988e78592 100644
    mVAAPIConfig = VA_INVALID_ID;
    if (mVAAPIUpload) {
 diff --git a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h
-index 3571c6b979..580eed2faf 100644
+index 3571c6b979..2f311d15a6 100644
 --- a/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h
 +++ b/dom/media/platforms/ffmpeg/FFmpegVideoEncoder.h
 @@ -5,6 +5,7 @@
@@ -1215,10 +1237,10 @@ index 3571c6b979..580eed2faf 100644
    }
  
 +#if LIBAVCODEC_VERSION_MAJOR >= 58
-+  agentfox::Packing AgentFoxPacking() const override;
++  ::mozilla::agentfox::Packing AgentFoxPacking() const override;
 +#endif
 +#ifdef MOZ_FFMPEG_ENCODER_VAAPI
-+  already_AddRefed<agentfox::FrameTargets> AgentFoxTargets(
++  already_AddRefed<::mozilla::agentfox::FrameTargets> AgentFoxTargets(
 +      uint32_t aCount, const nsTArray<uint64_t>& aModifiers, void (*aOnFreed)(),
 +      nsACString& aReason) override;
 +#endif
@@ -1226,12 +1248,12 @@ index 3571c6b979..580eed2faf 100644
   protected:
    virtual ~FFmpegVideoEncoder() = default;
    // Methods only called on mTaskQueue.
-@@ -59,12 +69,17 @@ class FFmpegVideoEncoder<LIBAV_VER> final
+@@ -59,12 +69,19 @@ class FFmpegVideoEncoder<LIBAV_VER> final
  #if LIBAVCODEC_VERSION_MAJOR >= 58
    Result<EncodedData, MediaResult> EncodeInputWithModernAPIs(
        RefPtr<const MediaData> aSample) override;
 +  Result<EncodedData, MediaResult> EncodeAgentFoxFrame(
-+      const VideoData& aSample, agentfox::FrameImage& aFrame);
++      const VideoData& aSample, ::mozilla::agentfox::FrameImage& aFrame);
  #endif
  #ifdef MOZ_FFMPEG_ENCODER_VAAPI
    MediaResult InitVAAPI();
@@ -1239,20 +1261,22 @@ index 3571c6b979..580eed2faf 100644
    Result<EncodedData, MediaResult> EncodeVAAPI(const VideoData& aSample);
 -  MediaResult ConvertWithVAAPI(const AVFrame* aPicture);
 +  MediaResult UploadVAAPI(const VideoData& aSample, AVFrame* aUpload);
-+  MediaResult UploadNV12WithVAAPI(const agentfox::FrameImage& aFrame);
-+  MediaResult ConvertTargetWithVAAPI(const agentfox::FrameImage& aFrame);
++  MediaResult UploadNV12WithVAAPI(
++      const ::mozilla::agentfox::FrameImage& aFrame);
++  MediaResult ConvertTargetWithVAAPI(
++      const ::mozilla::agentfox::FrameImage& aFrame);
 +  MediaResult ConvertWithVAAPI(VASurfaceID aSource);
    VADisplay VAAPIDisplay() const;
    void ShutdownHardware() override;
  #endif
-@@ -116,6 +131,10 @@ class FFmpegVideoEncoder<LIBAV_VER> final
+@@ -116,6 +133,10 @@ class FFmpegVideoEncoder<LIBAV_VER> final
    AVBufferRef* mVAAPIUpload = nullptr;
    VAConfigID mVAAPIConfig = VA_INVALID_ID;
    VAContextID mVAAPIContext = VA_INVALID_ID;
 +  // The BGRX surfaces AgentFox's browser draws into (AgentFoxTargets), which
 +  // the video processor reads in place of an upload.
 +  nsTArray<VASurfaceID> mVAAPITargets;
-+  RefPtr<agentfox::FrameTargets> mAgentFoxTargets;
++  RefPtr<::mozilla::agentfox::FrameTargets> mAgentFoxTargets;
  #endif
  };
  
@@ -1269,7 +1293,7 @@ index 77803e3379..d7959812d5 100644
      "agnostic/BlankDecoderModule.h",
      "agnostic/DummyMediaDataDecoder.h",
 diff --git a/gfx/layers/ImageContainer.h b/gfx/layers/ImageContainer.h
-index dce28a1b22..49d325e23f 100644
+index dce28a1b22..7969b92989 100644
 --- a/gfx/layers/ImageContainer.h
 +++ b/gfx/layers/ImageContainer.h
 @@ -44,6 +44,10 @@ namespace mozilla {
@@ -1288,16 +1312,16 @@ index dce28a1b22..49d325e23f 100644
  
    virtual NVImage* AsNVImage() { return nullptr; }
 +  // AgentFox's live picture, which only its encoders take.
-+  virtual agentfox::FrameImage* AsAgentFoxFrame() { return nullptr; }
++  virtual ::mozilla::agentfox::FrameImage* AsAgentFoxFrame() { return nullptr; }
  
    virtual Maybe<SurfaceDescriptor> GetDesc();
  
 diff --git a/gfx/webrender_bindings/AgentFoxVideoGL.cpp b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
 new file mode 100644
-index 0000000000..ce15273315
+index 0000000000..27d153b3df
 --- /dev/null
 +++ b/gfx/webrender_bindings/AgentFoxVideoGL.cpp
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,654 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1305,11 +1329,15 @@ index 0000000000..ce15273315
 +#include "AgentFoxVideoGL.h"
 +
 +#include "GLContext.h"
++#include "GLTypes.h"
 +#include "ScopedGLHelpers.h"
++#include "mozilla/Span.h"
 +#include "nsPrintfCString.h"
 +#include "prinrval.h"
 +#include "prthread.h"
 +#ifdef MOZ_WIDGET_GTK
++#  include <memory>
++
 +#  include "GLContextEGL.h"
 +#  include "GLLibraryEGL.h"
 +#endif
@@ -1673,27 +1701,31 @@ index 0000000000..ce15273315
 +       LOCAL_EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT}};
 +  for (uint32_t slot = 0; slot < aTargets->mSlots->Count(); slot++) {
 +    const agentfox::TargetLayer& layer = aTargets->Get(slot).mLayer;
-+    nsTArray<EGLint> attribs;
-+    attribs.AppendElements({LOCAL_EGL_WIDTH, aTargets->mSize.width,
-+                            LOCAL_EGL_HEIGHT, aTargets->mSize.height,
-+                            LOCAL_EGL_LINUX_DRM_FOURCC_EXT,
-+                            EGLint(layer.mFourcc)});
++    // Six image attributes, up to ten per plane, and the terminator.
++    AutoTArray<EGLint, 6 + 10 * agentfox::TargetLayer::kMaxPlanes + 1> attribs;
++    const EGLint imageAttribs[] = {
++        LOCAL_EGL_WIDTH, aTargets->mSize.width, LOCAL_EGL_HEIGHT,
++        aTargets->mSize.height, LOCAL_EGL_LINUX_DRM_FOURCC_EXT,
++        EGLint(layer.mFourcc)};
++    attribs.AppendElements(Span<const EGLint>(imageAttribs));
 +    for (uint32_t p = 0; p < layer.mPlanes; p++) {
-+      attribs.AppendElements({kPlane[p][0], layer.mFds[p], kPlane[p][1],
-+                              EGLint(layer.mOffsets[p]), kPlane[p][2],
-+                              EGLint(layer.mPitches[p])});
++      const EGLint planeAttribs[] = {kPlane[p][0], layer.mFds[p], kPlane[p][1],
++                                     EGLint(layer.mOffsets[p]), kPlane[p][2],
++                                     EGLint(layer.mPitches[p])};
++      attribs.AppendElements(Span<const EGLint>(planeAttribs));
 +      if (modifiers && layer.mModifier != kModifierInvalid) {
-+        attribs.AppendElements({kPlane[p][3], EGLint(uint32_t(layer.mModifier)),
-+                                kPlane[p][4],
-+                                EGLint(uint32_t(layer.mModifier >> 32))});
++        const EGLint modifierAttribs[] = {
++            kPlane[p][3], EGLint(uint32_t(layer.mModifier)), kPlane[p][4],
++            EGLint(uint32_t(layer.mModifier >> 32))};
++        attribs.AppendElements(Span<const EGLint>(modifierAttribs));
 +      }
 +    }
 +    attribs.AppendElement(LOCAL_EGL_NONE);
 +    Import& import = *mImports.AppendElement();
 +    EGLImage image =
-+        egl->fCreateImage(LOCAL_EGL_NO_CONTEXT, LOCAL_EGL_LINUX_DMA_BUF_EXT,
++        egl->fCreateImage(EGL_NO_CONTEXT, LOCAL_EGL_LINUX_DMA_BUF_EXT,
 +                          nullptr, attribs.Elements());
-+    if (image == LOCAL_EGL_NO_IMAGE) {
++    if (image == EGL_NO_IMAGE) {
 +      aFailure = nsPrintfCString(
 +          "EGL cannot take the encoder's picture (layout %llx, error %x)",
 +          static_cast<unsigned long long>(layer.mModifier),
@@ -2077,16 +2109,18 @@ index 0000000000..a32ca55df0
 +
 +#endif  // mozilla_webrender_AgentFoxVideoGL_h
 diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.cpp b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
-index 88c931c8e3..a7bbaac934 100644
+index 88c931c8e3..c806ce8938 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoStream.cpp
 +++ b/gfx/webrender_bindings/AgentFoxVideoStream.cpp
-@@ -5,11 +5,14 @@
+@@ -5,29 +5,39 @@
  #include "AgentFoxVideoStream.h"
  
  #include <algorithm>
 +#include <cmath>
  #include <iterator>
++#include <stddef.h>
  #include <string.h>
++#include <utility>
  
 +#include "AgentFoxFrame.h"
  #include "AgentFoxSocket.h"
@@ -2095,7 +2129,18 @@ index 88c931c8e3..a7bbaac934 100644
  
  #include "EncoderConfig.h"
  #include "ImageContainer.h"
-@@ -25,9 +28,11 @@
+ #include "MediaData.h"
++#include "MediaResult.h"
+ #include "PlatformEncoderModule.h"
+ #include "mozilla/webrender/RenderThread.h"
+ #include "mozilla/webrender/RendererOGL.h"
+ #include "VideoUtils.h"
+ #include "mozilla/Logging.h"
++#include "mozilla/Maybe.h"
++#include "mozilla/MozPromise.h"
+ #include "mozilla/Mutex.h"
+ #include "mozilla/StaticMutex.h"
+ #include "mozilla/StaticPrefs_gfx.h"
  #include "mozilla/TaskQueue.h"
  #include "mozilla/Atomics.h"
  #include "mozilla/Compression.h"
@@ -2107,7 +2152,7 @@ index 88c931c8e3..a7bbaac934 100644
  #include "nsXULAppAPI.h"
  #include "prinrval.h"
  #include "prthread.h"
-@@ -54,7 +59,8 @@ constexpr uint8_t kKeyframe = 'K';  // the next picture starts a new encoder
+@@ -54,7 +64,8 @@ constexpr uint8_t kKeyframe = 'K';  // the next picture starts a new encoder
  constexpr uint8_t kCrop = 'C';      // i32 x, y, width, height in window px
  constexpr uint8_t kScale = 'Z';     // u8 percent, 10 to 100
  // Engine messages: u32 length of the rest, one kind byte, then its fields.
@@ -2117,7 +2162,7 @@ index 88c931c8e3..a7bbaac934 100644
  constexpr uint8_t kConfig = 'C';  // u16 width, u16 height, avcC record
  constexpr uint8_t kFrame = 'F';   // u8 key, u16 w, u16 h, u64 captured, u64
                                    // encoded (AgentFoxMonotonicMicros), u16
-@@ -69,7 +75,7 @@ constexpr uint8_t kAck = 'A';
+@@ -69,7 +80,7 @@ constexpr uint8_t kAck = 'A';
  // that many frames of interleaved signed 16-bit stereo at 48 kHz: the page's
  // sound from the engine's sound sink (AgentFoxSound.h).
  constexpr uint8_t kSound = 'U';
@@ -2126,7 +2171,7 @@ index 88c931c8e3..a7bbaac934 100644
  
  // Layers: a host that composites WebRender's tiles itself. Host command:
  constexpr uint8_t kLayers = 'R';  // u8 1 on, 0 off
-@@ -113,7 +119,10 @@ constexpr uint64_t kFlushDelayMicros = 1000;  // read out 1 ms after drawing
+@@ -113,7 +124,10 @@ constexpr uint64_t kFlushDelayMicros = 1000;  // read out 1 ms after drawing
  constexpr uint32_t kDefaultBitrate = 12000000;
  // Hello flags.
  constexpr uint8_t kHardware = 1;  // the encoder runs on the video hardware
@@ -2138,7 +2183,7 @@ index 88c931c8e3..a7bbaac934 100644
  
  // The encoders to try, best first. One that will not start gives way to the
  // next step; a hardware one that fails while encoding gives way to software.
-@@ -137,7 +146,7 @@ constexpr EncoderStep kEncoderSteps[] = {
+@@ -137,7 +151,7 @@ constexpr EncoderStep kEncoderSteps[] = {
      {HardwarePreference::None, Usage::Record},
      {HardwarePreference::RequireSoftware, Usage::Record}};
  #else
@@ -2147,7 +2192,7 @@ index 88c931c8e3..a7bbaac934 100644
  constexpr EncoderStep kEncoderSteps[] = {
      {HardwarePreference::RequireHardware, Usage::Realtime},
      {HardwarePreference::RequireSoftware, Usage::Realtime}};
-@@ -184,14 +193,37 @@ void Seal(nsTArray<uint8_t>& aMessage) {
+@@ -184,14 +198,37 @@ void Seal(nsTArray<uint8_t>& aMessage) {
  }
  
  struct Picture {
@@ -2186,7 +2231,7 @@ index 88c931c8e3..a7bbaac934 100644
  // The scroll block of a frame: flags, f32 zoom, x, y, destination x, y,
  // range min x, y, max x, y (CSS px), then i32 source x, y, width, height
  // (window px).
-@@ -279,10 +311,13 @@ class Stream final {
+@@ -279,10 +316,13 @@ class Stream final {
  
    bool Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
               gfx::IntRect* aSource, gfx::IntSize* aBuffer,
@@ -2201,7 +2246,7 @@ index 88c931c8e3..a7bbaac934 100644
    void SendVerdict(const layers::agentfox::Verdict& aVerdict);
    void Ack(uint32_t aSeq);
    void Sound(uint64_t aMicros, const int16_t* aSamples, uint32_t aFrames);
-@@ -321,6 +356,10 @@ class Stream final {
+@@ -321,6 +361,10 @@ class Stream final {
    void EncodeNext();
    already_AddRefed<MediaDataEncoder> CreateEncoder(EncoderConfig& aConfig);
    void Encode(Picture aPicture, bool aKeyframe);
@@ -2212,7 +2257,7 @@ index 88c931c8e3..a7bbaac934 100644
  #if defined(XP_WIN) || defined(XP_MACOSX)
    void Drain(gfx::IntSize aSize, const Picture& aPicture);
  #endif
-@@ -357,6 +396,11 @@ class Stream final {
+@@ -357,6 +401,11 @@ class Stream final {
    Maybe<wr::WindowId> mFlushWindow MOZ_GUARDED_BY(mMutex);
    nsTArray<nsTArray<uint8_t>> mOutgoing MOZ_GUARDED_BY(mMutex);
    size_t mOutgoingBytes MOZ_GUARDED_BY(mMutex) = 0;
@@ -2224,7 +2269,7 @@ index 88c931c8e3..a7bbaac934 100644
  
    // Layers: whether the host watches them, needs a full copy, or is behind
    // (layer messages are dropped until that copy), and the window it watches.
-@@ -385,6 +429,9 @@ class Stream final {
+@@ -385,6 +434,9 @@ class Stream final {
    uint32_t mFailures = 0;
    uint64_t mLastPts = 0;
    RefPtr<MediaByteBuffer> mSentConfig;
@@ -2234,7 +2279,7 @@ index 88c931c8e3..a7bbaac934 100644
  };
  
  StaticMutex sStreamMutex;
-@@ -589,12 +636,14 @@ void Stream::Io() {
+@@ -589,12 +641,14 @@ void Stream::Io() {
  void Stream::Disconnected() {
    // What the host held is let go.
    widget::agentfox::ResetInput();
@@ -2250,7 +2295,7 @@ index 88c931c8e3..a7bbaac934 100644
    mGeneration++;
    mRestart = true;
    mLayers = false;
-@@ -605,6 +654,7 @@ void Stream::Disconnected() {
+@@ -605,6 +659,7 @@ void Stream::Disconnected() {
  }
  
  bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
@@ -2258,7 +2303,7 @@ index 88c931c8e3..a7bbaac934 100644
    MutexAutoLock lock(mMutex);
    switch (aCommand[0]) {
      case kStart:
-@@ -617,7 +667,7 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
+@@ -617,7 +672,7 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
        break;
      case kStop:
        mActive = false;
@@ -2267,7 +2312,7 @@ index 88c931c8e3..a7bbaac934 100644
        mGeneration++;
        break;
      case kKeyframe:
-@@ -646,11 +696,7 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
+@@ -646,11 +701,7 @@ bool Stream::Apply(const uint8_t* aCommand, size_t aLength) {
            mLayers = true;
            // The engine's version first, so the host reads the layer messages.
            nsTArray<uint8_t> hello = Message(kHello);
@@ -2280,7 +2325,7 @@ index 88c931c8e3..a7bbaac934 100644
            Seal(hello);
            mOutgoingBytes += hello.Length();
            mOutgoing.AppendElement(std::move(hello));
-@@ -742,7 +788,7 @@ Maybe<wr::WindowId> Stream::TargetLocked() {
+@@ -742,7 +793,7 @@ Maybe<wr::WindowId> Stream::TargetLocked() {
  
  bool Stream::Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
                     gfx::IntRect* aSource, gfx::IntSize* aBuffer,
@@ -2289,7 +2334,7 @@ index 88c931c8e3..a7bbaac934 100644
    MutexAutoLock lock(mMutex);
    bool known = false;
    for (auto& window : mWindows) {
-@@ -787,6 +833,9 @@ bool Stream::Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
+@@ -787,6 +838,9 @@ bool Stream::Wants(wr::WindowId aWindowId, const gfx::IntSize& aWindowSize,
    *aSource = source;
    *aBuffer = gfx::IntSize(std::max(width, kMinSide), std::max(height, kMinSide));
    *aGeneration = mGeneration;
@@ -2299,7 +2344,7 @@ index 88c931c8e3..a7bbaac934 100644
    return true;
  }
  
-@@ -800,6 +849,7 @@ void Stream::Grabbed(wr::WindowId aWindowId) {
+@@ -800,6 +854,7 @@ void Stream::Grabbed(wr::WindowId aWindowId) {
  }
  
  void Stream::Forget(wr::WindowId aWindowId) {
@@ -2307,7 +2352,7 @@ index 88c931c8e3..a7bbaac934 100644
    MutexAutoLock lock(mMutex);
    mWindows.RemoveElementsBy(
        [&](const Window& aWindow) { return aWindow.mId == aWindowId; });
-@@ -809,9 +859,14 @@ void Stream::Forget(wr::WindowId aWindowId) {
+@@ -809,9 +864,14 @@ void Stream::Forget(wr::WindowId aWindowId) {
    if (mFlushWindow && *mFlushWindow == aWindowId) {
      mFlushWindow.reset();
    }
@@ -2322,7 +2367,7 @@ index 88c931c8e3..a7bbaac934 100644
    {
      MutexAutoLock lock(mMutex);
      if (!mActive || aPicture.mGeneration != mGeneration) {
-@@ -819,6 +874,7 @@ void Stream::Submit(Picture&& aPicture) {
+@@ -819,6 +879,7 @@ void Stream::Submit(Picture&& aPicture) {
      }
      // The newest picture replaces one the encoder has not taken yet, so a
      // slow encoder skips pictures but always ends on the latest one.
@@ -2330,7 +2375,7 @@ index 88c931c8e3..a7bbaac934 100644
      mNext = Some(std::move(aPicture));
      if (mScheduled) {
        return;
-@@ -1092,6 +1148,7 @@ void Stream::EncodeNext() {
+@@ -1092,6 +1153,7 @@ void Stream::EncodeNext() {
    bool restart = false;
    uint32_t bitrate = 0;
    uint32_t framerate = 0;
@@ -2338,7 +2383,7 @@ index 88c931c8e3..a7bbaac934 100644
    {
      MutexAutoLock lock(mMutex);
      mScheduled = false;
-@@ -1103,25 +1160,31 @@ void Stream::EncodeNext() {
+@@ -1103,25 +1165,31 @@ void Stream::EncodeNext() {
      mRestart = false;
      bitrate = mBitrate;
      framerate = mFramerate;
@@ -2379,7 +2424,7 @@ index 88c931c8e3..a7bbaac934 100644
        EncoderConfig::SampleFormat(dom::ImageBitmapFormat::BGRA32), framerate,
        /* keyframe interval: the host asks for keyframes */ 0, bitrate,
        bitrate / 4, bitrate * 2, BitrateMode::Variable,
-@@ -1139,7 +1202,7 @@ void Stream::EncodeNext() {
+@@ -1139,7 +1207,7 @@ void Stream::EncodeNext() {
      Queue(std::move(message), false);
      return;
    }
@@ -2388,7 +2433,7 @@ index 88c931c8e3..a7bbaac934 100644
    mEncoderGeneration = next->mGeneration;
    mBusy = true;
    RefPtr<Stream> self = this;
-@@ -1150,15 +1213,17 @@ void Stream::EncodeNext() {
+@@ -1150,15 +1218,17 @@ void Stream::EncodeNext() {
          self->mBusy = false;
          nsAutoCString unused;
          self->mHardware = self->mEncoder->IsHardwareAccelerated(unused);
@@ -2414,7 +2459,7 @@ index 88c931c8e3..a7bbaac934 100644
        },
        [self](const MediaResult& aError) {
          self->mBusy = false;
-@@ -1167,6 +1232,135 @@ void Stream::EncodeNext() {
+@@ -1167,6 +1237,135 @@ void Stream::EncodeNext() {
        });
  }
  
@@ -2550,7 +2595,7 @@ index 88c931c8e3..a7bbaac934 100644
  // The encoder of the first step from mStep that this system has; null when
  // none of them is there. The platform's module is made here, in this process,
  // rather than through PEMFactory, which may hand encoding to another process.
-@@ -1211,24 +1405,40 @@ already_AddRefed<MediaDataEncoder> Stream::CreateEncoder(
+@@ -1211,24 +1410,40 @@ already_AddRefed<MediaDataEncoder> Stream::CreateEncoder(
  
  void Stream::Encode(Picture aPicture, bool aKeyframe) {
    MOZ_ASSERT(mQueue->IsCurrentThreadIn());
@@ -2597,7 +2642,7 @@ index 88c931c8e3..a7bbaac934 100644
    mEncoder->Encode(frame)->Then(
        mQueue, __func__,
        [self, size, stamp](MediaDataEncoder::EncodedData aData) {
-@@ -1344,18 +1554,140 @@ void Stream::StopEncoder() {
+@@ -1344,18 +1559,140 @@ void Stream::StopEncoder() {
          [encoder](const ShutdownPromise::ResolveOrRejectValue&) {});
    }
    mSentConfig = nullptr;
@@ -2740,7 +2785,7 @@ index 88c931c8e3..a7bbaac934 100644
  }
  
  void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
-@@ -1364,30 +1696,117 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
+@@ -1364,30 +1701,117 @@ void VideoStreamGrabber::MaybeGrab(RendererOGL* aRenderer,
    gfx::IntRect source;
    gfx::IntSize buffer;
    uint64_t generation = 0;
@@ -2868,7 +2913,7 @@ index 88c931c8e3..a7bbaac934 100644
  }
  
  void VideoStreamGrabber::SetVsync(uint64_t aVsync) {
-@@ -1409,12 +1828,46 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+@@ -1409,12 +1833,46 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
      return;
    }
    Stream* stream = Stream::Get();
@@ -2915,7 +2960,7 @@ index 88c931c8e3..a7bbaac934 100644
      // Encoders take even sizes; a WebRender row is never wider than its
      // stride, so the odd last row or column is simply left out.
      gfx::IntSize even(pending.mSize.width & ~1, pending.mSize.height & ~1);
-@@ -1444,10 +1897,11 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
+@@ -1444,10 +1902,11 @@ void VideoStreamGrabber::Process(RendererOGL* aRenderer, bool aAll) {
                                               scratch.Length(), size_t(stride));
        continue;
      }
@@ -2930,7 +2975,7 @@ index 88c931c8e3..a7bbaac934 100644
      }
    }
    mPending = std::move(keep);
-@@ -1457,6 +1911,20 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
+@@ -1457,6 +1916,20 @@ void VideoStreamGrabber::Destroy(RendererOGL* aRenderer) {
    if (Stream* stream = Stream::Get()) {
      stream->Forget(aRenderer->GetWindowId());
    }
@@ -2952,7 +2997,7 @@ index 88c931c8e3..a7bbaac934 100644
  }
  
 diff --git a/gfx/webrender_bindings/AgentFoxVideoStream.h b/gfx/webrender_bindings/AgentFoxVideoStream.h
-index a0e280fc6c..c97a889e73 100644
+index a0e280fc6c..47532ea0f6 100644
 --- a/gfx/webrender_bindings/AgentFoxVideoStream.h
 +++ b/gfx/webrender_bindings/AgentFoxVideoStream.h
 @@ -6,6 +6,7 @@
@@ -3017,7 +3062,7 @@ index a0e280fc6c..c97a889e73 100644
 +    // A WebRender screenshot, or VideoGL's read back slot when not -1.
      AsyncScreenshotHandle mHandle;
 +    int32_t mReadback;
-+    agentfox::Packing mPacking;
++    ::mozilla::agentfox::Packing mPacking;
      gfx::IntSize mSize;
      uint64_t mCaptureMicros;
      uint64_t mGeneration;

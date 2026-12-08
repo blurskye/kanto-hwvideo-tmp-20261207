@@ -840,15 +840,16 @@ impl Run {
                 }
             }
             self.note_warnings(&mut scenario, mark);
+            let sample = (cycle + 1).is_multiple_of(10);
             if cycle == 0 {
                 // After the first browser, so what a daemon makes once does not count.
                 self.leaks.before = self.settled_counts().await;
-            } else if (cycle + 1) % 10 == 0 {
+            } else if sample {
                 if let Some(counts) = procs::counts(self.daemon) {
                     self.leaks.samples.push((cycle + 1, counts));
                 }
             }
-            if (cycle + 1) % 10 == 0 || cycle + 1 == self.options.cycles {
+            if sample || cycle + 1 == self.options.cycles {
                 println!(
                     "sequential {}/{}: {} worked",
                     cycle + 1,
@@ -1297,7 +1298,7 @@ impl Run {
         }
         if let Some(url) = self.options.public_url.clone() {
             let mut public = Public {
-                url: url.clone(),
+                url,
                 ..Public::default()
             };
             if let Err(error) = self.public_check(&viewer, &mut public).await {
@@ -1501,9 +1502,10 @@ impl Run {
         let picture_p95 = percentile(&pictures, 0.95);
         let budget_ok = picture_p95.is_some_and(|p95| p95 <= self.options.picture_p95_ms);
         let input = &self.input;
-        let public_ok = input.public.as_ref().map_or(true, |public| {
-            public.loaded && public.wheel_ok && public.keys_ok
-        });
+        let public_ok = input
+            .public
+            .as_ref()
+            .is_none_or(|public| public.loaded && public.wheel_ok && public.keys_ok);
         let input_ok =
             input.checked && input.click_ok && input.keys_ok && input.wheel_ok && public_ok;
         let audio = &self.audio;

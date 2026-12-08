@@ -7,14 +7,9 @@
 pub mod avatar;
 pub mod clock;
 
-/// Bound for a 4 MiB chat image after Base64 encoding and JSON overhead.
-pub const CHAT_BACKGROUND_RECORD_BYTES: usize = 6 * 1024 * 1024;
-
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod device_records;
 pub mod private_file;
-#[cfg(feature = "raster")]
-pub mod raster;
 pub mod request_identity;
 pub mod selected_file;
 

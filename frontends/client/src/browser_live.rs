@@ -36,15 +36,10 @@ pub fn open(
 
 /// Asks the runtime for a key picture over HTTP, for a viewer whose data channel is not
 /// open. False when it was refused or did not arrive.
-pub fn request_key_picture(
-    connection: NativeConnection,
-    profile: String,
-) -> impl Future<Output = bool> + Send + 'static {
-    async move {
-        let request = BrowserSessionRequest {
-            profile,
-            action: BrowserSessionAction::KeyPicture,
-        };
-        matches!(connection.browser_session(request).await, Ok(Ok(_)))
-    }
+pub async fn request_key_picture(connection: NativeConnection, profile: String) -> bool {
+    let request = BrowserSessionRequest {
+        profile,
+        action: BrowserSessionAction::KeyPicture,
+    };
+    matches!(connection.browser_session(request).await, Ok(Ok(_)))
 }

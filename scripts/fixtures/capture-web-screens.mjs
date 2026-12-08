@@ -625,7 +625,7 @@ async function main() {
       }
     });
     // These are real saved browser preferences, isolated per screenshot context.
-    await page.addInitScript(({light, background, action, codemodeScript}) => {
+    await page.addInitScript(({light, action, codemodeScript}) => {
       localStorage.setItem('kanto.appearance', JSON.stringify({theme: light ? 'light' : 'dark'}));
       // Setup shows once on each new device; every capture context is one.
       localStorage.setItem('kanto.setup-seen.json', 'true');
@@ -634,7 +634,6 @@ async function main() {
           chat: {codemode_calls: 'script', tool_calls: 'full'},
         }));
       }
-      if (background === 'plain') localStorage.setItem('kanto.chat-background', 'null');
       if (action === 'shortcut-save' || action === 'leader-save-refused') {
         const setItem = Storage.prototype.setItem;
         Storage.prototype.setItem = function (key, value) {
@@ -642,7 +641,7 @@ async function main() {
           return setItem.call(this, key, value);
         };
       }
-    }, {light: screen.light, background: screen.background, action: screen.action, codemodeScript: screen.codemodeScript});
+    }, {light: screen.light, action: screen.action, codemodeScript: screen.codemodeScript});
     return pageActions(session, screen, page, context, signal);
   }
   try {
@@ -1126,26 +1125,6 @@ async function main() {
           if (screen.section === 'data') {
             await ready(page.getByText('Usage history', {exact: true}));
             await ready(page.getByText('~/.local/share/kanto/blobs', {exact: true}));
-          }
-          if (screen.action === 'background') {
-            const tiles = role('radiogroup', 'Chat background');
-            await act('scroll to Chat background', () => tiles.scrollIntoViewIfNeeded());
-            const picture = screen.picture ?? 'Plum garden';
-            await click(tiles.getByRole('radio', {name: picture, exact: true}));
-            await act(`wait for saved ${picture}`, () => tiles.getByRole('radio', {name: picture, checked: true}).waitFor());
-            await act('center background and preview', () => tiles.locator('..').evaluate(el =>
-              el.scrollIntoView({block: 'center'})));
-            const preview = role('img', 'Chat background preview');
-            await ready(preview);
-            await act('wait for the selected picture to paint', () => page.waitForFunction(() => {
-              const thumb = document.querySelector('.sk-backdrop-tile[aria-checked="true"] .sk-backdrop-thumb');
-              const image = document.querySelector('[alt="Chat background preview"], canvas[aria-label="Chat background preview"]');
-              if (!thumb || !image) return false;
-              const source = image instanceof HTMLImageElement
-                ? (image.complete && image.naturalWidth && image.src)
-                : image.dataset.paintedSrc;
-              return !!source && getComputedStyle(thumb).backgroundImage.includes(source);
-            }));
           }
           if (screen.action === 'provider-refresh') {
             await page.route('**/api/provider/accounts/refresh', route => route.fulfill({status: 403, json: 'Not allowed'}));
@@ -2918,9 +2897,6 @@ async function main() {
         } else {
           await app();
           await ready(role('textbox', 'Message Kanto Bot'));
-          if (screen.view === 'empty' && !phone && !screen.background) {
-            await ready(page.locator('.kanto-wide-backdrop-art canvas[data-painted="true"]'));
-          }
           if (screen.view === 'surface') {
             if (screen.menu) {
               await surface('Subagents', phone);
@@ -3019,22 +2995,6 @@ async function main() {
           if (screen.view === 'empty' && screen.runtimeMenu) {
             await click(role('button', /^Model: /));
             await ready(role('combobox', 'Search models'));
-          }
-          if (screen.background === 'custom') {
-            await goto('/settings/appearance');
-            await ready(heading('Appearance'));
-            await act('choose background', () => page.getByLabel('Choose an image or GIF', {exact: true}).setInputFiles(
-              new URL('../../frontends/graphical/shared/assets/backgrounds/red-fuji.webp', import.meta.url).pathname));
-            await act('save the uploaded background', () => page.waitForFunction(() =>
-              JSON.parse(localStorage.getItem('kanto.chat-background'))?.image.startsWith('data:image/webp;')));
-            const preview = role('img', 'Chat background preview').and(page.locator('img[src^="data:image/webp;"]'));
-            await ready(preview);
-            await click(page.locator('.settings-release-close'));
-            await ready(role('textbox', 'Message Kanto Bot'));
-            await act('decode the uploaded background on the chat', () => page.waitForFunction(() => {
-              const image = document.querySelector('img.kanto-wide-backdrop-art[src^="data:image/webp;"]');
-              return image?.complete && image.naturalWidth > 0;
-            }));
           }
         }
         if (screen.hover) {

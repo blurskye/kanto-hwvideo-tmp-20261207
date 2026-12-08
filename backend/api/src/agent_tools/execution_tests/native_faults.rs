@@ -6,14 +6,17 @@ use super::*;
 #[tokio::test]
 async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exact_bytes() {
     use kanto_contracts::projects::ProjectTarget;
-    let root = std::env::temp_dir().join(format!("native-tool-scope-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&root).unwrap();
+    let fixture = crate::test_directory::TestDirectory::new("native-tool-scope");
+    let root = fixture.canonicalize().unwrap();
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
-    let store = DurableStore::connect_at("sqlite::memory:", &root)
-        .await
-        .unwrap();
-    let resources = crate::resources::RuntimeResources::from_store(store.clone(), &root).unwrap();
+    let data_dir = root.join("data");
+    std::fs::create_dir(&data_dir).unwrap();
+    let resources =
+        kanto_runtime::policy::access::native_effect_fixture::in_memory_resources(&data_dir)
+            .await
+            .unwrap();
+    let store = &resources.store;
     let hash = store
         .identity()
         .hash_password("original native scope fixture")
@@ -47,14 +50,16 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
     )
     .await
     .unwrap();
-    let request = saved_budget::admit_bot_for_project(
+    let grant = &selected.directory.as_ref().unwrap().id;
+    let (request, directory) = saved_budget::admit_bot_for_project(
         &resources,
         &caller,
         "native-scope",
         "write exact bytes",
-        selected.directory.as_ref().map(|d| d.id.clone()),
+        grant,
     )
     .await;
+    let copy = kanto_runtime::bots::grants::copy_path(&data_dir, request.bot_id().unwrap(), grant);
     let chat = request.chat_id();
     let select = ToolCall {
         id: "select".into(),
@@ -70,18 +75,26 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
     };
     // This deliberately demonstrates the old insufficient lease-only fixture.
     // No hooks are deleted/replaced and positive expectations remain positive.
-    crate::project_tools::scope(&resources, &request, async {
-        assert!(
-            execute_in_store(&resources, &request, chat, "native-scope", 0, &select)
-                .await
-                .ok
-        );
-        let result = execute_in_store(&resources, &request, chat, "native-scope", 0, &write).await;
-        assert!(!result.ok);
-        assert!(result.output.contains("frozen native event scope"));
-        assert!(!project.join("file.txt").exists());
-        Ok(())
-    })
+    kanto_runtime::projects::lease::scope(
+        Some((grant.clone(), std::sync::Arc::new(directory))),
+        async {
+            assert!(
+                execute_in_store(&resources, &request, chat, "native-scope", 0, &select)
+                    .await
+                    .ok
+            );
+            let result =
+                execute_in_store(&resources, &request, chat, "native-scope", 0, &write).await;
+            assert!(!result.ok);
+            assert!(
+                result.output.contains("frozen native event scope"),
+                "{}",
+                result.output
+            );
+            assert!(!copy.join("file.txt").exists());
+            Ok(())
+        },
+    )
     .await
     .unwrap();
     let accepted =
@@ -105,7 +118,7 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
                 execute_in_store(&resources, &accepted, chat, "native-scope", 0, &write).await;
             assert!(result.ok, "{}", result.output);
             assert_eq!(
-                std::fs::read(project.join("file.txt")).unwrap(),
+                std::fs::read(copy.join("file.txt")).unwrap(),
                 exact.as_bytes()
             );
             kanto_runtime::runs::cancellation::request_cancellation(
@@ -125,7 +138,7 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
                     .ok
             );
             assert_eq!(
-                std::fs::read(project.join("file.txt")).unwrap(),
+                std::fs::read(copy.join("file.txt")).unwrap(),
                 exact.as_bytes()
             );
             Ok(())
@@ -133,6 +146,7 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
     )
     .await
     .unwrap();
+    assert!(!project.join("file.txt").exists());
     let after =
         kanto_runtime::runs::service::load_execution_fixture(&store.database, "native-scope")
             .await
@@ -145,5 +159,4 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
         .shutdown_owned_work(std::time::Duration::from_secs(5))
         .await
         .clean());
-    std::fs::remove_dir_all(&root).unwrap();
 }

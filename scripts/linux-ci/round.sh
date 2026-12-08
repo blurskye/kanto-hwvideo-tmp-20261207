@@ -8,6 +8,8 @@
 # Exit 1 when a step failed.
 #
 # usage: round.sh lock OUT                          settle Cargo.lock (OUT/Cargo.lock)
+#        round.sh frb OUT                           the phone app's FRB glue, regenerated with the
+#                                                   pinned codegen (OUT/frb, laid out as the checkout)
 #        round.sh tests core|runtime|server|browser|ui OUT
 #        round.sh programs ARCH OUT                 agentfox, the latency and input tools,
 #                                                   hwprobe (OUT/bins-ARCH.tar)
@@ -56,6 +58,7 @@ job=$1
 shift
 case $job in
   lock) (($# == 1)) || usage; out=$1 title=lock ;;
+  frb) (($# == 1)) || usage; out=$1 title="FRB glue" ;;
   tests) (($# == 2)) || usage; group=$1 out=$2 title="tests: $group" ;;
   programs | desktop | daemon) (($# == 2)) || usage; arch=$1 out=$2 title="$job: $arch" ;;
   package) (($# == 5 || $# == 6)) || usage; arch=$1 out=$2 engine=$3 bins=$4 web=$5 writer=${6:-}
@@ -169,6 +172,7 @@ tests_browser() {
 }
 tests_ui() {
   step ui-server 90m linux cargo test --locked --no-fail-fast -p kanto-ui --features server --lib -- --test-threads=4
+  step ui-appearance 60m linux cargo test --locked --no-fail-fast -p kanto-ui appearance
   step ui-check 60m linux cargo check --locked -p kanto-ui --all-targets
   step ui-wasm 60m linux cargo check --locked -p kanto-ui --target wasm32-unknown-unknown
   step desktop-native 120m linux cargo test --locked --no-fail-fast -p kanto-desktop-native
@@ -192,6 +196,77 @@ case $job in
     else
       git diff -- Cargo.lock > "$report/lock.diff"
       echo "::notice::Cargo.lock changed when settled; every job uses the settled one (report/lock.diff)"
+    fi
+    ;;
+  frb)
+    shell linux
+    # build.nix keeps the codegen in its flutter shell, beside an Android SDK this job never
+    # needs, so that shell's own codegen and Flutter (the pinned ones) come in on PATH.
+    export FRB_EXPR='
+      let
+        shell = (builtins.getFlake (toString ./.)).devShells.x86_64-linux.flutter;
+        pick = name: builtins.head (builtins.filter (p: (p.pname or "") == name) shell.nativeBuildInputs);
+      in
+      [ (pick "flutter_rust_bridge_codegen") (pick "flutter-wrapped") ]'
+    export FRB_TOOLS=$out/frb-tools.txt FRB_OUT=$out/frb FRB_REPORT=$report
+    # shellcheck disable=SC2016 # expanded by the step's bash
+    step frb-tools 30m bash -c 'set -o pipefail
+      nix build --impure --no-link --print-out-paths --expr "$FRB_EXPR" | tee "$FRB_TOOLS"'
+    FRB_PATH=$(sed 's|$|/bin|' "$FRB_TOOLS" 2> /dev/null | paste -sd:)
+    export FRB_PATH
+    if ok frb-tools; then
+      # pubspec.yaml and mobile_bridge's Cargo.toml pin =2.12.0.
+      # shellcheck disable=SC2016 # expanded by the step's bash
+      step frb-version 5m linux bash -c 'PATH=$FRB_PATH:$PATH
+        version=$(flutter_rust_bridge_codegen --version) || exit 1
+        echo "$version"
+        [[ $version =~ (^|[[:space:]])2\.12\.0$ ]] ||
+          { echo "::error::flutter_rust_bridge_codegen is not 2.12.0, the version the app and the bridge pin"; exit 1; }'
+    else
+      skip frb-version "no codegen"
+    fi
+    if ok frb-version; then
+      # As tool/build-apk.sh runs it: CARGO_MANIFEST_DIR makes the codegen read the bridge's
+      # sources directly instead of running cargo-expand.
+      # shellcheck disable=SC2016 # expanded by the step's bash
+      step frb-generate 30m linux bash -c 'PATH=$FRB_PATH:$PATH
+        cd frontends/native/mobile && flutter pub get &&
+          CARGO_MANIFEST_DIR=$(cd ../mobile_bridge && pwd) flutter_rust_bridge_codegen generate'
+    else
+      skip frb-generate "no 2.12.0 codegen"
+    fi
+    if ok frb-generate; then
+      # K's live text call is there; the removed chat background's function and settings are not.
+      # shellcheck disable=SC2016 # expanded by the step's bash
+      step frb-check 5m bash -c '
+        rs=frontends/native/mobile_bridge/src/frb_generated.rs dart=frontends/native/mobile/lib/src/rust
+        status=0
+        grep -q phone_live_text "$rs" || { echo "$rs: no phone_live_text"; status=1; }
+        grep -q "phoneLiveText(" "$dart/api.dart" || { echo "$dart/api.dart: no phoneLiveText"; status=1; }
+        grep -q "\"phone_live_text\"" "$dart/frb_generated.dart" ||
+          { echo "$dart/frb_generated.dart: no phone_live_text"; status=1; }
+        if grep -n -E "background_?[Ff]rame|background_?[Oo]pacity|background_?[Ee]ffect" "$rs" "$dart"/*.dart; then
+          echo "the chat background is still in the glue (above)"
+          status=1
+        fi
+        exit "$status"'
+      # The three files, and any other the codegen changed, so the glue stays whole.
+      # shellcheck disable=SC2016 # expanded by the step's bash
+      step frb-collect 5m bash -c '
+        set -e
+        files=(frontends/native/mobile_bridge/src/frb_generated.rs frontends/native/mobile/lib/src/rust/api.dart
+          frontends/native/mobile/lib/src/rust/frb_generated.dart)
+        while IFS= read -r path; do
+          [[ " ${files[*]} " == *" $path "* ]] || files+=("$path")
+        done < <(git status --porcelain --untracked-files=all -- frontends/native/mobile_bridge/src \
+          frontends/native/mobile/lib/src/rust | cut -c4-)
+        for path in "${files[@]}"; do
+          [[ -f $path ]] || { echo "::warning::the codegen removed $path"; continue; }
+          mkdir -p "$FRB_OUT/$(dirname "$path")"
+          cp "$path" "$FRB_OUT/$path"
+        done
+        printf "%s\n" "${files[@]}" | tee "$FRB_REPORT/frb-files.txt"
+        git diff --stat -- "${files[@]}" | tee "$FRB_REPORT/frb-diff.stat"'
     fi
     ;;
   tests)

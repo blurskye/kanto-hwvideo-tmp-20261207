@@ -161,10 +161,6 @@ pub(crate) struct Gpu {
 }
 
 impl Gpu {
-    pub(crate) fn open() -> Result<Self, String> {
-        Self::open_on(None)
-    }
-
     /// On the adapter with this LUID when there is one, else on the system's first GPU.
     pub(crate) fn open_on(adapter: Option<u64>) -> Result<Self, String> {
         let levels = [

@@ -2,13 +2,24 @@
 //! This same leaf is exported under `test-support`; no authority constructor,
 //! hook registry, SQL, provider loop or generic production command API is added.
 use crate::{
-    identity::caller::AuthenticatedCaller,
-    projects::{lease, Projects},
-    resources::RuntimeResources,
+    identity::caller::AuthenticatedCaller, projects::lease, resources::RuntimeResources,
     runs::context::AdmittedRunRequest,
 };
 use anyhow::{ensure, Result};
 use std::{future::Future, sync::Arc};
+
+/// Compose direct-dispatch fixtures without looking for an OS credential key.
+#[cfg(unix)]
+pub async fn in_memory_resources(data_dir: &std::path::Path) -> Result<RuntimeResources> {
+    use crate::{credentials::store::CredentialStore, storage::installed::DurableStore};
+
+    let store = DurableStore::connect_at("sqlite::memory:", data_dir).await?;
+    let credentials = CredentialStore::open_with_vault(
+        data_dir.join("kanto.sqlite3"),
+        Some(store.database.vault()?.clone()),
+    )?;
+    RuntimeResources::from_store_and_credential_store(store, credentials, data_dir)
+}
 
 /// The future uses the existing tool adapter. It cannot install a newer capture
 /// or claim that equal principal/snapshot bytes are accepted execution authority.
@@ -60,12 +71,17 @@ pub async fn scope<T>(
         Some(id) => Some((
             id.to_owned(),
             Arc::new(
-                Projects::new(resources.store.database.clone())
-                    .open_frozen(caller.principal().user_id(), id)
-                    .await?,
+                crate::tools::dispatch::open_run_directory(
+                    &resources.store.database,
+                    Some(&resources.data_dir),
+                    caller.principal().user_id(),
+                    id,
+                    request,
+                )
+                .await?,
             ),
         )),
-        None => None, // The existing once-only Auto selection owns later binding.
+        None => None, // An unbound run cannot add project authority later.
     };
     // The installed dependency set is copied, never a synthetic/default empty
     // event installation. All three scopes retain this SAME physical run claim.

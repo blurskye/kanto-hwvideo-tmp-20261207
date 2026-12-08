@@ -22,8 +22,8 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-/// Upper ceiling for device records, including base64 chat backgrounds. Each caller still
-/// supplies its own limit; installation secret bounds are unrelated.
+/// Upper ceiling for device records. Each caller still supplies its own limit; installation
+/// secret bounds are unrelated.
 pub const MAX_RECORD_BYTES: usize = 6 * 1024 * 1024;
 
 /// No Debug: paths/record names can identify private principals, not diagnostics.
@@ -335,12 +335,7 @@ impl State {
 }
 
 fn record_names(record: &Path, limit: usize) -> Result<Vec<OsString>, RecordError> {
-    let ceiling = if record == Path::new("chat-background.json") {
-        crate::CHAT_BACKGROUND_RECORD_BYTES
-    } else {
-        MAX_RECORD_BYTES
-    };
-    if limit == 0 || limit > ceiling {
+    if limit == 0 || limit > MAX_RECORD_BYTES {
         return Err(RecordError::InvalidBound);
     }
     components(record, false)
