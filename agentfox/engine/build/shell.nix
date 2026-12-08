@@ -52,6 +52,20 @@ let
   rust = rustBin.stable."1.97.1".minimal.override { targets = [ c.arch.rust ]; };
   # nixpkgs' Firefox compiler for the RLBox (wasm2c) sandboxed libraries.
   wasm = pkgs.pkgsCross.wasm32-wasip1.stdenv.cc;
+  # The host compiler (relrhack, nsinstall, wasm2c, and aarch64's build scripts and
+  # proc macros) is nixpkgs' Firefox one, HOST_CC and HOST_CXX. Its clang wrapper
+  # names nixpkgs' ld.so as the interpreter and finds the linker on PATH, where
+  # nixpkgs' Firefox build puts this LLVM bintools wrapper: an ld.lld that gives each
+  # program a RUNPATH to the store libraries it links, libstdc++ among them. PATH here
+  # starts with the plain ld.lld below, so host programs linked with configure's
+  # -fuse-ld=lld had no RUNPATH, and nixpkgs' ld.so found no libstdc++.so.6. -B puts
+  # the wrapped ld.lld (and ld) ahead of PATH for the host compiler alone.
+  hostLinker = pkgs.pkgsBuildBuild.rustc.llvmPackages.bintools;
+  hostCompiler =
+    name: compiler:
+    pkgs.writeShellScript "agentfox-host-${name}" ''
+      exec ${compiler} -B${hostLinker}/bin "$@"
+    '';
   linker = triple: "CARGO_TARGET_${lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] triple)}_LINKER";
   links = {
     "bin/${t}-clang" = "${c.toolchain}/bin/${t}-clang";
@@ -59,9 +73,9 @@ let
     "bin/${t}-pkg-config" = "${c.toolchain}/bin/${t}-pkg-config";
     "bin/rustc" = "${rust}/bin/rustc";
     "bin/cargo" = "${rust}/bin/cargo";
-    # The host compiler: relrhack, nsinstall, wasm2c, and aarch64's build scripts.
-    "bin/cc" = firefox.env.HOST_CC;
-    "bin/c++" = firefox.env.HOST_CXX;
+    # The host compiler, with its own linker (hostCompiler).
+    "bin/cc" = hostCompiler "cc" firefox.env.HOST_CC;
+    "bin/c++" = hostCompiler "c++" firefox.env.HOST_CXX;
     "bin/${wasm.targetPrefix}cc" = "${wasm}/bin/${wasm.targetPrefix}cc";
     "bin/${wasm.targetPrefix}c++" = "${wasm}/bin/${wasm.targetPrefix}c++";
     # Its linker: clang finds wasm-ld on PATH, and the wrapper brings none.
@@ -70,7 +84,10 @@ let
     libclang = flag "--with-libclang-path=";
     wasi-sysroot = flag "--with-wasi-sysroot=";
   }
-  # ld.lld by name: configure links with -fuse-ld=lld, and relrhack runs the real one.
+  # The plain ld.lld by name: relrhack's real linker for the engine (configure asks the
+  # target compiler with --print-prog-name=ld.lld, which searches PATH). It adds no
+  # interpreter or RUNPATH of its own, so the engine keeps the standard interpreter and
+  # only COMPAT_RPATH. The host compiler takes hostLinker's instead.
   // lib.listToAttrs (
     map (tool: lib.nameValuePair "bin/${tool}" "${c.toolchain}/bin/${tool}") [
       "ld.lld"

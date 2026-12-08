@@ -13,7 +13,7 @@ use crate::{
 };
 use kanto_contracts::runs::{access::AccessScope, AgentChatIntent};
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct TestProject {
     handles: RuntimeHandles,
@@ -26,6 +26,7 @@ struct TestProject {
     run: String,
     id: String,
     directory: Arc<crate::projects::Directory>,
+    path: PathBuf,
     fixture: Fixture,
 }
 impl TestProject {
@@ -41,8 +42,12 @@ impl TestProject {
     // current definitions into an already accepted run is permitted.
     async fn unaccepted() -> Self {
         let fixture = Fixture::sqlite().await;
-        test_support::seed_user(&fixture.database, "owner").await;
         let path = fixture.root.join("project");
+        Self::unaccepted_at(fixture, path).await
+    }
+
+    async fn unaccepted_at(fixture: Fixture, path: PathBuf) -> Self {
+        test_support::seed_user(&fixture.database, "owner").await;
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("file"), "original 日本\r\n").unwrap();
         let (resources, caller) = accepted_fixture::resources(&fixture).await;
@@ -86,6 +91,7 @@ impl TestProject {
             run: "effect-run".into(),
             id: grant.id,
             directory,
+            path,
             fixture,
         }
     }
@@ -201,7 +207,7 @@ impl TestProject {
         }
     }
     fn bytes(&self) -> String {
-        std::fs::read_to_string(self.fixture.root.join("project/file")).unwrap()
+        std::fs::read_to_string(self.path.join("file")).unwrap()
     }
 }
 

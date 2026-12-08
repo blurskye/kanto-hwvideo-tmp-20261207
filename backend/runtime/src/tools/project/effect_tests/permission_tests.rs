@@ -382,7 +382,10 @@ async fn exec_search_works_when_every_tool_is_already_direct() {
     use kanto_contracts::configuration::Codemode;
 
     for mode in [Codemode::On, Codemode::Only] {
-        let mut fixture = TestProject::unaccepted().await;
+        // The source project must be outside the runtime's private data.
+        let source = test_support::TestDirectory::new();
+        let mut fixture =
+            TestProject::unaccepted_at(Fixture::sqlite().await, source.join("project")).await;
         let mut config = crate::configuration::service::load(
             &fixture.fixture.database,
             fixture.caller.principal(),
@@ -428,6 +431,30 @@ async fn exec_search_works_when_every_tool_is_already_direct() {
         fixture
             .accept("script-search", AccessScope::FullAccess)
             .await;
+        assert_eq!(fixture.request.bot_id(), Some(bot.id.as_str()));
+        assert_eq!(
+            fixture.request.project_directory_id(),
+            Some(fixture.id.as_str())
+        );
+
+        // Queued acceptance doesn't run startup, which provisions the copy
+        // before dispatch reopens it. Use that same access-checked path here.
+        Box::pin(crate::bots::grants::frozen_directory(
+            &fixture.fixture.database,
+            &fixture.resources.data_dir,
+            fixture.caller.principal().user_id(),
+            &fixture.request,
+            &fixture.id,
+        ))
+        .await
+        .expect("first FullAccess run must provision the bot's project copy");
+        let copy =
+            crate::bots::grants::copy_path(&fixture.resources.data_dir, &bot.id, &fixture.id);
+        assert_eq!(
+            std::fs::read_to_string(copy.join("file")).unwrap(),
+            fixture.bytes()
+        );
+
         let tools = crate::tools::registry::declared_tools(
             &fixture.fixture.database,
             &fixture.credentials,

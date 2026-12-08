@@ -354,10 +354,10 @@ impl Watch {
         let runtime = tokio::runtime::Handle::current();
         let (key_connection, key_profile) = (connection.clone(), profile.to_owned());
         let want_key = move || {
-            let _ = runtime.spawn(browser_live::request_key_picture(
+            drop(runtime.spawn(browser_live::request_key_picture(
                 key_connection.clone(),
                 key_profile.clone(),
-            ));
+            )));
         };
         let pipeline = Arc::new(
             Pipeline::start(Output::Bgra, now_us, || {}, want_key).ok_or_else(|| {

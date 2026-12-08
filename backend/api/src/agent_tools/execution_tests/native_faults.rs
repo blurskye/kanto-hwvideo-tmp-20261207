@@ -92,7 +92,7 @@ async fn missing_native_scope_refuses_but_original_installed_scope_publishes_exa
                 result.output
             );
             assert!(!copy.join("file.txt").exists());
-            Ok(())
+            Ok::<(), std::convert::Infallible>(())
         },
     )
     .await

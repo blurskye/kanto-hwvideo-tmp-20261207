@@ -85,6 +85,19 @@ case $action in
       sed -n 's/^STEP \(.*\) EXIT=\(.*\)$/|\1|\2|/p; s/^SMOKE \(.*\) EXIT=\(.*\)$/|smoke \1|\2|/p' "$log"
     } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
     grep -E '^(STEP|SMOKE|SKIP|Blocked)' "$log" || true
+    # The linkers' marks: relrhack (elfhack/ld.lld), a host program, has nixpkgs' loader and a
+    # RUNPATH to its libstdc++; the engine's own files have the standard loader and only
+    # COMPAT_RPATH. Into the log, which every phase uploads.
+    objdir=$CARGO_TARGET_DIR/$state/source/objdir
+    for elf in build/unix/elfhack/ld.lld dist/bin/agentfox dist/bin/libxul.so; do
+      if [[ ! -f $objdir/$elf ]]; then
+        echo "ELF $elf: not built"
+        continue
+      fi
+      echo "ELF $elf"
+      readelf -lW "$objdir/$elf" | sed -n 's/^ *\[Requesting program interpreter: \(.*\)\]$/  interpreter: \1/p'
+      readelf -dW "$objdir/$elf" | sed -n 's/^.*(\(RUNPATH\|RPATH\|NEEDED\)) *\(.*\)$/  \1 \2/p'
+    done 2>&1 | tee -a "$log"
     ;;
   pack)
     [[ -n $arg && -d $CARGO_TARGET_DIR/$state ]] || { echo "no build state in $CARGO_TARGET_DIR/$state" >&2; exit 1; }

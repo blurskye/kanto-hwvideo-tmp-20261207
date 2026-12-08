@@ -89,6 +89,29 @@ require() {
   fi
 }
 
+# make relinks a host program when its objects change, not when the host compiler
+# or linker does (build/shell.nix), so after a change to the configure inputs the
+# host programs go and the build links them again: relrhack, nsinstall, wasm2c.
+# Each folder's backend.mk names its HOST_PROGRAM relative to that folder or to
+# the objdir.
+remove_host_programs() {
+  local backend program
+  [[ -d $MOZ_OBJDIR ]] || return 0
+  while IFS= read -r -d '' backend; do
+    while IFS= read -r program; do
+      # shellcheck disable=SC2016 # make's $(DEPTH), not a shell expansion
+      case $program in
+        '$(DEPTH)/'*) program=$MOZ_OBJDIR/${program#'$(DEPTH)/'} ;;
+        *) program=${backend%/*}/$program ;;
+      esac
+      if [[ -e $program || -L $program ]]; then
+        echo "Relinking host program ${program#"$MOZ_OBJDIR/"}"
+        rm -f -- "$program"
+      fi
+    done < <(sed -n 's/^HOST_PROGRAM = //p' "$backend")
+  done < <(find "$MOZ_OBJDIR" -name backend.mk -type f -print0)
+}
+
 build() (
   set -euo pipefail
   require "$((ready && replayed))" "source preparation or patch replay failed"
@@ -102,6 +125,7 @@ build() (
   if [[ ! -f $configure_stamp || $(<"$configure_stamp") != "$key" ]]; then
     echo "Configure inputs changed; retaining the source tree and forcing configure"
     rm -f -- "$MOZ_OBJDIR/config.status"
+    remove_host_programs
     printf '%s\n' "$key" > "$configure_stamp"
   fi
   scripts/build.sh build

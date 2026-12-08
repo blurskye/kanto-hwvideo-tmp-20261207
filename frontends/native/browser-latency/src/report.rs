@@ -447,8 +447,8 @@ impl Report {
         );
         let _ = writeln!(
             out,
-            "{:<44} {:>5} {:>7} {:>7}  {:<16} {}",
-            "Single inputs", "shown", "p50", "p95", "budget", "result"
+            "{:<44} {:>5} {:>7} {:>7}  {:<16} result",
+            "Single inputs", "shown", "p50", "p95", "budget"
         );
         for l in &self.latencies {
             let result = match (l.budget, l.failure()) {
@@ -470,15 +470,14 @@ impl Report {
         }
         let _ = writeln!(
             out,
-            "\n{:<46} {:>6} {:>13} {:>13} {:>13} {:>7} {:>9}  {}",
+            "\n{:<46} {:>6} {:>13} {:>13} {:>13} {:>7} {:>9}  result",
             "Under load, no waits",
             "sent",
             "all p50/95",
             "1st s p50/95",
             "last s p50/95",
             "growth",
-            "stop lag",
-            "result"
+            "stop lag"
         );
         for l in &self.loads {
             let pair = |values: &[f64]| {

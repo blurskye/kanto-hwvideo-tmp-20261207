@@ -81,12 +81,6 @@ pub struct Picture {
     pub skipped: u32,
 }
 
-impl Picture {
-    pub fn latency_from(&self, stamp: u64) -> f64 {
-        self.decoded.saturating_sub(stamp) as f64 / 1000.0
-    }
-}
-
 /// What the reader samples in each picture for the current check, in page pixels.
 #[derive(Default)]
 struct Probes {
@@ -177,19 +171,13 @@ impl Viewer {
         let pipeline = start_pipeline(&connection, &profile, &shared, live_channel.clone())?;
         let (reader, feed) = (shared.clone(), pipeline.clone());
         tokio::spawn(async move {
-            loop {
-                match events.next().await {
-                    Ok(Some(event)) => {
-                        // As the apps do: stop reading while the decoder is this far
-                        // behind, so the runtime sees this viewer lag and sends it a gap
-                        // and a key picture.
-                        while feed.backlog() >= MAX_BACKLOG {
-                            tokio::time::sleep(Duration::from_millis(1)).await;
-                        }
-                        receive(&reader, &feed, event);
-                    }
-                    _ => break,
+            while let Ok(Some(event)) = events.next().await {
+                // As the apps do: stop reading while the decoder is this far behind, so the
+                // runtime sees this viewer lag and sends it a gap and a key picture.
+                while feed.backlog() >= MAX_BACKLOG {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
+                receive(&reader, &feed, event);
             }
             reader.lock().expect("viewer").ended = true;
         });
@@ -717,10 +705,10 @@ fn start_pipeline(
         if live_channel.get().is_some_and(InputChannel::want_key) {
             return;
         }
-        let _ = runtime.spawn(browser_live::request_key_picture(
+        drop(runtime.spawn(browser_live::request_key_picture(
             connection.clone(),
             profile.clone(),
-        ));
+        )));
     };
     let ready = move || {
         let _ = ready.send(());
@@ -926,8 +914,8 @@ impl PageView<'_> {
                     continue;
                 }
                 let at = ((py * self.width + px) * 4) as usize;
-                for channel in 0..3 {
-                    sum[channel] += u32::from(self.pixels[at + channel]);
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    *total += u32::from(self.pixels[at + channel]);
                 }
                 count += 1;
             }
