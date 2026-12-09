@@ -191,9 +191,12 @@ make_runnable() (
   set -euo pipefail
   runs_here || exit 0
   require "$staged" "no packaged runtime"
-  local native sysroot session file lib key value
+  local native sysroot session file lib key value loader headers interpreter
+  local binary library_path dependencies libc
   native=$(nix build --no-link --print-out-paths "..#browser-runtime-$arch")
   sysroot=${AGENTFOX_ENGINE_SYSROOT:?}
+  interpreter=/lib64/ld-linux-x86-64.so.2
+  loader=$(realpath -e -- "$sysroot$interpreter")
   session="$run/session"
   rm -rf -- "$run"
   mkdir -p -- "$run" "$session/newer-wins" "$session/glibc" "$session/xdg/fontconfig"
@@ -201,9 +204,16 @@ make_runnable() (
   chmod -R u+w -- "$run/browser"
   cp -a -- "$runtime" "$run/browser/engine"
   while IFS= read -r -d '' file; do
-    if patchelf --print-interpreter -- "$file" >/dev/null 2>&1; then
-      patchelf --set-interpreter "$sysroot/lib64/ld-linux-x86-64.so.2" -- "$file"
+    [[ $(head -c4 -- "$file" | tr -d '\0') == $'\177ELF' ]] || continue
+    headers=$(llvm-readelf --program-headers "$file")
+    [[ $headers == *INTERP* ]] || continue
+    if [[ $(patchelf --print-interpreter "$file") != "$interpreter" ]]; then
+      printf '%s: expected interpreter %s\n' "$file" "$interpreter" >&2
+      exit 1
     fi
+    # patchelf treats -- as a file name. All these paths are absolute.
+    patchelf --set-interpreter "$loader" "$file"
+    printf 'Runnable interpreter: %s -> %s\n' "${file#"$run/browser/"}" "$loader"
   done < <(find "$run/browser" -type f -perm -u+x -print0)
   for lib in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 \
     libutil.so.1 libanl.so.1 libnss_files.so.2 libnss_dns.so.2; do
@@ -215,6 +225,11 @@ make_runnable() (
   done
   sed "s|@ROOT@|$run/browser|g" "$run/browser/share/fontconfig/fonts.conf.in" >"$session/xdg/fontconfig/fonts.conf"
   sed "s|@ROOT@|$run/browser|g" "$run/browser/share/gdk-pixbuf/loaders.cache.in" >"$session/loaders.cache"
+  binary="$run/browser/engine/agentfox-bin"
+  if [[ $(patchelf --print-interpreter "$binary") != "$loader" ]]; then
+    printf '%s: expected runnable interpreter %s\n' "$binary" "$loader" >&2
+    exit 1
+  fi
   {
     printf '#!%s\n' "$(command -v bash)"
     echo 'unset GTK_MODULES GTK3_MODULES GTK_THEME GIO_EXTRA_MODULES GTK_IM_MODULE_FILE LD_PRELOAD'
@@ -222,11 +237,22 @@ make_runnable() (
       [[ -n $key ]] || continue
       value=${value//@ROOT@/$run/browser}
       value=${value//@RUN@/$session}
-      if [[ $key == LD_LIBRARY_PATH ]]; then value+=":$session/glibc"; fi
+      if [[ $key == LD_LIBRARY_PATH ]]; then
+        library_path="$session/glibc:$value"
+        value=$library_path
+      fi
       printf 'export %s=%q\n' "$key" "$value"
     done <"$run/browser/share/environment"
-    printf 'exec %q "$@"\n' "$run/browser/engine/agentfox-bin"
+    printf 'exec %q "$@"\n' "$binary"
   } >"$engine"
+  dependencies=$(env -u LD_PRELOAD "LD_LIBRARY_PATH=${library_path:?}" "$loader" --list "$binary")
+  libc=$(awk '$1 == "libc.so.6" && $2 == "=>" {print $3}' <<<"$dependencies")
+  if [[ $libc != "$session/glibc/libc.so.6" ]]; then
+    printf '%s: expected sysroot libc via %s, got:\n%s\n' "$binary" "$loader" "$dependencies" >&2
+    exit 1
+  fi
+  libc=$(realpath -e -- "$libc")
+  printf 'Runnable libc: %s -> %s\n' "${binary##*/}" "$libc"
   chmod 0755 -- "$engine"
   "$engine" --version
 )

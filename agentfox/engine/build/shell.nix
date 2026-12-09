@@ -68,6 +68,7 @@ let
     '';
   linker = triple: "CARGO_TARGET_${lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] triple)}_LINKER";
   links = {
+    "bin/config-shell" = "${pkgs.bash}/bin/bash";
     "bin/${t}-clang" = "${c.toolchain}/bin/${t}-clang";
     "bin/${t}-clang++" = "${c.toolchain}/bin/${t}-clang++";
     "bin/${t}-pkg-config" = "${c.toolchain}/bin/${t}-pkg-config";
@@ -111,6 +112,15 @@ let
       ln -sfn -- "''${link#*=}" "$AGENTFOX_ENGINE_COMPAT/''${link%%=*}"
     done
     export PATH=$AGENTFOX_ENGINE_COMPAT/bin:$PATH
+    # stdenv exports CONFIG_SHELL as a store path. Firefox records explicitly
+    # supplied configure options (including this one) in about:buildconfig.
+    export CONFIG_SHELL=$AGENTFOX_ENGINE_COMPAT/bin/config-shell
+    # Some of Firefox's LLVM tool probes ask HOST_CC for a program name, and
+    # may fall back to native GNU binutils. Use tools that handle both targets.
+    export AR=$AGENTFOX_ENGINE_COMPAT/bin/llvm-ar HOST_AR=$AGENTFOX_ENGINE_COMPAT/bin/llvm-ar
+    export NM=$AGENTFOX_ENGINE_COMPAT/bin/llvm-nm STRIP=$AGENTFOX_ENGINE_COMPAT/bin/llvm-strip
+    export OBJCOPY=$AGENTFOX_ENGINE_COMPAT/bin/llvm-objcopy READELF=$AGENTFOX_ENGINE_COMPAT/bin/llvm-readelf
+    export LLVM_OBJDUMP=$AGENTFOX_ENGINE_COMPAT/bin/llvm-objdump
     export COMPAT_SYSROOT=$AGENTFOX_ENGINE_COMPAT/sysroot
     # Every engine ELF finds its siblings, then browser/lib.
     export COMPAT_RPATH='$ORIGIN:$ORIGIN/../lib'

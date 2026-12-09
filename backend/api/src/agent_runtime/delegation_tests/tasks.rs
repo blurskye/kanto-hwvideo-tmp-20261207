@@ -27,6 +27,16 @@ pub(super) async fn check(
     calls: &Calls,
     scenario: Scenario,
 ) {
+    // The parent is a bot run, so its tasks work in the bot's copy of the
+    // project, never in the original folder.
+    let proof_path = kanto_runtime::bots::grants::copy_path(
+        &context.data_dir,
+        parent.bot_id().expect("the parent fixture is a bot run"),
+        parent
+            .project_directory_id()
+            .expect("the parent fixture has a project"),
+    )
+    .join("proof.txt");
     // Public intent goes through common preparation and the SAME task writer;
     // no serialized admitted snapshot supplies authority to a new task.
     let intent: kanto_contracts::runs::AgentChatIntent =
@@ -59,7 +69,7 @@ pub(super) async fn check(
     // temporaries so the initial admission race does not carry every later
     // limit, restart and caller-revocation check on its default test stack.
     let mut evidence = Box::pin(async {
-        let proof = context.data_dir.join("project/proof.txt");
+        let proof = proof_path.clone();
         std::fs::remove_file(&proof).unwrap();
         let baseline = calls.lock().unwrap().len();
         let (first, replay) = tokio::join!(
@@ -164,11 +174,7 @@ pub(super) async fn check(
         input.request.prompt = "Read, write and verify proof.txt".into();
         input.limits.tool_calls = 1;
         input.limits.model_attempts = 8;
-        std::fs::write(
-            context.data_dir.join("project/proof.txt"),
-            "must remain unchanged\n",
-        )
-        .unwrap();
+        std::fs::write(&proof_path, "must remain unchanged\n").unwrap();
         let limited = kanto_runtime::runs::admission::admit_task(context, principal, &input)
             .await
             .unwrap();
@@ -186,7 +192,7 @@ pub(super) async fn check(
         assert_eq!(view.tool_calls_used, 1);
         assert_eq!(view.model_attempts_used, 2);
         assert_eq!(
-            std::fs::read_to_string(context.data_dir.join("project/proof.txt")).unwrap(),
+            std::fs::read_to_string(&proof_path).unwrap(),
             "must remain unchanged\n"
         );
         evidence["toolBudget"] = serde_json::to_value(view).unwrap();

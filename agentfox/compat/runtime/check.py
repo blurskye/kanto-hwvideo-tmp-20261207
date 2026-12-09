@@ -31,6 +31,7 @@ import sys
 import zlib
 
 STORE = b"/nix/store/"
+STORE_REFERENCE = re.compile(re.escape(STORE) + rb"[A-Za-z0-9._+?=/~-]*")
 LIMITS = {"GLIBC_": (2, 31), "GLIBCXX_": (3, 4, 28), "CXXABI_": (1, 3, 12)}
 # The computer's own: glibc, and the GPU driver's EGL/GL/gbm (libglvnd, Mesa, NVIDIA),
 # which the browser brings only in lib/fallback/, for a computer without any.
@@ -179,8 +180,8 @@ def store_problems(path):
                     problems.append("names /nix/store")
     if path.name.endswith(ARCHIVES):
         for name, contents in jar_members(path):
-            if STORE in contents:
-                problems.append(f"{name} names /nix/store")
+            for reference in sorted(set(STORE_REFERENCE.findall(contents))):
+                problems.append(f"{name} names {reference.decode('ascii')}")
     return problems
 
 

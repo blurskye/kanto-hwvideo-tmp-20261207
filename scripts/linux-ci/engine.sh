@@ -95,8 +95,11 @@ case $action in
         continue
       fi
       echo "ELF $elf"
-      readelf -lW "$objdir/$elf" | sed -n 's/^ *\[Requesting program interpreter: \(.*\)\]$/  interpreter: \1/p'
-      readelf -dW "$objdir/$elf" | sed -n 's/^.*(\(RUNPATH\|RPATH\|NEEDED\)) *\(.*\)$/  \1 \2/p'
+      # A time-limited build may have been interrupted while writing the ELF.
+      readelf -lW "$objdir/$elf" | sed -n 's/^ *\[Requesting program interpreter: \(.*\)\]$/  interpreter: \1/p' ||
+        echo "  interpreter could not be read"
+      readelf -dW "$objdir/$elf" | sed -n 's/^.*(\(RUNPATH\|RPATH\|NEEDED\)) *\(.*\)$/  \1 \2/p' ||
+        echo "  dynamic section could not be read"
     done 2>&1 | tee -a "$log"
     ;;
   pack)
